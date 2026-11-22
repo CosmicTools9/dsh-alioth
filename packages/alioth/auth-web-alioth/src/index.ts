@@ -131,6 +131,15 @@ interface WebServerLike {
   register(route: {
     kind: 'exact' | 'prefix'
     path: string
+    /**
+     * Admission policy for the rc.3 `webserver/authorize` bail. Unannotated
+     * routes default to 'required' — a harness peer (launch token), which an
+     * anonymous browser does not hold, so the page would 401 before our
+     * in-handler cookie gate could redirect it to /login. Every route here is
+     * 'anonymous': the product's own auth (alioth_session cookie) is enforced
+     * inside the handlers.
+     */
+    auth?: 'anonymous' | 'required' | 'deny'
     handler: (req: IncomingMessage, res: ServerResponse) => void | Promise<void>
   }): () => void
   tapIndex(transform: (html: string) => string): () => void
@@ -1526,9 +1535,13 @@ async function listVisiblePrototypes(
         if (!tryRegister()) timer = setTimeout(attempt, 200)
       }
       registerAccountResolver()
+      // All routes below carry auth:'anonymous' — admission at the webserver
+      // layer must not demand a harness peer (launch token); the product's
+      // own cookie gate runs inside the handlers (see WebServerLike.auth).
       webCtx.effect(() => web.register({
         kind: 'exact',
         path: '/login',
+        auth: 'anonymous',
         handler: (_request, res) => {
           sendPage(res, 200, '登录', loginForm('', ssoHref()))
         },
@@ -1536,6 +1549,7 @@ async function listVisiblePrototypes(
       webCtx.effect(() => web.register({
         kind: 'exact',
         path: '/register',
+        auth: 'anonymous',
         handler: (_request, res) => {
           sendPage(res, 200, '注册', registerForm(''))
         },
@@ -1543,6 +1557,7 @@ async function listVisiblePrototypes(
       webCtx.effect(() => web.register({
         kind: 'exact',
         path: '/workspace',
+        auth: 'anonymous',
         handler: async (req, res) => {
           const user = await auth().userForToken(bearerToken(req) ?? cookieToken(req))
           if (user === null) {
@@ -1559,6 +1574,7 @@ async function listVisiblePrototypes(
       webCtx.effect(() => web.register({
         kind: 'prefix',
         path: '/api/auth',
+        auth: 'anonymous',
         handler: async (req, res) => {
           // Mounted on the GUI origin: form auth answers a same-origin 302.
           await handleAuthApi(req, res, true)
@@ -1572,6 +1588,7 @@ async function listVisiblePrototypes(
       webCtx.effect(() => web.register({
         kind: 'exact',
         path: '/api/workspace',
+        auth: 'anonymous',
         handler: async (req, res) => {
           await handleAuthApi(req, res)
         },
@@ -1583,6 +1600,7 @@ async function listVisiblePrototypes(
       webCtx.effect(() => web.register({
         kind: 'prefix',
         path: '/api/alioth',
+        auth: 'anonymous',
         handler: async (req, res) => {
           await handleAuthApi(req, res)
         },
@@ -1590,6 +1608,7 @@ async function listVisiblePrototypes(
       webCtx.effect(() => web.register({
         kind: 'prefix',
         path: '/preview',
+        auth: 'anonymous',
         handler: async (req, res) => {
           await handlePreview(req, res, previewContentRoot(config), auth())
         },

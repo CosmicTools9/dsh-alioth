@@ -66,6 +66,13 @@ interface WebServerLike {
   register(route: {
     kind: 'exact' | 'prefix'
     path: string
+    /**
+     * Admission policy for the rc.3 `webserver/authorize` bail; unannotated
+     * routes default to 'required' (a harness launch-token peer), which an
+     * anonymous browser never holds. 'anonymous' here — the user center's own
+     * alioth_session cookie gate runs inside the handler.
+     */
+    auth?: 'anonymous' | 'required' | 'deny'
     handler: (req: IncomingMessage, res: ServerResponse) => void | Promise<void>
   }): () => void
 }
@@ -714,11 +721,13 @@ export function apply(ctx: Context, config: Config): void {
     webCtx.effect(() => web.register({
       kind: 'prefix',
       path: '/usercenter',
+      auth: 'anonymous',
       handler: async (req, res) => { await handler(req, res) },
     }))
     webCtx.effect(() => web.register({
       kind: 'prefix',
       path: '/api/billing',
+      auth: 'anonymous',
       handler: async (req, res) => { await handler(req, res) },
     }))
     ctx.logger.info('billing-web-alioth: user center mounted on webServer (/usercenter + /api/billing/*)')

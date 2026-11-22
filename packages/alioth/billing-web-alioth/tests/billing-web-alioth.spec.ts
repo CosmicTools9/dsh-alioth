@@ -7,7 +7,6 @@ import { Context } from '@deepseek-ai/cordis'
 import SystemPrompt from '@deepseek-ai/dsh-system-prompt'
 import ToolRuntime from '@deepseek-ai/dsh-tools'
 import WebServer from '@deepseek-ai/dsh-host-webserver'
-import type { PeerScope } from '@deepseek-ai/dsh-typert-protocol'
 import * as envAlioth from '@dsh-alioth/env-alioth'
 import { createTestDatabase, type TestDatabase } from '../../env-alioth/tests/test-db.ts'
 
@@ -136,18 +135,16 @@ beforeAll(async () => {
   await ctx.aliothEnv.ready()
   const webServerPlugin = await ctx.plugin(WebServer, { host: '127.0.0.1', port: 0 })
   disposers.push(() => webServerPlugin.dispose())
-  // rc.3 moved route admission behind the `webserver/authorize` bail: with no
-  // authentication provider mounted every matched route answers 503. Production
-  // web profiles get it from @deepseek-ai/dsh-host-authentication-token; the
-  // fixture admits each request with an owner peer (the carrier's own cookie
-  // gate is what these tests exercise).
+  // rc.3 moved route admission behind the `webserver/authorize` bail. The
+  // fixture mirrors the production listener (client-connection rpc-host):
+  // 'anonymous' policy admits without a peer; anything else falls to the
+  // no-provider default (503). Product routes register auth:'anonymous' and
+  // keep their own cookie gate in-handler — the all-requests owner peer this
+  // fixture used to hand out masked the 2026-11-22 regression (/login 401'd
+  // for anonymous browsers on rc.3).
   const webAuthFixture = ctx.plugin({ apply(scope: Context) {
-    scope.on('webserver/authorize', () => ({ kind: 'allow', peer: {
-      id: 'fixture-peer',
-      ctx: scope,
-      principal: { kind: 'owner' },
-      signal: new AbortController().signal,
-    } as PeerScope }))
+    scope.on('webserver/authorize', (_request: unknown, policy: string) =>
+      policy === 'anonymous' ? { kind: 'allow' } : { kind: 'deny', status: 503 })
   } })
   await webAuthFixture.await()
   const landing = await ctx.plugin(landingAlioth, {})

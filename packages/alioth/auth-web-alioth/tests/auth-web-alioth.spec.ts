@@ -9,7 +9,6 @@ import { Context } from '@deepseek-ai/cordis'
 import SystemPrompt from '@deepseek-ai/dsh-system-prompt'
 import ToolRuntime from '@deepseek-ai/dsh-tools'
 import WebServer from '@deepseek-ai/dsh-host-webserver'
-import type { PeerScope } from '@deepseek-ai/dsh-typert-protocol'
 import * as envAlioth from '@dsh-alioth/env-alioth'
 import { createTestDatabase, type TestDatabase } from '../../env-alioth/tests/test-db.ts'
 import * as authAlioth from '@dsh-alioth/auth-alioth'
@@ -228,19 +227,16 @@ beforeAll(async () => {
   // carriers so their deferred ctx.inject(['webServer']) callbacks find it.
   const webServerPlugin = await ctx.plugin(WebServer, { host: '127.0.0.1', port: 0 })
   disposers.push(() => webServerPlugin.dispose())
-  // rc.3 moved route admission behind the `webserver/authorize` bail: with no
-  // authentication provider mounted every matched route answers 503
-  // ("authentication unavailable"). Production web profiles get it from
-  // @deepseek-ai/dsh-host-authentication-token (launch-token/cookie exchange);
-  // the fixture admits each request with an owner peer — these tests exercise
-  // the carrier's own cookie gate above that seam.
+  // rc.3 moved route admission behind the `webserver/authorize` bail. The
+  // fixture mirrors the production listener (client-connection rpc-host):
+  // 'anonymous' policy admits without a peer — our product auth (cookie gate)
+  // runs in-handler. Anything else falls to the no-provider default (503), so
+  // a registration that forgets auth:'anonymous' fails its tests loudly
+  // instead of passing behind an all-requests owner peer (the 2026-11-22
+  // regression: /login 401'd for anonymous browsers on rc.3).
   const webAuthFixture = ctx.plugin({ apply(scope: Context) {
-    scope.on('webserver/authorize', () => ({ kind: 'allow', peer: {
-      id: 'fixture-peer',
-      ctx: scope,
-      principal: { kind: 'owner' },
-      signal: new AbortController().signal,
-    } as PeerScope }))
+    scope.on('webserver/authorize', (_request: unknown, policy: string) =>
+      policy === 'anonymous' ? { kind: 'allow' } : { kind: 'deny', status: 503 })
   } })
   await webAuthFixture.await()
   // rc.3 moved the console launch URL to the `webserver/entry-url` emit (the
@@ -652,6 +648,25 @@ describe('web gate (real harness WebServer)', () => {
     const register = await fetch(`${webBase()}/register`)
     expect(register.status).toBe(200)
     expect(await register.text()).toContain('href="/login"')
+  })
+
+  // 2026-11-22 regression net: rc.3's webserver/authorize defaults
+  // unannotated routes to 'required' (launch-token peer), which 401'd the
+  // whole anonymous auth face in production. Every product route registers
+  // auth:'anonymous' and the fixture here admits exactly that policy —
+  // anonymous pages must load AND the in-handler cookie gate must still hold.
+  it('admits the anonymous face while keeping the product cookie gate', async () => {
+    const landing = await fetch(`${webBase()}/landing`)
+    expect(landing.status).toBe(200)
+
+    // No alioth_session cookie: the page handler redirects to /login (302),
+    // not the webserver layer's bare 401.
+    const workspace = await fetch(`${webBase()}/workspace`, { redirect: 'manual' })
+    expect(workspace.status).toBe(302)
+    expect(workspace.headers.get('location')).toBe('/login')
+
+    const status = await fetch(`${webBase()}/api/alioth/app-status?sessionId=none`)
+    expect(status.status).toBe(401)
   })
 
   it('sets session + marker cookies on login and accepts the cookie on /me', async () => {

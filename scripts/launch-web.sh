@@ -20,8 +20,10 @@ cd "$ROOT"
 # package directory, which is the right place to notice one.
 bash "$ROOT/scripts/link-dsh-profiles.sh"
 
-# Stop a previous dsh web instance on $PORT. Only processes whose command line
-# contains "/dsh/" are reaped; anything else must be freed by the operator.
+# Stop a previous dsh web instance on $PORT. Only dsh-launched processes are
+# reaped (the harness bin path names deepseek-harness, and the workspace is
+# named dsh-alioth — a bare '/dsh/' substring matches neither); anything else
+# must be freed by the operator.
 free_port() {
   local pids
   pids="$(lsof -nP -tiTCP:"$PORT" -sTCP:LISTEN 2>/dev/null || true)"
@@ -29,7 +31,7 @@ free_port() {
   local pid cmd
   for pid in $pids; do
     cmd="$(ps -p "$pid" -o command= 2>/dev/null || true)"
-    if [ -z "$cmd" ] || ! printf '%s' "$cmd" | grep -q '/dsh/'; then
+    if [ -z "$cmd" ] || ! printf '%s' "$cmd" | grep -qE '/dsh/|dsh-alioth|deepseek-harness'; then
       echo "port $PORT is held by a non-dsh process (pid $pid): $cmd" >&2
       exit 1
     fi

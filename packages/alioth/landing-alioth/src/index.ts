@@ -64,6 +64,13 @@ interface WebServerLike {
   register(route: {
     kind: 'exact' | 'prefix'
     path: string
+    /**
+     * Admission policy for the rc.3 `webserver/authorize` bail; unannotated
+     * routes default to 'required' (a harness launch-token peer) and would
+     * 404/401 for the anonymous visitor these assets exist for. Everything
+     * this plugin serves is public by design.
+     */
+    auth?: 'anonymous' | 'required' | 'deny'
     handler: (req: IncomingMessage, res: ServerResponse) => void | Promise<void>
   }): () => void
 }
@@ -126,6 +133,7 @@ export function apply(ctx: Context, config: Config): void {
     webCtx.effect(() => web.register({
       kind: 'exact',
       path: landing.path,
+      auth: 'anonymous',
       handler: (_request, res) => {
         res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-cache' })
         res.end(landing.html)
@@ -138,6 +146,7 @@ export function apply(ctx: Context, config: Config): void {
       webCtx.effect(() => web.register({
         kind: 'exact',
         path: asset.path,
+        auth: 'anonymous',
         handler: (_request, res) => {
           res.writeHead(200, { 'content-type': asset.type, 'cache-control': 'public, max-age=86400' })
           res.end(body)
@@ -151,6 +160,7 @@ export function apply(ctx: Context, config: Config): void {
       webCtx.effect(() => web.register({
         kind: 'exact',
         path,
+        auth: 'anonymous',
         handler: (_request, res) => {
           res.writeHead(404, { 'content-type': 'text/plain; charset=utf-8', 'cache-control': 'no-store' })
           res.end('no web app manifest on this origin\n')
