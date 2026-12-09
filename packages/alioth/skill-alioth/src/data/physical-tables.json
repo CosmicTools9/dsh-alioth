@@ -1,7 +1,7 @@
 {
  "$schema": "https://dsh-alioth.local/schemas/physical-tables.json",
  "description": "isahl physical table index [table, parent] + root-family common columns, generated offline from the Alioth model repo.",
- "source": "Alioth repo v10.0.93 (2026-11-19T19:45:43.514999+00:00)",
+ "source": "Alioth repo v10.1.21 (2026-12-08T06:21:07.259839+00:00)",
  "root_columns": [
   "created_at",
   "created_by_id",
@@ -152,6 +152,26 @@
    "zc_id_lifecycle"
   ],
   [
+   "zc_id_version",
+   "zc_id_lifecycle"
+  ],
+  [
+   "zc_id_production",
+   "zc_id_version"
+  ],
+  [
+   "zc_id_prod-payload",
+   "zc_id_production"
+  ],
+  [
+   "zc_id_prod-ammunition",
+   "zc_id_prod-payload"
+  ],
+  [
+   "zc_id_ammo-cartridge",
+   "zc_id_prod-ammunition"
+  ],
+  [
    "zc_id_event",
    "zc_id_proc-context"
   ],
@@ -177,6 +197,10 @@
   ],
   [
    "zc_id_appr-org-structure",
+   "zc_id_even-approve"
+  ],
+  [
+   "zc_id_appr-patent_app",
    "zc_id_even-approve"
   ],
   [
@@ -234,6 +258,14 @@
   [
    "zc_id_appr-req-time_off",
    "zc_id_even-approve"
+  ],
+  [
+   "zc_id_lifecycle_r_tags",
+   "zc_ad_tensor_r_scalar"
+  ],
+  [
+   "zc_id_appr-req-time_off_r_tags",
+   "zc_id_lifecycle_r_tags"
   ],
   [
    "zc_id_appr-user_verify",
@@ -326,10 +358,6 @@
   [
    "zc_id_bank-commercial",
    "zc_id_subj-bank"
-  ],
-  [
-   "zc_id_version",
-   "zc_id_lifecycle"
   ],
   [
    "zc_id_bill",
@@ -488,6 +516,10 @@
    "zc_id_category"
   ],
   [
+   "zc_id_cate-ammunition",
+   "zc_id_category"
+  ],
+  [
    "zc_id_cate-approve",
    "zc_id_category"
   ],
@@ -608,6 +640,10 @@
    "zc_id_cate-subject"
   ],
   [
+   "zc_id_cate-observation",
+   "zc_id_category"
+  ],
+  [
    "zc_id_cate-op_standard",
    "zc_id_category"
   ],
@@ -672,6 +708,10 @@
    "zc_id_category"
   ],
   [
+   "zc_id_cate-team-orga-rlsp",
+   "zc_id_category"
+  ],
+  [
    "zc_id_cate-testing",
    "zc_id_category"
   ],
@@ -716,6 +756,10 @@
    "zc_id_category"
   ],
   [
+   "zc_id_cate-weapon",
+   "zc_id_category"
+  ],
+  [
    "zc_id_cate-wh-title",
    "zc_id_category"
   ],
@@ -725,6 +769,10 @@
   ],
   [
    "zc_id_cons-consanguinity-cate",
+   "zc_id_category"
+  ],
+  [
+   "zc_id_cons-correlation-cate",
    "zc_id_category"
   ],
   [
@@ -740,12 +788,24 @@
    "zc_id_consensus"
   ],
   [
+   "zc_id_cons-duty-cate",
+   "zc_id_category"
+  ],
+  [
    "zc_id_cons-ethnic_group-cate",
    "zc_id_category"
   ],
   [
    "zc_id_cons-factor-cate",
    "zc_id_consensus"
+  ],
+  [
+   "zc_id_cons-food-cate",
+   "zc_id_category"
+  ],
+  [
+   "zc_id_cons-fuel-cate",
+   "zc_id_category"
   ],
   [
    "zc_id_cons-function-cate",
@@ -766,6 +826,14 @@
   [
    "zc_id_cons-license-cate",
    "zc_id_consensus"
+  ],
+  [
+   "zc_id_cons-medicine-cate",
+   "zc_id_category"
+  ],
+  [
+   "zc_id_cons-ntl-resource-cate",
+   "zc_id_category"
   ],
   [
    "zc_id_cons-packing-cate",
@@ -812,6 +880,14 @@
    "zc_id_contract"
   ],
   [
+   "zc_id_cont-purchase",
+   "zc_id_contract"
+  ],
+  [
+   "zc_id_cont-employment-purchase",
+   "zc_id_cont-purchase"
+  ],
+  [
    "zc_id_cont-guarantee",
    "zc_id_contract"
   ],
@@ -833,10 +909,6 @@
   ],
   [
    "zc_id_cont-proxy",
-   "zc_id_contract"
-  ],
-  [
-   "zc_id_cont-purchase",
    "zc_id_contract"
   ],
   [
@@ -876,12 +948,8 @@
    "zc_id_lifecycle_rr_non_self"
   ],
   [
-   "zc_id_contract_r_calc",
-   "zc_id_lifecycle_r_evaluation"
-  ],
-  [
-   "zc_id_contract_r_term",
-   "zc_id_lifecycle_r_evaluation"
+   "zc_id_contract_r_pay-method",
+   "zc_id_lifecycle_r_tags"
   ],
   [
    "zc_id_contract_rr_agreement",
@@ -958,10 +1026,6 @@
   [
    "zc_id_deta-damage",
    "zc_id_detail"
-  ],
-  [
-   "zc_id_lifecycle_r_tags",
-   "zc_ad_tensor_r_scalar"
   ],
   [
    "zc_id_deta-damage_r_scrap",
@@ -1152,6 +1216,14 @@
    "zc_id_event_rr_matter"
   ],
   [
+   "zc_id_even-off_duty",
+   "zc_id_event"
+  ],
+  [
+   "zc_id_even-on_duty",
+   "zc_id_event"
+  ],
+  [
    "zc_id_even-report",
    "zc_id_event"
   ],
@@ -1176,6 +1248,10 @@
    "zc_id_master_rr_slave"
   ],
   [
+   "zc_id_event_rr_corr-event",
+   "zc_id_lifecycle_rr_non_self"
+  ],
+  [
    "zc_id_event_rr_ind-matter",
    "zc_id_event_rr_matter"
   ],
@@ -1194,10 +1270,6 @@
   [
    "zc_id_factor",
    "zc_id_object"
-  ],
-  [
-   "zc_id_production",
-   "zc_id_version"
   ],
   [
    "zc_id_prod-data",
@@ -1528,6 +1600,10 @@
    "zc_id_level"
   ],
   [
+   "zc_id_leve-mili-org",
+   "zc_id_leve-structure"
+  ],
+  [
    "zc_id_leve-org",
    "zc_id_leve-structure"
   ],
@@ -1633,15 +1709,47 @@
   ],
   [
    "zc_id_military",
-   "zc_id_proc-context"
+   "zc_id_version"
+  ],
+  [
+   "zc_id_task",
+   "zc_id_version"
   ],
   [
    "zc_id_mili-command",
    "zc_id_military"
   ],
   [
+   "zc_id_project",
+   "zc_id_version"
+  ],
+  [
    "zc_id_mili-obejective",
    "zc_id_military"
+  ],
+  [
+   "zc_id_mili-observation",
+   "zc_id_military"
+  ],
+  [
+   "zc_id_mili-observation_rr_command",
+   "zc_id_lifecycle_rr_non_self"
+  ],
+  [
+   "zc_id_mili-observation_rr_mili-unit",
+   "zc_id_lifecycle_rr_non_self"
+  ],
+  [
+   "zc_id_mili-observation_rr_phenomena",
+   "zc_id_lifecycle_rr_non_self"
+  ],
+  [
+   "zc_id_mili-observation_rr_repo-msg",
+   "zc_id_lifecycle_rr_non_self"
+  ],
+  [
+   "zc_id_process",
+   "zc_id_version"
   ],
   [
    "zc_id_mili-resource",
@@ -1650,6 +1758,54 @@
   [
    "zc_id_mili-target",
    "zc_id_military"
+  ],
+  [
+   "zc_id_mili-unit",
+   "zc_id_military"
+  ],
+  [
+   "zc_id_prod-purchase",
+   "zc_id_production"
+  ],
+  [
+   "zc_id_mili-unit-ally",
+   "zc_id_mili-unit"
+  ],
+  [
+   "zc_id_prod-made",
+   "zc_id_production"
+  ],
+  [
+   "zc_id_mili-unit-friendly",
+   "zc_id_mili-unit"
+  ],
+  [
+   "zc_id_prod-sales",
+   "zc_id_production"
+  ],
+  [
+   "zc_id_mili-unit-hostile",
+   "zc_id_mili-unit"
+  ],
+  [
+   "zc_id_prod-request",
+   "zc_id_production"
+  ],
+  [
+   "zc_id_mili-unit-threat",
+   "zc_id_mili-unit"
+  ],
+  [
+   "zc_id_military_rr_reason",
+   "zc_id_lifecycle_rr_foreign"
+  ],
+  [
+   "zc_id_msgs-action_command",
+   "zc_id_message"
+  ],
+  [
+   "zc_id_msgs-bgc-report",
+   "zc_id_message"
   ],
   [
    "zc_id_msgs-chat_ai",
@@ -1677,6 +1833,10 @@
   ],
   [
    "zc_id_msgs-review",
+   "zc_id_message"
+  ],
+  [
+   "zc_id_msgs-sensor_reading",
    "zc_id_message"
   ],
   [
@@ -1814,6 +1974,10 @@
   [
    "zc_id_oper-observe_prj",
    "zc_id_operation"
+  ],
+  [
+   "zc_id_oper-observe_prj_rr_target",
+   "zc_id_master_rr_slave"
   ],
   [
    "zc_id_oper-orient_prj",
@@ -2088,11 +2252,19 @@
    "zc_id_orga-legal"
   ],
   [
+   "zc_id_orga-non-profit-legal",
+   "zc_id_orga-legal"
+  ],
+  [
    "zc_id_phenomena",
    "zc_id_proc-context"
   ],
   [
    "zc_id_phen-geohazard",
+   "zc_id_phenomena"
+  ],
+  [
+   "zc_id_phen-terrain",
    "zc_id_phenomena"
   ],
   [
@@ -2116,11 +2288,19 @@
    "zc_id_version"
   ],
   [
+   "zc_id_plan-business",
+   "zc_id_plan"
+  ],
+  [
    "zc_id_plan-certification",
    "zc_id_plan"
   ],
   [
    "zc_id_plan-delivery_prj",
+   "zc_id_plan"
+  ],
+  [
+   "zc_id_plan-duty",
    "zc_id_plan"
   ],
   [
@@ -2146,6 +2326,10 @@
   [
    "zc_id_plan-material_rr_material",
    "zc_id_lifecycle_rr_non_self"
+  ],
+  [
+   "zc_id_plan-mili-attack",
+   "zc_id_plan"
   ],
   [
    "zc_id_plan-outbound",
@@ -2208,6 +2392,14 @@
    "zc_id_plan"
   ],
   [
+   "zc_id_plan-recruitment_rr_position",
+   "zc_id_lifecycle_rr_non_self"
+  ],
+  [
+   "zc_id_plan_combat_rr_opord",
+   "zc_id_plan_rr_statement"
+  ],
+  [
    "zc_id_plan_rr_dependency",
    "zc_id_lifecycle_rr_non_self"
   ],
@@ -2224,10 +2416,6 @@
    "zc_id_lifecycle_rr_non_self"
   ],
   [
-   "zc_id_project",
-   "zc_id_version"
-  ],
-  [
    "zc_id_prjt-inte_ctrl-case",
    "zc_id_project"
   ],
@@ -2238,10 +2426,6 @@
   [
    "zc_id_prjt-proc_ctrl",
    "zc_id_project"
-  ],
-  [
-   "zc_id_process",
-   "zc_id_version"
   ],
   [
    "zc_id_proc-approve",
@@ -2292,16 +2476,24 @@
    "zc_id_prod-file"
   ],
   [
-   "zc_id_prod-sales",
-   "zc_id_production"
-  ],
-  [
    "zc_id_prod-air_cert-sales",
    "zc_id_prod-sales"
   ],
   [
-   "zc_id_prod-payload",
-   "zc_id_production"
+   "zc_id_prod-ammunition-made",
+   "zc_id_prod-ammunition"
+  ],
+  [
+   "zc_id_prod-ammunition-purchase",
+   "zc_id_prod-ammunition"
+  ],
+  [
+   "zc_id_prod-ammunition-request",
+   "zc_id_prod-ammunition"
+  ],
+  [
+   "zc_id_prod-ammunition-sales",
+   "zc_id_prod-ammunition"
   ],
   [
    "zc_id_prod-transform",
@@ -2316,10 +2508,6 @@
    "zc_id_prod-retail"
   ],
   [
-   "zc_id_prod-made",
-   "zc_id_production"
-  ],
-  [
    "zc_id_prod-retail-made",
    "zc_id_prod-made"
   ],
@@ -2328,20 +2516,12 @@
    "zc_id_prod-apparel"
   ],
   [
-   "zc_id_prod-purchase",
-   "zc_id_production"
-  ],
-  [
    "zc_id_prod-retail-purchase",
    "zc_id_prod-purchase"
   ],
   [
    "zc_id_prod-apparel-purchase",
    "zc_id_prod-apparel"
-  ],
-  [
-   "zc_id_prod-request",
-   "zc_id_production"
   ],
   [
    "zc_id_prod-retail-request",
@@ -2412,6 +2592,10 @@
    "zc_id_prod-consulting"
   ],
   [
+   "zc_id_prod-copyright-sales",
+   "zc_id_prod-certificate"
+  ],
+  [
    "zc_id_prod-pub_affairs",
    "zc_id_production"
   ],
@@ -2450,10 +2634,6 @@
   [
    "zc_id_prod-diploma-sales",
    "zc_id_prod-sales"
-  ],
-  [
-   "zc_id_prod-electric-eng-made",
-   "zc_id_prod-combine"
   ],
   [
    "zc_id_prod-investigation",
@@ -2514,6 +2694,26 @@
   [
    "zc_id_prod-fo_insurance-sales",
    "zc_id_prod-insurance"
+  ],
+  [
+   "zc_id_prod-foods",
+   "zc_id_prod-payload"
+  ],
+  [
+   "zc_id_prod-foods-made",
+   "zc_id_prod-foods"
+  ],
+  [
+   "zc_id_prod-foods-purchase",
+   "zc_id_prod-foods"
+  ],
+  [
+   "zc_id_prod-foods-request",
+   "zc_id_prod-foods"
+  ],
+  [
+   "zc_id_prod-foods-sales",
+   "zc_id_prod-foods"
   ],
   [
    "zc_id_prod-traffic",
@@ -2584,6 +2784,22 @@
    "zc_id_prod-sales"
   ],
   [
+   "zc_id_prod-fuel-made",
+   "zc_id_prod-made"
+  ],
+  [
+   "zc_id_prod-fuel-purchase",
+   "zc_id_prod-purchase"
+  ],
+  [
+   "zc_id_prod-fuel-request",
+   "zc_id_prod-request"
+  ],
+  [
+   "zc_id_prod-fuel-sales",
+   "zc_id_prod-sales"
+  ],
+  [
    "zc_id_prod-grocery",
    "zc_id_prod-retail"
   ],
@@ -2644,7 +2860,27 @@
    "zc_id_prod-legal_tender"
   ],
   [
+   "zc_id_prod-legal_tender-purchase",
+   "zc_id_prod-legal_tender"
+  ],
+  [
+   "zc_id_prod-legal_tender-request",
+   "zc_id_prod-legal_tender"
+  ],
+  [
+   "zc_id_prod-legal_tender-sales",
+   "zc_id_prod-legal_tender"
+  ],
+  [
+   "zc_id_prod-license-made",
+   "zc_id_prod-license"
+  ],
+  [
    "zc_id_prod-license-purchase",
+   "zc_id_prod-license"
+  ],
+  [
+   "zc_id_prod-license-request",
    "zc_id_prod-license"
   ],
   [
@@ -2740,6 +2976,38 @@
    "zc_id_prod-made"
   ],
   [
+   "zc_id_prod-medicine-made",
+   "zc_id_prod-made"
+  ],
+  [
+   "zc_id_prod-medicine-purchase",
+   "zc_id_prod-purchase"
+  ],
+  [
+   "zc_id_prod-medicine-request",
+   "zc_id_prod-request"
+  ],
+  [
+   "zc_id_prod-medicine-sales",
+   "zc_id_prod-sales"
+  ],
+  [
+   "zc_id_prod-ntl-resource-made",
+   "zc_id_prod-made"
+  ],
+  [
+   "zc_id_prod-ntl-resource-purchase",
+   "zc_id_prod-purchase"
+  ],
+  [
+   "zc_id_prod-ntl-resource-request",
+   "zc_id_prod-request"
+  ],
+  [
+   "zc_id_prod-ntl-resource-sales",
+   "zc_id_prod-sales"
+  ],
+  [
    "zc_id_prod-openapi-made",
    "zc_id_prod-made"
   ],
@@ -2762,6 +3030,10 @@
   [
    "zc_id_prod-passenger",
    "zc_id_prod-payload"
+  ],
+  [
+   "zc_id_prod-patent-license-sales",
+   "zc_id_prod-certificate"
   ],
   [
    "zc_id_prod-payload_rr_stor-container",
@@ -2838,6 +3110,26 @@
   [
    "zc_id_prod-proxy_rr_principal",
    "zc_id_lifecycle_rr_non_self"
+  ],
+  [
+   "zc_id_prod-publicity",
+   "zc_id_production"
+  ],
+  [
+   "zc_id_prod-publicity-made",
+   "zc_id_prod-made"
+  ],
+  [
+   "zc_id_prod-publicity-purchase",
+   "zc_id_prod-publicity"
+  ],
+  [
+   "zc_id_prod-publicity-request",
+   "zc_id_prod-publicity"
+  ],
+  [
+   "zc_id_prod-publicity-sales",
+   "zc_id_prod-publicity"
   ],
   [
    "zc_id_prod-purchase_rr_project",
@@ -3060,6 +3352,10 @@
    "zc_id_prod-investigation"
   ],
   [
+   "zc_id_prod-trademark-sales",
+   "zc_id_prod-certificate"
+  ],
+  [
    "zc_id_prod-traffic_rr_contacts",
    "zc_id_lifecycle_rr_non_self"
   ],
@@ -3096,6 +3392,26 @@
    "zc_id_prod-sales"
   ],
   [
+   "zc_id_prod-weapon",
+   "zc_id_prod-payload"
+  ],
+  [
+   "zc_id_prod-weapon-made",
+   "zc_id_prod-made"
+  ],
+  [
+   "zc_id_prod-weapon-purchase",
+   "zc_id_prod-purchase"
+  ],
+  [
+   "zc_id_prod-weapon-request",
+   "zc_id_prod-request"
+  ],
+  [
+   "zc_id_prod-weapon-sales",
+   "zc_id_prod-sales"
+  ],
+  [
    "zc_id_production_r_log-status",
    "zc_id_lifecycle_r_rollback-status"
   ],
@@ -3121,6 +3437,10 @@
   ],
   [
    "zc_id_production_rr_bom",
+   "zc_id_lifecycle_rr_non_self"
+  ],
+  [
+   "zc_id_production_rr_labor",
    "zc_id_lifecycle_rr_non_self"
   ],
   [
@@ -3304,6 +3624,10 @@
    "zc_id_rate"
   ],
   [
+   "zc_id_rate-readiness",
+   "zc_id_rate"
+  ],
+  [
    "zc_id_rate-speed",
    "zc_id_rate"
   ],
@@ -3330,6 +3654,10 @@
   [
    "zc_id_ratio",
    "zc_id_eval-calculable"
+  ],
+  [
+   "zc_id_rati-correlation-coeff",
+   "zc_id_ratio"
   ],
   [
    "zc_id_rati-discount",
@@ -3612,8 +3940,12 @@
    "zc_id_standard"
   ],
   [
+   "zc_id_stan-qualification",
+   "zc_id_standard"
+  ],
+  [
    "zc_id_standard_r_formula",
-   "zc_ad_tensor_r_scalar"
+   "zc_id_lifecycle_r_evaluation"
   ],
   [
    "zc_id_standard_rr_law",
@@ -3640,6 +3972,10 @@
    "zc_id_stat-sto-voucher"
   ],
   [
+   "zc_id_stat-engagement_result",
+   "zc_id_statement"
+  ],
+  [
    "zc_id_stat-inspection",
    "zc_id_statement"
   ],
@@ -3649,6 +3985,18 @@
   ],
   [
    "zc_id_stat-mal-voucher",
+   "zc_id_stat-sto-voucher"
+  ],
+  [
+   "zc_id_stat-mmc-voucher",
+   "zc_id_stat-sto-voucher"
+  ],
+  [
+   "zc_id_stat-operational_order",
+   "zc_id_statement"
+  ],
+  [
+   "zc_id_stat-ren-voucher",
    "zc_id_stat-sto-voucher"
   ],
   [
@@ -3686,6 +4034,10 @@
   [
    "zc_id_stat-task_r_verify-status",
    "zc_id_lifecycle_r_rollback-status"
+  ],
+  [
+   "zc_id_stat-trade_order_r_pay-method",
+   "zc_id_lifecycle_r_tags"
   ],
   [
    "zc_id_stat-trade_order_rr_bill-pricing",
@@ -3901,7 +4253,7 @@
   ],
   [
    "zc_id_stor-plc-url",
-   "zc_id_place"
+   "zc_id_stor-data"
   ],
   [
    "zc_id_stor-plc-warehouse",
@@ -4100,6 +4452,34 @@
    "zc_id_status"
   ],
   [
+   "zc_id_stus-mili-attack",
+   "zc_id_status"
+  ],
+  [
+   "zc_id_stus-mili-command",
+   "zc_id_status"
+  ],
+  [
+   "zc_id_stus-mili-objective",
+   "zc_id_status"
+  ],
+  [
+   "zc_id_stus-mili-observation",
+   "zc_id_status"
+  ],
+  [
+   "zc_id_stus-mili-plan",
+   "zc_id_status"
+  ],
+  [
+   "zc_id_stus-mili-resource",
+   "zc_id_status"
+  ],
+  [
+   "zc_id_stus-mili-target",
+   "zc_id_status"
+  ],
+  [
    "zc_id_stus-ministry",
    "zc_id_stus-subject"
   ],
@@ -4284,6 +4664,22 @@
    "zc_id_lifecycle_rr_non_self"
   ],
   [
+   "zc_id_subj-mili-ministry",
+   "zc_id_orga-legal"
+  ],
+  [
+   "zc_id_subj-military",
+   "zc_id_subj-hierarchy"
+  ],
+  [
+   "zc_id_subj-military_rr_position",
+   "zc_id_lifecycle_rr_non_self"
+  ],
+  [
+   "zc_id_subj-military_rr_subordinate",
+   "zc_id_subj-hierarchy_rr_subordinate"
+  ],
+  [
    "zc_id_subj-ministry_rr_servant",
    "zc_id_lifecycle_rr_non_self"
   ],
@@ -4330,6 +4726,18 @@
   [
    "zc_id_subj-supranational",
    "zc_id_subj-sovereign"
+  ],
+  [
+   "zc_id_subj-team",
+   "zc_id_subjects"
+  ],
+  [
+   "zc_id_subj-team_rr_equipment",
+   "zc_id_lifecycle_rr_non_self"
+  ],
+  [
+   "zc_id_subj-team_rr_member",
+   "zc_id_lifecycle_rr_non_self"
   ],
   [
    "zc_id_subjects_rr_storage",
@@ -4404,6 +4812,10 @@
    "zc_id_tags"
   ],
   [
+   "zc_id_tags-pay-method",
+   "zc_id_tags"
+  ],
+  [
    "zc_id_tags-plan_action",
    "zc_id_tags"
   ],
@@ -4444,6 +4856,10 @@
    "zc_id_tags"
   ],
   [
+   "zc_id_tags-time_off",
+   "zc_id_tags"
+  ],
+  [
    "zc_id_tags-version",
    "zc_id_tags"
   ],
@@ -4454,10 +4870,6 @@
   [
    "zc_id_tags_poi",
    "zc_id_tags"
-  ],
-  [
-   "zc_id_task",
-   "zc_id_version"
   ],
   [
    "zc_id_task-commission",
@@ -4490,6 +4902,22 @@
   [
    "zc_id_task-merchandise_on",
    "zc_id_task"
+  ],
+  [
+   "zc_id_task-mili-covering",
+   "zc_id_mili-command"
+  ],
+  [
+   "zc_id_task-mili-seize",
+   "zc_id_mili-command"
+  ],
+  [
+   "zc_id_task-mili-suppressive",
+   "zc_id_mili-command"
+  ],
+  [
+   "zc_id_task-mili-terminate",
+   "zc_id_mili-command"
   ],
   [
    "zc_id_task-outbound",
@@ -4566,6 +4994,14 @@
   [
    "zc_id_task_rr_sto-voucher",
    "zc_id_lifecycle_rr_non_self"
+  ],
+  [
+   "zc_id_team-military",
+   "zc_id_subj-military"
+  ],
+  [
+   "zc_id_team-project",
+   "zc_id_subj-team"
   ],
   [
    "zc_id_threads",
@@ -4734,6 +5170,14 @@
   [
    "zc_id_vers-context_r_ver-status",
    "zc_id_lifecycle_r_rollback-status"
+  ],
+  [
+   "zc_id_weap-arm",
+   "zc_id_stor-container"
+  ],
+  [
+   "zc_id_weap-cannon",
+   "zc_id_stor-container"
   ]
  ]
 }
