@@ -23,6 +23,7 @@ import { generateApp, generateExtensions, generateModule, generateNamespaceWorks
 import { validateCoordinates, flowPlanFromWire, } from '@dsh-alioth/skill-alioth'
 import type {} from '@deepseek-ai/dsh-user-approval'
 import { findFrameworkBackend, runBridgeGenerate, verifyCargoCompile, type CargoVerifyMode } from './gen-bridge.ts'
+import { runVerifyBridge } from './verify-bridge.ts'
 
 export const name = 'tool-alioth'
 export const inject = ['tools']
@@ -39,6 +40,8 @@ export interface Config {
   approvalMode?: 'required' | 'bypass'
   /** `ontology-gen-bridge` binary path (fallback env `ALIOTH_GEN_BRIDGE_BIN`). */
   genBridgeBin?: string
+  /** `app_agent_verify_bridge` binary path (fallback env `ALIOTH_VERIFY_BRIDGE_BIN`). */
+  verifyBridgeBin?: string
   /** Read-only DSN of a database containing physical isahl tables (fallback env `ALIOTH_MODEL_SCHEMA_DATABASE_URL`). */
   modelSchemaDatabaseUrl?: string
   /** Rust compile verification policy (fallback env `ALIOTH_CARGO_VERIFY`, default `if-available`). */
@@ -50,6 +53,7 @@ export const Config: z<Config> = z.object({
   preProcRoot: z.string().required(),
   approvalMode: z.union(['required', 'bypass'] as const).default('bypass'),
   genBridgeBin: z.string(),
+  verifyBridgeBin: z.string(),
   modelSchemaDatabaseUrl: z.string(),
   cargoVerify: z.union(['required', 'if-available', 'off'] as const),
 })
@@ -959,7 +963,8 @@ export function apply(ctx: Context, config: Config): void {
       + 'Requires configured ALIOTH_GEN_BRIDGE_BIN and ALIOTH_MODEL_SCHEMA_DATABASE_URL (reference DB '
       + 'carrying physical isahl tables; ALIOTH_DATABASE_URL is registry-only). Refuses overwriting an '
       + 'existing service.json unless regenerate: true (which preserves handwritten lib.rs/Cargo.toml/'
-      + 'handlers). Optional cargo verification follows cargoVerify policy inside an AliothMeta checkout.',
+      + 'handlers). Optional cargo verification follows cargoVerify policy inside an AliothMeta checkout. '
+      + '后端与原型生成后，进入 workflow 验证步时用 alioth_verify_artifacts 与 alioth_e2e_verify 两个原子验证工具验收。',
     parameters: {
       namespace: {
         type: 'string',
@@ -1227,5 +1232,138 @@ export function apply(ctx: Context, config: Config): void {
       kind: 'other',
       rawInput: args as Record<string, unknown>,
     }),
+  }))
+
+  const verifyWorkspaceRoot = path.dirname(root)
+  const frameworkBackend = findFrameworkBackend(root)
+  const verifyMetaRoot = frameworkBackend === null ? undefined : path.resolve(frameworkBackend, '..', '..')
+  const verifyOptions = {
+    ...(config.verifyBridgeBin ? { binPath: config.verifyBridgeBin } : {}),
+    ...(verifyMetaRoot === undefined ? {} : { metaRoot: verifyMetaRoot }),
+  }
+  const presentVerify = (args: { namespace: string; app: string }, label: string) => ({
+    card: 'generic' as const,
+    title: `${label} ${args.namespace}/${args.app}`,
+    kind: 'other' as const,
+    rawInput: args as unknown as Record<string, unknown>,
+  })
+
+  ctx.tools.register(defineTool({
+    name: 'alioth_verify_artifacts',
+    description:
+      '复用 Meta 原生 VerifyArtifactsTool 的产物契约/规则/goal 保真校验；ok 为 false 时必须修复后再发布。'
+      + '经 app_agent_verify_bridge 对 workspace 根下的 Pre-Proc/<namespace>/Apps/<app> 执行产物级校验。',
+    parameters: {
+      namespace: { type: 'string', required: true, description: 'Namespace code, e.g. WZ.' },
+      app: { type: 'string', required: true, description: 'App code directory under Pre-Proc/<namespace>/Apps.' },
+      goal: { type: 'string', description: 'Optional goal text for goal-fidelity verification.' },
+      skipProgramGates: { type: 'boolean', description: 'Skip program build/test gates (bridge marks degraded).' },
+    },
+    output: {
+      schema: {
+        type: 'object',
+        additionalProperties: false,
+        properties: {
+          ok: { type: 'boolean', required: true },
+          success: { type: 'boolean', required: true },
+          tool: { type: 'string', required: true },
+          violationCount: { type: 'number', required: true },
+          violations: { type: 'array', required: true, items: { type: 'string' } },
+          failureCount: { type: 'number', required: true },
+          degraded: { type: 'boolean', required: true },
+          summary: { type: 'string', required: true },
+          raw: { type: 'object', additionalProperties: true, properties: {}, required: true },
+        },
+      },
+      render: (_args, value) => [{
+        type: 'text',
+        text: `ok=${value.ok} violations=${value.violationCount} failures=${value.failureCount} degraded=${value.degraded} — ${value.summary}`,
+      }],
+    },
+    async execute(args) {
+      const verdict = await runVerifyBridge(verifyWorkspaceRoot, {
+        tool: 'verify_artifacts',
+        namespace: args.namespace,
+        app: args.app,
+        ...(args.goal === undefined ? {} : { goal: args.goal }),
+        ...(args.skipProgramGates === undefined ? {} : { skipProgramGates: args.skipProgramGates }),
+      }, verifyOptions)
+      const rawViolations = Array.isArray(verdict.data.violations) ? verdict.data.violations : []
+      const violations = rawViolations.map(item => (
+        typeof item === 'object' && item !== null && 'message' in item
+          ? String(item.message)
+          : JSON.stringify(item)
+      ))
+      const violationCount = typeof verdict.data.violation_count === 'number' ? verdict.data.violation_count : violations.length
+      const failureCount = typeof verdict.data.failure_count === 'number' ? verdict.data.failure_count : 0
+      return {
+        ok: verdict.ok,
+        success: verdict.success,
+        tool: verdict.tool,
+        violationCount,
+        violations,
+        failureCount,
+        degraded: verdict.bridgeDegraded,
+        summary: verdict.error ?? (verdict.ok ? 'artifacts verified' : `${violationCount} violation(s), ${failureCount} failure(s)`),
+        raw: JSON.parse(JSON.stringify(verdict.data)),
+      }
+    },
+    presentCall: args => presentVerify(args, 'VerifyArtifacts'),
+  }))
+
+  ctx.tools.register(defineTool({
+    name: 'alioth_e2e_verify',
+    description:
+      '复用 Meta 原生 E2eVerifyTool 做链路断言与 check-e2e-app.mjs 浏览器级 E2E；环境降级（degraded/skipped）返回 ok=false 绝不冒充通过。',
+    parameters: {
+      namespace: { type: 'string', required: true, description: 'Namespace code, e.g. WZ.' },
+      app: { type: 'string', required: true, description: 'App code directory under Pre-Proc/<namespace>/Apps.' },
+      goal: { type: 'string', description: 'Optional goal text for E2E verification.' },
+      timeoutSecs: { type: 'number', description: 'Bridge E2E timeout in seconds (default 300).' },
+      skipProgramGates: { type: 'boolean', description: 'Skip program gates before E2E.' },
+    },
+    output: {
+      schema: {
+        type: 'object',
+        additionalProperties: false,
+        properties: {
+          ok: { type: 'boolean', required: true },
+          success: { type: 'boolean', required: true },
+          tool: { type: 'string', required: true },
+          violationCount: { type: 'number', required: true },
+          violations: { type: 'array', required: true, items: { type: 'string' } },
+          failureCount: { type: 'number', required: true },
+          degraded: { type: 'boolean', required: true },
+          summary: { type: 'string', required: true },
+          raw: { type: 'object', additionalProperties: true, properties: {}, required: true },
+        },
+      },
+      render: (_args, value) => [{
+        type: 'text',
+        text: `ok=${value.ok} violations=${value.violationCount} failures=${value.failureCount} degraded=${value.degraded} — ${value.summary}`,
+      }],
+    },
+    async execute(args) {
+      const verdict = await runVerifyBridge(verifyWorkspaceRoot, {
+        tool: 'e2e_verify',
+        namespace: args.namespace,
+        app: args.app,
+        ...(args.goal === undefined ? {} : { goal: args.goal }),
+        ...(args.timeoutSecs === undefined ? {} : { timeoutSecs: args.timeoutSecs }),
+        ...(args.skipProgramGates === undefined ? {} : { skipProgramGates: args.skipProgramGates }),
+      }, verifyOptions)
+      return {
+        ok: verdict.ok,
+        success: verdict.success,
+        tool: verdict.tool,
+        violationCount: 0,
+        violations: [],
+        failureCount: typeof verdict.data.failure_count === 'number' ? verdict.data.failure_count : 0,
+        degraded: verdict.bridgeDegraded,
+        summary: verdict.error ?? (verdict.ok ? 'e2e verified' : `e2e status=${String(verdict.data.status ?? 'unknown')}`),
+        raw: JSON.parse(JSON.stringify(verdict.data)),
+      }
+    },
+    presentCall: args => presentVerify(args, 'E2eVerify'),
   }))
 }

@@ -64,9 +64,9 @@ function makeEntry(
           name: "link",
           category: "reference",
           dataType: "bigint",
-          targetTable: "zc_id_object",
+          reference: { targetTable: "isahl.zc_id_object" },
           required: true,
-        } as never,
+        },
         { name: "calc_col", category: "computed", dataType: "numeric" },
       ],
     },
@@ -93,11 +93,83 @@ describe("entity provenance mapping", () => {
       is_nullable: true,
       display_name: "amount",
     });
-    expect(link!.field_type).toBe("reference");
-    expect(link!.is_nullable).toBe(false);
-    expect("reference_config" in link!).toBe(false);
+    expect(link).toEqual({
+      collection_id: "zc_id_demo",
+      name: "link",
+      display_name: "link",
+      field_type: "reference",
+      is_nullable: false,
+      reference_config: {
+        target_table: "zc_id_object",
+        local_key: "link",
+      },
+    });
     expect(e.unmappedFields).toHaveLength(1);
     expect(e.unmappedFields[0]!.name).toBe("calc_col");
+  });
+
+  it("exports junction reference_config without local_key", () => {
+    const e = buildEntityProvenanceEntry(
+      {
+        table: "isahl.zc_id_junction_demo",
+        name: "多对多示例",
+        inherits: [],
+        fields: [
+          {
+            name: "tags",
+            category: "reference",
+            dataType: "bigint",
+            title: "标签",
+            reference: {
+              targetTable: "isahl.zc_id_tag",
+              junctionTable: " isahl.rel_entity_tag ",
+              localKey: "ignored_fk",
+            },
+          },
+        ],
+      },
+      { nowIso: BASE_NOW, createdBy: "user-1" },
+    );
+    expect(e.fieldPayloads).toEqual([
+      {
+        collection_id: "zc_id_junction_demo",
+        name: "tags",
+        display_name: "标签",
+        field_type: "reference",
+        is_nullable: true,
+        reference_config: {
+          target_table: "zc_id_tag",
+          junction_table: "isahl.rel_entity_tag",
+        },
+      },
+    ]);
+  });
+
+  it("puts reference without targetTable into unmappedFields instead of payload", () => {
+    const e = buildEntityProvenanceEntry(
+      {
+        table: "isahl.zc_id_missing_target",
+        name: "缺目标示例",
+        inherits: [],
+        fields: [
+          {
+            name: "broken_link",
+            category: "reference",
+            dataType: "bigint",
+            reference: { targetTable: "  " },
+          },
+        ],
+      },
+      { nowIso: BASE_NOW, createdBy: "user-1" },
+    );
+    expect(e.fieldPayloads).toEqual([]);
+    expect(e.unmappedFields).toEqual([
+      {
+        name: "broken_link",
+        reason:
+          "reference 字段缺 targetTable，无法构造 Meta reference_config，需模型中心人工设计",
+      },
+    ]);
   });
 
   it("persists ledger atomically across read/write cycles (survives external reset)", async () => {

@@ -33,6 +33,11 @@ export interface FieldCreatePayload {
   readonly display_name: string;
   readonly field_type: string;
   readonly is_nullable: boolean;
+  readonly reference_config?: {
+    readonly target_table: string;
+    readonly local_key?: string;
+    readonly junction_table?: string;
+  };
 }
 
 interface UnmappedProvenanceField {
@@ -172,17 +177,39 @@ function mapFieldPayload(
     };
   }
   if (field.category === "reference") {
-    // Deliberately omit reference_config: its shape can trigger physical column creation
-    // in Meta apply paths and differs from dsh's ReferenceSpec. Target table is documented
-    // in the ModelRequest evidence for model-center review instead.
+    // Explicitly emit Meta ReferenceConfig so normalize_reference_field_type can
+    // normalize it to m2o (local_key) or m2n (junction_table) at /land time.
+    const target = field.reference?.targetTable
+      ? bareTableName(field.reference.targetTable).trim()
+      : "";
+    if (target === "") {
+      return {
+        payload: null,
+        reason:
+          "reference 字段缺 targetTable，无法构造 Meta reference_config，需模型中心人工设计",
+      };
+    }
+    const base = {
+      collection_id: table,
+      name: field.name,
+      display_name: field.title?.trim() || field.name,
+      field_type: "reference",
+      is_nullable: !(field.required ?? false),
+    };
+    const junctionTable = field.reference?.junctionTable?.trim();
     return {
-      payload: {
-        collection_id: table,
-        name: field.name,
-        display_name: field.title?.trim() || field.name,
-        field_type: "reference",
-        is_nullable: !(field.required ?? false),
-      },
+      payload: junctionTable
+        ? {
+            ...base,
+            reference_config: { target_table: target, junction_table: junctionTable },
+          }
+        : {
+            ...base,
+            reference_config: {
+              target_table: target,
+              local_key: field.reference?.localKey?.trim() || field.name,
+            },
+          },
       reason: null,
     };
   }

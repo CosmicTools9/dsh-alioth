@@ -589,6 +589,39 @@
     }
   },
   {
+    "name": "alioth_e2e_verify",
+    "description": "复用 Meta 原生 E2eVerifyTool 做链路断言与 check-e2e-app.mjs 浏览器级 E2E；环境降级（degraded/skipped）返回 ok=false 绝不冒充通过。",
+    "parameters": {
+      "type": "object",
+      "properties": {
+        "namespace": {
+          "type": "string",
+          "description": "Namespace code, e.g. WZ."
+        },
+        "app": {
+          "type": "string",
+          "description": "App code directory under Pre-Proc/<namespace>/Apps."
+        },
+        "goal": {
+          "type": "string",
+          "description": "Optional goal text for E2E verification."
+        },
+        "timeoutSecs": {
+          "type": "number",
+          "description": "Bridge E2E timeout in seconds (default 300)."
+        },
+        "skipProgramGates": {
+          "type": "boolean",
+          "description": "Skip program gates before E2E."
+        }
+      },
+      "required": [
+        "namespace",
+        "app"
+      ]
+    }
+  },
+  {
     "name": "alioth_entity_write",
     "description": "Register a new business entity on an existing isahl physical table (isahl forbids CREATE TABLE): INSERTs meta_collections + meta_fields rows. Every definition passes the write-path validators first — physical table existence, naming, conflicts, inheritance (exists/acyclic/depth), reference integrity (local_key vs the FK index), and real coordinate-dictionary codes; any violation fails the whole write with all issues listed. Requires approval when the deployment sets approvalMode=required. Query the registry with alioth_schema_info / alioth_schema_semantic_search before defining; pick an unregistered physical table (list: schema_info entities) for the new entity. NOTE: registration is a consumption-side extension of the bootstrapped registry — this plugin cannot advance the Alioth model (no new physical tables, no version changes); the registry is rebuilt from the published baseline on model refresh.",
     "parameters": {
@@ -930,7 +963,7 @@
   },
   {
     "name": "alioth_sources_scaffold",
-    "description": "Deterministic backend Sources generation (mirror layout) via the Rust ontology-gen-bridge full-leg pipeline (the same alioth-gen generator AppAgent uses). For each declared service with entities: writes contract-validated Sources/Apps/Services/{id}/service.json and invokes ontology-gen-bridge (live information_schema types, full models/repositories/handlers/generated legs; never an empty mount-only shell). Services with zero entities get contract service.json only (bridge codegen deferred until entities are declared). Existing namespace Cargo.toml is kept and updated idempotently by the bridge (members + workspace dependencies). Requires configured ALIOTH_GEN_BRIDGE_BIN and ALIOTH_MODEL_SCHEMA_DATABASE_URL (reference DB carrying physical isahl tables; ALIOTH_DATABASE_URL is registry-only). Refuses overwriting an existing service.json unless regenerate: true (which preserves handwritten lib.rs/Cargo.toml/handlers). Optional cargo verification follows cargoVerify policy inside an AliothMeta checkout.",
+    "description": "Deterministic backend Sources generation (mirror layout) via the Rust ontology-gen-bridge full-leg pipeline (the same alioth-gen generator AppAgent uses). For each declared service with entities: writes contract-validated Sources/Apps/Services/{id}/service.json and invokes ontology-gen-bridge (live information_schema types, full models/repositories/handlers/generated legs; never an empty mount-only shell). Services with zero entities get contract service.json only (bridge codegen deferred until entities are declared). Existing namespace Cargo.toml is kept and updated idempotently by the bridge (members + workspace dependencies). Requires configured ALIOTH_GEN_BRIDGE_BIN and ALIOTH_MODEL_SCHEMA_DATABASE_URL (reference DB carrying physical isahl tables; ALIOTH_DATABASE_URL is registry-only). Refuses overwriting an existing service.json unless regenerate: true (which preserves handwritten lib.rs/Cargo.toml/handlers). Optional cargo verification follows cargoVerify policy inside an AliothMeta checkout. 后端与原型生成后，进入 workflow 验证步时用 alioth_verify_artifacts 与 alioth_e2e_verify 两个原子验证工具验收。",
     "parameters": {
       "type": "object",
       "properties": {
@@ -1072,6 +1105,35 @@
       },
       "required": [
         "action"
+      ]
+    }
+  },
+  {
+    "name": "alioth_verify_artifacts",
+    "description": "复用 Meta 原生 VerifyArtifactsTool 的产物契约/规则/goal 保真校验；ok 为 false 时必须修复后再发布。经 app_agent_verify_bridge 对 workspace 根下的 Pre-Proc/<namespace>/Apps/<app> 执行产物级校验。",
+    "parameters": {
+      "type": "object",
+      "properties": {
+        "namespace": {
+          "type": "string",
+          "description": "Namespace code, e.g. WZ."
+        },
+        "app": {
+          "type": "string",
+          "description": "App code directory under Pre-Proc/<namespace>/Apps."
+        },
+        "goal": {
+          "type": "string",
+          "description": "Optional goal text for goal-fidelity verification."
+        },
+        "skipProgramGates": {
+          "type": "boolean",
+          "description": "Skip program build/test gates (bridge marks degraded)."
+        }
+      },
+      "required": [
+        "namespace",
+        "app"
       ]
     }
   },
