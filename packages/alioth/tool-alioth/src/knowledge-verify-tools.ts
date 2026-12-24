@@ -16,6 +16,7 @@ import { execFile } from "node:child_process";
 import {
   existsSync,
   mkdirSync,
+  readFileSync,
   renameSync,
   writeFileSync,
 } from "node:fs";
@@ -272,6 +273,29 @@ export async function runVisualVerify(
   const detail = pass
     ? `visual-verify PASS score=${score}`
     : `visual-verify 未通过（exit=${result.code ?? "null"} verdict=${parsedVerdict} degraded=${degraded}）：${tail(result.stderr || result.stdout, 500)}`;
+  if (pass) {
+    // cmdVerify 已在同一位置写出富 canonical 报告（screenshots / dimensions /
+    // scoring_inputs / viewport_metrics）；绝不能再用薄摘要覆盖，否则会把
+    // `check-visual-verify.ts` 需要的证据字段冲掉。仅在 canonical 报告缺失/非 PASS 时兜底写摘要。
+    try {
+      const existing = JSON.parse(readFileSync(reportPath, "utf8")) as Record<string, unknown>;
+      if (existing.verdict === "PASS") {
+        const canonicalScore = typeof existing.score === "number" ? existing.score : score;
+        return {
+          ok: true,
+          verdict: "PASS",
+          precheck: "passed",
+          reportWritten: true,
+          reportPath,
+          score: canonicalScore,
+          degraded: false,
+          detail,
+        };
+      }
+    } catch {
+      // 继续走下方兜底写出 PASS 摘要。
+    }
+  }
   return writeOutcome(
     pass ? "PASS" : "FAIL",
     "passed",

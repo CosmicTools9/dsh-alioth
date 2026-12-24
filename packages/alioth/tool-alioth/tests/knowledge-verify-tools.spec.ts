@@ -3,6 +3,7 @@ import {
   mkdirSync,
   mkdtempSync,
   readFileSync,
+  rmSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -204,6 +205,35 @@ describe("runVisualVerify real-bridge contract and stale-PASS hygiene", () => {
     expect(fail.ok).toBe(false);
     expect(fail.verdict).toBe("FAIL");
     expect(JSON.parse(readFileSync(reportFile, "utf8")).verdict).toBe("FAIL");
+  });
+});
+
+describe("runVisualVerify canonical report preservation", () => {
+  it("keeps cmdVerify rich canonical report intact on PASS instead of overwriting it", async () => {
+    const dir = mkdtempSync(path.join(tmpdir(), "vv-canonical-"));
+    try {
+      const html = path.join(dir, "m-v3.html");
+      writeFileSync(html, "<html><body>ok</body></html>");
+      const reportPath = path.join(dir, "visual-verify", "report.json");
+      mkdirSync(path.dirname(reportPath), { recursive: true });
+      const rich = JSON.stringify({ verdict: "PASS", score: 99, screenshots: ["desktop.png", "tablet.png", "mobile.png"] });
+      writeFileSync(reportPath, rich);
+      const deps: ToolBridgeDeps = {
+        fileExists: existsSync,
+        writeFileAtomic: (target, content) => writeFileSync(target, content, "utf8"),
+        run: async (cmd) =>
+          cmd === "ego-browser"
+            ? { code: 0, stdout: "0.6", stderr: "" }
+            : { code: 0, stdout: "report saved (score=99, verdict=PASS, degraded=false)", stderr: "" },
+      };
+      const r = await runVisualVerify({ prototypePath: html, metaRoot: path.resolve("/Users/william.d.zk/WorkSpace/AliothMeta"), reportDir: path.dirname(reportPath) }, deps);
+      expect(r.ok).toBe(true);
+      expect(r.score).toBe(99);
+      const after = JSON.parse(readFileSync(reportPath, "utf8")) as { screenshots?: unknown[] };
+      expect(after.screenshots).toHaveLength(3);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });
 
