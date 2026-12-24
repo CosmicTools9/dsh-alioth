@@ -105,3 +105,24 @@ export {
   type E2eCheck,
   type E2eReport,
 } from './e2e-report.ts'
+export {
+  buildEntityProvenanceEntry,
+  buildModelRequestBundle,
+  deliverModelRequestsOverHttp,
+  listMissingLocalProvenance,
+  provenanceLedgerPath,
+  readEntityProvenanceLedger,
+  reconcileLandedProvenance,
+  recordEntityProvenance,
+  toCreateModelRequestBody,
+  writeEntityProvenanceLedger,
+  bareTableName,
+  type EntityProvenanceEntry,
+  type EntityProvenanceLedger,
+  type ModelRequestDocument,
+  type ModelRequestBundleManifest,
+  type CollectionCreatePayload,
+  type FieldCreatePayload,
+  type HttpDeliveryResult,
+} from './entity-provenance.ts'
+export { appPrototypeRel, prototypePreviewUrl } from './prototype-url.ts'

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { EXTENSION_FILES, generateApp, generateBlock, generateExtensions, generateModule, generateService, generateNamespaceWorkspace, generateServiceCrate, sourceModuleDirs, sourceServiceDirs, validateArtifact, validateArtifactWith, type ArtifactSchemas } from '../src/index.ts'
+import { EXTENSION_FILES, generateApp, generateBlock, generateExtensions, generateModule, generateService, generateNamespaceWorkspace, sourceModuleDirs, sourceServiceDirs, validateArtifact, validateArtifactWith, type ArtifactSchemas } from '../src/index.ts'
 
 /** Self-contained valid app artifact (hand-written test data). */
 const VALID_APP = {
@@ -306,13 +306,11 @@ describe('gen-alioth sources scaffold generators', () => {
     expect(manifest).toContain('edition = "2021"')
   })
 
-  it('generates a mount-only service crate shell', () => {
-    const files = generateServiceCrate('Demo', 'inventory')
-    expect(Object.keys(files).sort()).toEqual(['backend/Cargo.toml', 'backend/src/lib.rs'])
-    expect(files['backend/Cargo.toml']).toContain('name = "demo-service-inventory"')
-    expect(files['backend/Cargo.toml']).toContain('../../../../../../..//Framework/backend/common')
-    expect(files['backend/src/lib.rs']).toContain('pub fn register_service_routes')
-    expect(files['backend/src/lib.rs']).toContain('/service/inventory')
+  it('declares workspace dependencies required by full-leg generated crates (incl. rust_decimal)', () => {
+    const manifest = generateNamespaceWorkspace('Demo', ['inventory'])
+    expect(manifest).toContain('rust_decimal')
+    expect(manifest).toContain('sqlx = { version = "0.9.1"')
+    expect(manifest).not.toContain('mount-only')
   })
 })
 

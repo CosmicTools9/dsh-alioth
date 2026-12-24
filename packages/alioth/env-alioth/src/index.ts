@@ -18,6 +18,7 @@ import z from '@deepseek-ai/schemastery'
 import { bootstrapDatabase, type BootstrapResult } from './bootstrap.ts'
 import { runDoctor, type DoctorReport } from './doctor.ts'
 import { parseModelSource, resolveModelSnapshot, type ModelSnapshot } from './model-source.ts'
+import { provisionPrototypeRoot } from './prototype-root.ts'
 import type { QueryResult, QueryResultRow } from 'pg'
 import { acquirePostgres, type PgHandle } from './pg.ts'
 export const name = 'env-alioth'
@@ -116,6 +117,11 @@ export class AliothEnv extends Service {
       })
     }
     return this.ensure
+  }
+
+  /** Materialize the vendored content-root layout (incl. Framework/) next to `preProcRoot` and return its content root. */
+  provisionContentRoot(preProcRoot: string): string {
+    return provisionPrototypeRoot(preProcRoot).contentRoot
   }
 
   /** State root (model snapshots + derived artifacts). */

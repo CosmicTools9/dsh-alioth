@@ -34,6 +34,8 @@ import {
   type FieldSpec,
   type RegistryView,
   type RepairClass,
+  appPrototypeRel,
+  prototypePreviewUrl,
 } from '@dsh-alioth/skill-alioth'
 import {
   appendClosureVerdict,
@@ -519,40 +521,10 @@ export function buildPrimitives(
     // 0. App creation — the application container: the contract-validated
     //    artifact tree (contract gate inside app_write; write-once).
     async appCreation(input) {
-      // Atomicity: validate declared entities BEFORE any artifact write.
       await preflightEntities(ctx, exec, args.entities)
-      const written = await runTool(ctx, exec, 'alioth_app_write', {
-        namespace: args.namespace,
-        code: args.code,
-        name: args.name,
-        modules: args.modules,
-        ...(args.blocks === undefined ? {} : { blocks: args.blocks }),
-        // 计划驱动扩展生成（上游 compose_app 的那一段）：计划里有什么就生成什么，
-        // 没有的保持如实骨架——同一个 wire 编解码器，非法计划由写入方拒绝。
-        plan: flowPlanToWire(buildPlan(args)),
-      })
-      writtenFiles = Array.isArray(written.files) ? written.files as string[] : []
-      // flow-plan.json（上游同路径 `Pre-Proc/{ns}/Apps/{app}/flow-plan.json`）：计划的**产物面**。
-      // 此前计划只作管线参数存在——消费者拿不到「这份 app 按什么计划生成」，计划漂移也无从对照。
-      const appDir = path.join(preProcRootOf(preProcRoot), args.namespace, 'Apps', args.code)
-      const planPath = path.join(appDir, 'flow-plan.json')
-      const planTemp = `${planPath}.tmp-${process.pid}`
-      // 非致命：app 树的权威写入是 `alioth_app_write`（写不动时它自己会响）。计划面跟着它落，
-      // 失败**如实记进 evidence**（不静默吞），但不改变本阶段的失败语义——否则一个只读/不可达的
-      // 根会让管线在「app 已写好」之后因附带产物而红，失败归因错位。
-      let planNote: string
-      try {
-        await mkdir(appDir, { recursive: true })
-        await writeFile(planTemp, `${JSON.stringify(flowPlanToWire(buildPlan(args)), null, 2)}\n`)
-        await rename(planTemp, planPath)
-        planNote = 'flow-plan.json written'
-      } catch (error) {
-        planNote = `flow-plan.json NOT written (${error instanceof Error ? error.message : String(error)})`
-      }
-      return {
-        evidence: `app creation: container ${args.namespace}/${args.code} ("${args.name}", intent: ${input}), ${writtenFiles.length} files, ${planNote}`,
-        artifacts: writtenFiles,
-      }
+      const w = await writeAppContainer(ctx, exec, args, preProcRoot, input)
+      writtenFiles = w.files
+      return { evidence: w.evidence, artifacts: w.files }
     },
 
     // 1. Semantic analysis — dialogue preconditions (alignment already done);
@@ -1157,6 +1129,10 @@ export function buildPrimitives(
       // 等于让调用方自己去猜是哪个门/哪条规则，而 detail 里已经有门 id、原因与修复方向。
       const firstFailure = failing[0]?.detail ?? ''
       const firstFailureShown = firstFailure.length > 400 ? `${firstFailure.slice(0, 400)}…` : firstFailure
+      // previewUrl points at the console byte server (`GET /preview/Pre-Proc/...`) only when
+      // `Apps/{app}/prototype.html` actually exists; never emit the dead `/apps/...` path.
+      const hasAppPrototype = await readFile(path.join(appDir, 'prototype.html'), 'utf8').then(() => true, () => false)
+      const previewRel = hasAppPrototype ? appPrototypeRel(args.namespace, args.code) : null
       const result: BuildResult = {
         appName: args.name,
         outputPath: `Pre-Proc/${args.namespace}/Apps/${args.code}/app.json`,
@@ -1164,7 +1140,7 @@ export function buildPrimitives(
         extensions: [],
         generatedFiles: writtenFiles,
         pendingConfirmations: [],
-        previewUrl: `/apps/${args.namespace}/${args.code}/prototype.html`,
+        ...(previewRel === null ? {} : { previewUrl: prototypePreviewUrl(previewRel) }),
         runtimeValidation: { valid: published, checks },
         hasRuntimeError: false,
       }
@@ -1253,5 +1229,117 @@ export function buildPlan(args: CreateArgs): FlowPlan {
     ...(args.businessRules === undefined ? {} : { businessRules: args.businessRules }),
     ...(args.appMeta === undefined ? {} : { appMeta: args.appMeta }),
     ...(args.coreConstraints === undefined ? {} : { coreConstraints: args.coreConstraints }),
+  }
+}
+
+/** Shared app container write (`alioth_app_write` + atomic `flow-plan.json`) via the tool registry. */
+async function writeAppContainer(
+  ctx: Context,
+  exec: ToolRunContext,
+  args: CreateArgs,
+  preProcRoot: string | undefined,
+  intent: string,
+): Promise<{ readonly files: string[]; readonly evidence: string }> {
+  const written = await runTool(ctx, exec, 'alioth_app_write', {
+    namespace: args.namespace,
+    code: args.code,
+    name: args.name,
+    modules: args.modules,
+    ...(args.blocks === undefined ? {} : { blocks: args.blocks }),
+    plan: flowPlanToWire(buildPlan(args)),
+  })
+  const files = Array.isArray(written.files) ? (written.files as string[]) : []
+  const appDir = path.join(preProcRootOf(preProcRoot), args.namespace, 'Apps', args.code)
+  const planPath = path.join(appDir, 'flow-plan.json')
+  const planTemp = `${planPath}.tmp-${process.pid}`
+  let planNote: string
+  try {
+    await mkdir(appDir, { recursive: true })
+    await writeFile(planTemp, `${JSON.stringify(flowPlanToWire(buildPlan(args)), null, 2)}\n`)
+    await rename(planTemp, planPath)
+    planNote = 'flow-plan.json written'
+  } catch (error) {
+    planNote = `flow-plan.json NOT written (${error instanceof Error ? error.message : String(error)})`
+  }
+  return {
+    files,
+    evidence: `app container ${args.namespace}/${args.code} ("${args.name}", intent: ${intent}), ${files.length} files, ${planNote}`,
+  }
+}
+
+/**
+ * Pure deterministic scaffold for `alioth_app_create` (D5 convergence):
+ * preflight entities → register declared entities → write contract tree + flow-plan →
+ * read-back inspect → optional first workflow step gate. NEVER runs semantic-analysis
+ * hollow stages and NEVER runs publishing/deployment. All child calls go through
+ * `ctx.tools.execute` so approvals, guard-alioth sandboxes and session logs apply.
+ */
+export async function runDeterministicScaffold(
+  ctx: Context,
+  exec: ToolRunContext,
+  args: CreateArgs,
+  workflowAdapter: string | undefined,
+  preProcRoot: string | undefined,
+): Promise<{
+  readonly entitiesRegistered: number
+  readonly filesWritten: number
+  readonly verified: boolean
+  readonly workflowGate: string
+  readonly stages: readonly string[]
+  readonly summary: string
+}> {
+  const stages: string[] = []
+  await preflightEntities(ctx, exec, args.entities)
+  stages.push('preflight-entities')
+
+  const entities = args.entities ?? []
+  for (const entity of entities) {
+    await runTool(ctx, exec, 'alioth_entity_write', {
+      table: entity.table,
+      name: entity.name,
+      ...(entity.inherits === undefined ? {} : { inherits: entity.inherits }),
+      ...(entity.category === undefined ? {} : { category: entity.category }),
+      ...(entity.coordinates === undefined ? {} : { coordinates: entity.coordinates }),
+      fields: entity.fields ?? [],
+    })
+  }
+  stages.push('entity-register')
+
+  const container = await writeAppContainer(ctx, exec, args, preProcRoot, 'alioth_app_create scaffold')
+  stages.push('app-write')
+
+  const inspected = await runTool(ctx, exec, 'alioth_app_inspect', {
+    namespace: args.namespace,
+    app: args.code,
+  })
+  const missing = Array.isArray(inspected.missing) ? inspected.missing : []
+  const verified = missing.length === 0
+  stages.push('app-inspect')
+
+  let workflowGate = 'not-configured'
+  if (workflowAdapter !== undefined) {
+    const step = await runTool(ctx, exec, 'alioth_workflow_step', {
+      namespace: args.namespace,
+      app: args.code,
+    })
+    if (step.finished !== true) {
+      await runTool(ctx, exec, 'alioth_workflow_complete', {
+        namespace: args.namespace,
+        app: args.code,
+      })
+      workflowGate = `step ${String(step.stepId)} passed`
+    } else {
+      workflowGate = 'finished'
+    }
+    stages.push('workflow-gate')
+  }
+
+  return {
+    entitiesRegistered: entities.length,
+    filesWritten: container.files.length,
+    verified,
+    workflowGate,
+    stages,
+    summary: `deterministic scaffold complete for ${args.namespace}/${args.code} (verified=${String(verified)}, workflowGate=${workflowGate}); NO publish/deploy performed — continue via alioth_workflow_step / alioth_workflow_complete, then alioth_publish with confirmed:true`,
   }
 }

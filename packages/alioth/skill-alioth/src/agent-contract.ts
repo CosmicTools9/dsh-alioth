@@ -62,22 +62,6 @@ export type AgentState =
   | { readonly kind: 'awaiting-user-input'; readonly reason?: string }
   | { readonly kind: 'failed'; readonly error?: string }
 
-/** The 9-stage pipeline order; `published` is the only successful terminal. */
-export const PIPELINE_ORDER = [
-  'app-creation',
-  'semantic-analysis',
-  'function-decomposition',
-  'ontology-analysis',
-  'module-creation',
-  'block-creation',
-  'ontology-transfer',
-  'service-api',
-  'e2e-verification',
-  'publishing',
-] as const
-
-export type PipelineStage = typeof PIPELINE_ORDER[number]
-
 /** The 7 metadata-scope gate stages swept by PipelineAdvance (StageId::all). */
 export const STAGE_IDS = [
   'appagent-ready',

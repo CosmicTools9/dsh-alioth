@@ -32,6 +32,7 @@ import { buildAppStatus } from './app-status.ts'
 import { isPrototypePath, listPrototypes, prototypeUrl } from './prototypes.ts'
 import { zipStore } from './zip-store.ts'
 import { collectSourcePackage, SourcePackageTooLargeError } from './source-package.ts'
+import { collectModelRequestPackageExtras, resolveProvenanceDataRoot } from './model-request-extras.ts'
 import {
   appendSourceDownloadAudit,
   loadSigningKey,
@@ -1335,7 +1336,8 @@ export function apply(ctx: Context, config: Config): void {
         return
       }
       try {
-        const pkg = await collectSourcePackage(appDir, check.payload.app)
+        const modelExtras = await collectModelRequestPackageExtras(appDir, resolveProvenanceDataRoot(ctx))
+        const pkg = await collectSourcePackage(appDir, check.payload.app, undefined, modelExtras.extras)
         const archive = zipStore(pkg.entries)
         const audit = {
           ts: new Date().toISOString(),

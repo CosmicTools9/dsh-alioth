@@ -20,6 +20,8 @@
  * @module @dsh-alioth/auth-web-alioth/prototypes
  */
 
+import { prototypePreviewUrl } from '@dsh-alioth/skill-alioth'
+
 import { readdir, stat } from 'node:fs/promises'
 import path from 'node:path'
 
@@ -85,7 +87,7 @@ export function isPrototypePath(rel: string): boolean {
 
 /** Every path this module hands out, as a `/preview/…` URL. */
 export function prototypeUrl(rel: string): string {
-  return `/preview/${rel.split('/').map(encodeURIComponent).join('/')}`
+  return prototypePreviewUrl(rel)
 }
 
 /** Recursively collect files under `root`, depth- and count-capped, symlink-free. */

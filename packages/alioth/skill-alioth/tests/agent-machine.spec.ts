@@ -1,8 +1,8 @@
 import { describe, expect, it } from 'vitest'
-import { parseStageTag, serializeStage, PIPELINE_ORDER, STAGE_IDS } from '../src/agent-contract.ts'
-import { advance, runPipeline, stageOf } from '../src/agent-machine.ts'
+import { parseStageTag, serializeStage, STAGE_IDS } from '../src/agent-contract.ts'
+import { advance, stageOf } from '../src/agent-machine.ts'
 import type { AgentPrimitives, AgentRun } from '../src/agent-machine.ts'
-import type { AgentState, BuildResult, FlowPlan } from '../src/agent-contract.ts'
+import type { AgentState, BuildResult, FlowPlan, PipelineTransition } from '../src/agent-contract.ts'
 
 const plan: FlowPlan = {
   usedModules: ['m-inventory'],
@@ -50,9 +50,32 @@ function runWith(state: AgentState): AgentRun {
   return { state, plan, history: [] }
 }
 
+const ROUNDTRIP_STAGE_KINDS = [
+  'app-creation', 'semantic-analysis', 'function-decomposition', 'ontology-analysis',
+  'module-creation', 'block-creation', 'ontology-transfer', 'service-api',
+  'e2e-verification', 'publishing',
+] as const
+
+async function drive(
+  input: string,
+  primitives: AgentPrimitives,
+  _plan?: FlowPlan,
+  maxPublishAttempts = 3,
+  maxE2eAttempts = 3,
+): Promise<AgentRun> {
+  const history: PipelineTransition[] = []
+  let run: AgentRun = { state: { kind: 'app-creation' }, plan, history }
+  for (let i = 0; i < 64 && stageOf(run.state) !== null; i++) {
+    const advanced = await advance(run, primitives, input, maxPublishAttempts, maxE2eAttempts)
+    history.push(advanced.transition)
+    run = { ...advanced.run, history }
+  }
+  return run
+}
+
 describe('agent-contract', () => {
   it('round-trips every pipeline stage through serde-compatible tags', () => {
-    for (const kind of PIPELINE_ORDER) {
+    for (const kind of ROUNDTRIP_STAGE_KINDS) {
       expect(parseStageTag(serializeStage(kind))).toBe(kind)
     }
   })
@@ -75,16 +98,16 @@ describe('agent-contract', () => {
   })
 })
 
-describe('agent-machine', () => {
+describe('agent-machine (advance step machine)', () => {
   it('walks the full active-Meta pipeline (9 stages + 7 gates) to published', async () => {
-    const run = await runPipeline('查询库存余额', primitives(), plan)
+    const run = await drive('查询库存余额', primitives(), plan)
     expect(run.state.kind).toBe('published')
     expect((run.state as { result: BuildResult }).result.hasRuntimeError).toBe(false)
     expect(stageOf(run.state)).toBeNull()
   })
 
   it('tracks the exact stage sequence', async () => {
-    const run = await runPipeline('查询库存余额', primitives(), plan)
+    const run = await drive('查询库存余额', primitives(), plan)
     const kinds = run.history.map(t => t.from.kind)
     expect(kinds).toEqual([
       'app-creation',
@@ -104,7 +127,7 @@ describe('agent-machine', () => {
 
   it('runs the gate sweep in StageId order', async () => {
     const seen: string[] = []
-    const run = await runPipeline('查询库存余额', primitives({
+    const run = await drive('查询库存余额', primitives({
       pipelineAdvance: async (stage) => { seen.push(stage); return { evidence: 'gate-pass' } },
     }), plan)
     expect(run.state.kind).toBe('published')
@@ -112,7 +135,7 @@ describe('agent-machine', () => {
   })
 
   it('carries artifact evidence on transitions', async () => {
-    const run = await runPipeline('查询库存余额', primitives({
+    const run = await drive('查询库存余额', primitives({
       ontologyAnalysis: async () => ({ evidence: 'entities: 3', artifacts: ['/pre-proc/test/_schema/entity.json'] }),
     }), plan)
     const ontology = run.history.find(t => t.from.kind === 'ontology-analysis')
@@ -121,7 +144,7 @@ describe('agent-machine', () => {
 
   it('retries E2E verification up to 3 attempts, then fails', async () => {
     const failing = primitives({ e2eVerification: async attempt => ({ evidence: `E2E failed (attempt ${attempt})` }) })
-    const run = await runPipeline('查询库存余额', failing, plan)
+    const run = await drive('查询库存余额', failing, plan)
     expect(run.state.kind).toBe('failed')
     expect((run.state as { error?: string }).error).toContain('3 attempts')
     expect(run.history.filter(t => t.from.kind === 'e2e-verification')).toHaveLength(3)
@@ -135,7 +158,7 @@ describe('agent-machine', () => {
         return { evidence: attempt === 1 ? 'E2E failed (attempt 1)' : 'e2e ok' }
       },
     })
-    const run = await runPipeline('查询库存余额', flaky, plan)
+    const run = await drive('查询库存余额', flaky, plan)
     expect(run.state.kind).toBe('published')
     expect(run.history.filter(t => t.from.kind === 'e2e-verification')).toHaveLength(2)
   })
@@ -147,7 +170,7 @@ describe('agent-machine', () => {
         result: { ...buildResult, runtimeValidation: { valid: false, checks: [{ name: 'contract', ok: false, detail: 'bad' }] } },
       }),
     })
-    const run = await runPipeline('查询库存余额', failing, plan)
+    const run = await drive('查询库存余额', failing, plan)
     expect(run.state.kind).toBe('failed')
     expect((run.state as { error?: string }).error).toContain('3 attempts')
     expect(run.history.filter(t => t.from.kind === 'publishing')).toHaveLength(4) // attempts 1..3 + terminal failure
@@ -155,7 +178,7 @@ describe('agent-machine', () => {
 
   it('pauses at a human gate and resumes on confirm', async () => {
     let calls = 0
-    const run = await runPipeline('查询库存余额', primitives({
+    const run = await drive('查询库存余额', primitives({
       pipelineAdvance: async (stage) => {
         if (stage === 'factor-dev') {
           return { evidence: 'HUMAN-GATE factor-dev: review DTOs before publishing' }
@@ -171,7 +194,7 @@ describe('agent-machine', () => {
   })
 
   it('fails when a human gate is rejected', async () => {
-    const run = await runPipeline('查询库存余额', primitives({
+    const run = await drive('查询库存余额', primitives({
       pipelineAdvance: async () => ({ evidence: 'HUMAN-GATE quality: review before publishing' }),
       resolveGate: async () => 'reject',
     }), plan)
@@ -180,7 +203,7 @@ describe('agent-machine', () => {
   })
 
   it('fails fast when a metadata gate check fails', async () => {
-    const run = await runPipeline('查询库存余额', primitives({
+    const run = await drive('查询库存余额', primitives({
       pipelineAdvance: async stage => ({ evidence: stage === 'block-extract' ? 'GATE-FAIL block-extract: artifact missing' : 'gate-pass' }),
     }), plan)
     expect(run.state.kind).toBe('failed')

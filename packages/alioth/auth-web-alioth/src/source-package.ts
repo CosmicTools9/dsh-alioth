@@ -68,6 +68,10 @@ export function isSourcePackagePath(rel: string): boolean {
   const segments = rel.split('/')
   if (segments.some(segment => segment === '' || segment === '.' || segment === '..')) return false
   if (segments.length === 1) return (ROOT_FILES as readonly string[]).includes(segments[0] ?? '')
+  if (segments[0] === '.planning' && segments[1] === 'model-requests' && segments.length === 3) {
+    const name = segments[2] ?? ''
+    return name.endsWith('.json') || name.endsWith('.mjs')
+  }
   return (TREE_ROOTS as readonly string[]).includes(segments[0] ?? '')
 }
 
@@ -86,6 +90,7 @@ export async function collectSourcePackage(
   appDir: string,
   appCode: string,
   limit: number = SOURCE_PACKAGE_MAX_BYTES,
+  extras?: Readonly<Record<string, string>>,
 ): Promise<SourcePackage> {
   const entries: ZipEntry[] = []
   let bytes = 0
@@ -134,6 +139,21 @@ export async function collectSourcePackage(
 
   for (const tree of TREE_ROOTS) {
     await walk(path.join(appDir, tree), tree, 0)
+  }
+
+  for (const [rel, content] of Object.entries(extras ?? {}).sort(([a], [b]) => a.localeCompare(b))) {
+    if (!isSourcePackagePath(rel)) {
+      throw new Error(`source package: extra path ${rel} is not deliverable`)
+    }
+    const data = Buffer.from(content, 'utf8')
+    bytes += data.byteLength
+    if (bytes > limit) throw new SourcePackageTooLargeError(bytes, limit)
+    entries.push({
+      name: `${appCode}/${rel}`,
+      data,
+      // Fixed mtime keeps repeated downloads of the same model-request bundle reproducible.
+      mtime: new Date('2026-01-01T00:00:00Z'),
+    })
   }
 
   return { entries, bytes }

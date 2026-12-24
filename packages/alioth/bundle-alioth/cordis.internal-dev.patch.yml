@@ -1,0 +1,22 @@
+# Internal developer overlay (D1 locked decision) — NEVER apply to the shared online SaaS bundle.
+# Usage: dsh --profile headless \
+#   --patch packages/alioth/bundle-alioth/cordis.patch.yml \
+#   --patch packages/alioth/bundle-alioth/cordis.internal-dev.patch.yml "<task>"
+# Note: top-level patch rows REPLACE rows with the same id, so each row below restates its
+# plugin `name` and full `config` (including preProcRoot). Requirements: preProcRoot points
+# INSIDE an AliothMeta checkout (`$ALIOTH_META_ROOT/Pre-Proc`), ALIOTH_META_ROOT is set,
+# ALIOTH_GEN_BRIDGE_BIN points to a built `ontology-gen-bridge` binary and
+# ALIOTH_MODEL_SCHEMA_DATABASE_URL points to a read-only DB carrying physical isahl tables.
+
+- id: tool-alioth-orchestrator
+  name: '@dsh-alioth/tool-alioth-orchestrator'
+  config:
+    preProcRoot: !!js "process.env.ALIOTH_PRE_PROC_ROOT ?? process.env.HOME + '/.dsh-alioth/Pre-Proc'"
+    publishMode: 'meta-deploy'
+    metaRoot: !!js "process.env.ALIOTH_META_ROOT"
+
+- id: tool-alioth
+  name: '@dsh-alioth/tool-alioth'
+  config:
+    preProcRoot: !!js "process.env.ALIOTH_PRE_PROC_ROOT ?? process.env.HOME + '/.dsh-alioth/Pre-Proc'"
+    cargoVerify: 'required'

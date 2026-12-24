@@ -9,7 +9,7 @@
 
 import type { Context } from '@deepseek-ai/cordis'
 import { defineTool } from '@deepseek-ai/dsh-tools'
-import { validateEntitySpec, type EntitySpec, type FieldSpec, type RegistryView } from '@dsh-alioth/skill-alioth'
+import { buildEntityProvenanceEntry, provenanceLedgerPath, recordEntityProvenance, validateEntitySpec, type EntitySpec, type FieldSpec, type RegistryView } from '@dsh-alioth/skill-alioth'
 import type {} from '@deepseek-ai/dsh-user-approval'
 
 const FIELD_CATEGORIES = ['scalar', 'reference', 'computed', 'auto'] as const
@@ -250,6 +250,19 @@ export function registerEntityWrite(ctx: Context, approvalMode: 'required' | 'by
             field.title ?? '',
           ],
         )
+      }
+      // Record origin in the file-based provenance ledger (survives resetRegistry, which drops DB
+      // schemas only) so export/import to Meta goes through proposed ModelRequests rather than raw SQL.
+      // Ledger failure never fails an already-committed registration or prompts a blind retry.
+      try {
+        const ledgerFile = provenanceLedgerPath(ctx.aliothEnv.dataRoot())
+        const entry = buildEntityProvenanceEntry(spec, {
+          ...(args.category !== undefined ? { category: args.category } : {}),
+          createdBy: 'dsh-alioth',
+        })
+        await recordEntityProvenance(ledgerFile, entry)
+      } catch (error) {
+        ctx.logger.warn(`alioth_entity_write: entity registered in registry, but provenance ledger write failed: ${String(error)}`)
       }
       return { table: spec.table, name: spec.name, fields: spec.fields.length }
     },

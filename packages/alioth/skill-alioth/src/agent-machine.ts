@@ -20,7 +20,7 @@
  */
 
 import type { AgentState, BuildResult, FlowPlan, PipelineTransition } from './agent-contract.ts'
-import { PIPELINE_ORDER, STAGE_IDS } from './agent-contract.ts'
+import { STAGE_IDS } from './agent-contract.ts'
 
 /** Stage execution result feeding the transition. */
 export interface StageOutput {
@@ -74,9 +74,6 @@ export interface AgentRun {
   readonly result?: BuildResult
 }
 
-function initialState(): AgentState {
-  return { kind: 'app-creation' }
-}
 
 /** The stage kind for a state; terminal states have no pipeline position. */
 export function stageOf(state: AgentState): string | null {
@@ -233,22 +230,3 @@ export async function advance(
   }
 }
 
-/** Run the full pipeline to a terminal or pausing state. */
-export async function runPipeline(
-  input: string,
-  primitives: AgentPrimitives,
-  initialPlan: FlowPlan,
-  maxPublishAttempts = 3,
-  maxE2eAttempts = 3,
-): Promise<AgentRun> {
-  let run: AgentRun = { state: initialState(), plan: initialPlan, history: [] }
-  const history: PipelineTransition[] = []
-  // Bound: E2E ≤3 + publishing ≤3 + 7 gates + 9 stages + slack.
-  const maxAdvances = PIPELINE_ORDER.length + 24
-  for (let i = 0; i < maxAdvances && stageOf(run.state) !== null; i++) {
-    const advanced = await advance(run, primitives, input, maxPublishAttempts, maxE2eAttempts)
-    history.push(advanced.transition)
-    run = { ...advanced.run, history }
-  }
-  return run
-}

@@ -19,9 +19,10 @@ import path from 'node:path'
 import type { Context } from '@deepseek-ai/cordis'
 import z from '@deepseek-ai/schemastery'
 import { defineTool, type ToolRunContext } from '@deepseek-ai/dsh-tools'
-import { generateApp, generateExtensions, generateModule, generateNamespaceWorkspace, generateService, generateServiceCrate, sourceModuleDirs, validateArtifact, displayModelVersion, modelVersionAnchor, satisfiesModelVersion } from '@dsh-alioth/gen-alioth'
+import { generateApp, generateExtensions, generateModule, generateNamespaceWorkspace, generateService, sourceModuleDirs, validateArtifact, displayModelVersion, modelVersionAnchor, satisfiesModelVersion } from '@dsh-alioth/gen-alioth'
 import { validateCoordinates, flowPlanFromWire, } from '@dsh-alioth/skill-alioth'
 import type {} from '@deepseek-ai/dsh-user-approval'
+import { findFrameworkBackend, runBridgeGenerate, verifyCargoCompile, type CargoVerifyMode } from './gen-bridge.ts'
 
 export const name = 'tool-alioth'
 export const inject = ['tools']
@@ -36,12 +37,21 @@ export interface Config {
    * only for unattended/CI deployments.
    */
   approvalMode?: 'required' | 'bypass'
+  /** `ontology-gen-bridge` binary path (fallback env `ALIOTH_GEN_BRIDGE_BIN`). */
+  genBridgeBin?: string
+  /** Read-only DSN of a database containing physical isahl tables (fallback env `ALIOTH_MODEL_SCHEMA_DATABASE_URL`). */
+  modelSchemaDatabaseUrl?: string
+  /** Rust compile verification policy (fallback env `ALIOTH_CARGO_VERIFY`, default `if-available`). */
+  cargoVerify?: CargoVerifyMode
 }
 
 /** Schemastery configuration for the alioth tool consumer. */
 export const Config: z<Config> = z.object({
   preProcRoot: z.string().required(),
   approvalMode: z.union(['required', 'bypass'] as const).default('bypass'),
+  genBridgeBin: z.string(),
+  modelSchemaDatabaseUrl: z.string(),
+  cargoVerify: z.union(['required', 'if-available', 'off'] as const),
 })
 
 /** Alioth namespace contract: `^[A-Z][a-zA-Z0-9-]*$` (Gateway runtime requirement). */
@@ -939,15 +949,17 @@ export function apply(ctx: Context, config: Config): void {
   ctx.tools.register(defineTool({
     name: 'alioth_sources_scaffold',
     description:
-      'Deterministic backend Sources scaffold (mirror layout): per declared service writes '
-      + 'Sources/Apps/Services/{id}/service.json (contract-validated; entities with coordinates '
-      + 'from your semantic alignment) plus a mount-only backend crate shell (Cargo.toml + '
-      + 'src/lib.rs), and the namespace workspace Cargo.toml (namespace root) joining the crates. '
-      + 'Business/DTO code is NOT generated here — author it in gated workflow steps '
-      + '(alioth-service track); the shell only mounts the service scope. Refuses overwrite: '
-      + 'an existing service.json or namespace Cargo.toml stops the scaffold (inspect first). '
-      + 'Compiles only where the Framework crates resolve (AliothMeta checkout or provisioned '
-      + 'content root).',
+      'Deterministic backend Sources generation (mirror layout) via the Rust ontology-gen-bridge '
+      + 'full-leg pipeline (the same alioth-gen generator AppAgent uses). For each declared service '
+      + 'with entities: writes contract-validated Sources/Apps/Services/{id}/service.json and invokes '
+      + 'ontology-gen-bridge (live information_schema types, full models/repositories/handlers/'
+      + 'generated legs; never an empty mount-only shell). Services with zero entities get contract '
+      + 'service.json only (bridge codegen deferred until entities are declared). Existing namespace '
+      + 'Cargo.toml is kept and updated idempotently by the bridge (members + workspace dependencies). '
+      + 'Requires configured ALIOTH_GEN_BRIDGE_BIN and ALIOTH_MODEL_SCHEMA_DATABASE_URL (reference DB '
+      + 'carrying physical isahl tables; ALIOTH_DATABASE_URL is registry-only). Refuses overwriting an '
+      + 'existing service.json unless regenerate: true (which preserves handwritten lib.rs/Cargo.toml/'
+      + 'handlers). Optional cargo verification follows cargoVerify policy inside an AliothMeta checkout.',
     parameters: {
       namespace: {
         type: 'string',
@@ -991,6 +1003,10 @@ export function apply(ctx: Context, config: Config): void {
         },
         description: 'Service declarations (one service per ontology domain group).',
       },
+      regenerate: {
+        type: 'boolean',
+        description: 'When true, allow existing service.json/backend crates to be regenerated without overwriting protected hand-written files (omit --write-all).',
+      },
     },
     output: {
       schema: {
@@ -1005,18 +1021,15 @@ export function apply(ctx: Context, config: Config): void {
       },
       render: (_args, value) => [{
         type: 'text',
-        text: `Scaffolded ${String(value.namespace)} Sources: ${value.serviceIds.length} service(s), `
-          + `${value.files.length} files (contract shells + workspace manifest)`,
+        text: `Scaffolded ${String(value.namespace)} Sources: ${value.serviceIds.length} service(s), ${value.files.length} files`,
       }],
     },
     async execute(args) {
       if (args.services.length === 0) {
         throw new Error('alioth_sources_scaffold: declare at least one service')
       }
-      // 上游 crate-naming convention: {ns_lower}-service-{id} (wz-service-*,
-      // cosmic-tools-service-*) — keeps gateway dep keys per-namespace collision-free.
+      const regenerate = args.regenerate === true
       const nsLower = args.namespace.toLowerCase()
-      // 一次性解析：这批 service.json 共用同一个依赖声明（部署自己的模型版本）。
       const aliothVersion = modelVersionAnchor((await modelInfoOf(ctx))?.version)
       const specs = args.services.map(service => generateService({
         id: service.id,
@@ -1028,7 +1041,6 @@ export function apply(ctx: Context, config: Config): void {
         backendCrate: `${nsLower}-service-${service.id}`,
         hasBackend: true,
         hasFrontend: false,
-        // 同一口径：service.json 的 aliothVersion 声明它对模型的依赖。
         aliothVersion,
         ontology: {
           entities: (service.entities ?? []).map(entity => ({
@@ -1039,9 +1051,6 @@ export function apply(ctx: Context, config: Config): void {
           })),
         },
       }))
-      // G3.5 discipline, deterministically enforced: declared coordinates MUST
-      // be real dictionary codes; omitted coordinates stay the honest Unclear
-      // state (never guess, never accept placeholder codes).
       for (const service of args.services) {
         for (const entity of service.entities ?? []) {
           const issues = validateCoordinates(entity.coordinates)
@@ -1059,52 +1068,94 @@ export function apply(ctx: Context, config: Config): void {
 
       const nsRoot = path.resolve(root, args.namespace)
       const sourcesRoot = path.join(nsRoot, 'Sources')
-      const written: string[] = []
-      const refused: string[] = []
-
-      // Upstream layout: the namespace workspace manifest sits at the
-      // namespace root (Pre-Proc/{ns}/Cargo.toml), members reference Sources/.
       const workspaceManifest = path.join(nsRoot, 'Cargo.toml')
-      if (existsSync(workspaceManifest)) {
-        refused.push('Cargo.toml (namespace workspace)')
-      }
-      const planned: { readonly relative: string; readonly content: string }[] = []
-      for (const [serviceIndex, service] of args.services.entries()) {
-        const serviceDir = path.join(sourcesRoot, 'Apps', 'Services', service.id)
-        const serviceJson = path.join(serviceDir, 'service.json')
-        if (existsSync(serviceJson)) {
+      const refused: string[] = []
+      for (const service of args.services) {
+        const serviceJson = path.join(sourcesRoot, 'Apps', 'Services', service.id, 'service.json')
+        if (!regenerate && existsSync(serviceJson)) {
           refused.push(`Sources/Apps/Services/${service.id}/service.json`)
-          continue
         }
-        planned.push({ relative: `Sources/Apps/Services/${service.id}/service.json`, content: `${JSON.stringify(specs[serviceIndex], null, 2)}\n` })
-        for (const [relative, content] of Object.entries(generateServiceCrate(args.namespace, service.id))) {
-          planned.push({ relative: `Sources/Apps/Services/${service.id}/${relative}`, content })
-        }
-      }
-      if (refused.length > 0 && planned.length > 0) {
-        throw new Error(`alioth_sources_scaffold: refusing partial scaffold — existing: ${refused.join(', ')} (inspect first, scaffold the rest separately)`)
       }
       if (refused.length > 0) {
-        throw new Error(`alioth_sources_scaffold: nothing to scaffold — existing: ${refused.join(', ')}`)
+        throw new Error(`alioth_sources_scaffold: refusing existing service.json (pass regenerate: true to regenerate via bridge): ${refused.join(', ')}`)
       }
-      if (existsSync(workspaceManifest)) {
-        // All services exist; only the manifest is present — nothing to do.
+
+      const servicePlans = args.services.map((service, index) => {
+        const serviceDir = path.join(sourcesRoot, 'Apps', 'Services', service.id)
+        if (!serviceDir.startsWith(sourcesRoot + path.sep)) {
+          throw new Error(`alioth_sources_scaffold: invalid service id path ${service.id}`)
+        }
+        const serviceJson = path.join(serviceDir, 'service.json')
+        const keepExistingManifest = regenerate && existsSync(serviceJson)
         return {
-          namespace: args.namespace,
-          serviceIds: [],
-          files: [],
-          summary: 'Sources already scaffolded (workspace manifest present; every declared service exists)',
+          service,
+          serviceDir,
+          serviceJson,
+          keepExistingManifest,
+          spec: specs[index],
+          entitiesCount: keepExistingManifest ? null : (service.entities ?? []).length,
+        }
+      })
+
+      // Services needing bridge codegen require binary + reference DB + Framework preflight BEFORE writing.
+      const needsBridge = servicePlans.some(p => p.keepExistingManifest || p.entitiesCount !== 0)
+      const binaryPath = config.genBridgeBin ?? process.env.ALIOTH_GEN_BRIDGE_BIN ?? ''
+      const modelSchemaDatabaseUrl = config.modelSchemaDatabaseUrl ?? process.env.ALIOTH_MODEL_SCHEMA_DATABASE_URL ?? ''
+      const cargoVerify: CargoVerifyMode = config.cargoVerify
+        ?? (process.env.ALIOTH_CARGO_VERIFY as CargoVerifyMode | undefined)
+        ?? 'if-available'
+      if (needsBridge) {
+        if (binaryPath === '') {
+          throw new Error('alioth_sources_scaffold: ontology-gen-bridge binaryPath not configured — set tool-alioth config genBridgeBin or env ALIOTH_GEN_BRIDGE_BIN (no TS shell fallback)')
+        }
+        if (modelSchemaDatabaseUrl === '') {
+          throw new Error('alioth_sources_scaffold: modelSchemaDatabaseUrl not configured — set ALIOTH_MODEL_SCHEMA_DATABASE_URL to a read-only reference DB carrying physical isahl tables (ALIOTH_DATABASE_URL is registry-only)')
+        }
+        if (findFrameworkBackend(nsRoot) === null) {
+          const envService = ctx.get('aliothEnv') as { provisionContentRoot?: (root: string) => string } | undefined
+          envService?.provisionContentRoot?.(root)
+          if (findFrameworkBackend(nsRoot) === null) {
+            throw new Error(`alioth_sources_scaffold: Framework/backend (common, crud) not resolvable above ${nsRoot} — set ALIOTH_PRE_PROC_ROOT under a provisioned content root or AliothMeta Pre-Proc`)
+          }
         }
       }
-      planned.push({ relative: 'Cargo.toml', content: generateNamespaceWorkspace(args.namespace, args.services.map(service => service.id)) })
-      for (const file of planned) {
-        const target = path.join(nsRoot, file.relative)
-        if (!target.startsWith(nsRoot + path.sep)) {
-          throw new Error(`alioth_sources_scaffold: path escapes namespace root: ${file.relative}`)
+
+      const written: string[] = []
+      const bridgeNotes: string[] = []
+      const verifyNotes: string[] = []
+      if (!existsSync(workspaceManifest)) {
+        const initialManifest = generateNamespaceWorkspace(args.namespace, args.services.map(service => service.id))
+        await mkdir(nsRoot, { recursive: true })
+        await writeFile(workspaceManifest, initialManifest)
+        written.push('Cargo.toml')
+      }
+      for (const plan of servicePlans) {
+        const relativeServiceJson = `Sources/Apps/Services/${plan.service.id}/service.json`
+        if (!plan.keepExistingManifest) {
+          await mkdir(plan.serviceDir, { recursive: true })
+          await writeFile(plan.serviceJson, `${JSON.stringify(plan.spec, null, 2)}\n`)
+          written.push(relativeServiceJson)
         }
-        await mkdir(path.dirname(target), { recursive: true })
-        await writeFile(target, file.content)
-        written.push(file.relative)
+        if (plan.entitiesCount === 0 && !plan.keepExistingManifest) {
+          bridgeNotes.push(`${plan.service.id}: contract-only service.json (0 entities; bridge codegen deferred until entities declared)`)
+          continue
+        }
+        const report = await runBridgeGenerate({
+          binaryPath,
+          modelSchemaDatabaseUrl,
+          serviceDir: plan.serviceDir,
+          writeAll: !plan.keepExistingManifest,
+        })
+        for (const rel of report.written) {
+          written.push(`Sources/Apps/Services/${plan.service.id}/backend/${rel}`)
+        }
+        bridgeNotes.push(`${plan.service.id}: bridge generated ${report.written.length} file(s), enriched ${report.enriched_field_count} schema column(s), preserved ${report.skipped_handwritten.length} hand-written file(s)`)
+        const verify = await verifyCargoCompile(
+          report.out_dir,
+          report.crate_name ?? `${nsLower}-service-${plan.service.id}`,
+          cargoVerify,
+        )
+        verifyNotes.push(`${plan.service.id} cargo check: ${verify.status} (${verify.detail})`)
       }
       // Gateway wiring (namespace onboarding): the vendored gateway's build.rs
       // auto-generates route registration from Sources/Services/*/service.json —
@@ -1154,7 +1205,12 @@ export function apply(ctx: Context, config: Config): void {
         namespace: args.namespace,
         serviceIds: args.services.map(service => service.id),
         files: written,
-        summary: `scaffolded ${args.services.length} service(s): contract service.json + mount-only crate shells; author DTO/business code in gated workflow steps (alioth-service track)${gatewayWired ? '; gateway Cargo.toml wired' : ''}`,
+        summary: [
+          `scaffolded ${args.services.length} service(s) under Pre-Proc/${args.namespace}/Sources/Apps/Services`,
+          ...(bridgeNotes.length > 0 ? bridgeNotes : ['workspace/service manifests already up to date']),
+          ...verifyNotes,
+          gatewayWired ? 'gateway Cargo.toml wired' : '',
+        ].filter(Boolean).join('; '),
       }
     },
     presentCall: args => ({

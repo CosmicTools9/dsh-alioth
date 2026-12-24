@@ -52,7 +52,7 @@ const log = (msg: string): void => { if (verbose) console.log(msg) }
 const EXPECTED_TOOLS = [
   'alioth_app_list', 'alioth_app_inspect', 'alioth_app_write', 'alioth_app_configure', 'alioth_app_delete',
   'alioth_schema_info', 'alioth_schema_semantic_search', 'alioth_entity_write', 'alioth_sources_scaffold',
-  'alioth_workflow_step', 'alioth_workflow_complete', 'alioth_workflow_info', 'alioth_app_create',
+  'alioth_workflow_step', 'alioth_workflow_complete', 'alioth_workflow_info', 'alioth_app_create', 'alioth_publish',
   'alioth_workspace_current',
   'alioth_verify', 'alioth_closure', 'alioth_version', 'alioth_patch_assets',
   'alioth_capabilities', 'alioth_deferred', 'alioth_mapping_verdict', 'alioth_usage',

@@ -121,7 +121,7 @@
   },
   {
     "name": "alioth_app_create",
-    "description": "Programmatic end-to-end app creation: validates inputs, registers any missing entities (alioth_entity_write), writes the contract-validated artifact tree (alioth_app_write), and verifies by reading it back (alioth_app_inspect). All steps run through the tool registry — approvals and gates apply per step. Semantic alignment is NOT done here: align concepts to registry entities with alioth_schema_semantic_search first and pass the resolved entity references as `entities`. Fails atomically before writing when any referenced entity does not exist and is not declared.",
+    "description": "Pure deterministic app scaffold (NO semantic hollow stages, NO publish/deploy): validates declared entities atomically before writing (preflight), registers them via alioth_entity_write, writes the contract-validated tree via alioth_app_write plus flow-plan.json, and verifies read-back with alioth_app_inspect. Child steps run through ctx.tools.execute (approvals and sandbox guards apply). Semantic alignment is a precondition: align concepts with alioth_schema_semantic_search first. For full AppAgent tracks use alioth_workflow_step / alioth_workflow_complete afterwards; to publish use alioth_publish with confirmed: true.",
     "parameters": {
       "type": "object",
       "properties": {
@@ -827,6 +827,40 @@
     }
   },
   {
+    "name": "alioth_publish",
+    "description": "Explicit application publish (NEVER called implicitly by alioth_app_create). Requires confirmed: true — explain what will be published and obtain explicit user confirmation BEFORE calling. Always verifies local fail-closed preconditions (extension-verify bound to current fingerprint, no open degraded gates, quality & closure verdicts) and writes pipeline_manifest.json. mode=\"artifact\" (default; forced by deployment policy on the online bundle) produces deliverable artifacts only and performs NO server deployment. mode=\"meta-deploy\" (internal profile only, requires deployment publishMode=meta-deploy and preProcRoot inside metaRoot) runs Meta build-ns.sh release → release-to-namespace.sh → restart.sh (script /health gate) with .prev binary rollback.",
+    "parameters": {
+      "type": "object",
+      "properties": {
+        "namespace": {
+          "type": "string",
+          "description": "Caller namespace (resolve via alioth_workspace_current)."
+        },
+        "app": {
+          "type": "string",
+          "description": "App code under Pre-Proc/{namespace}/Apps/."
+        },
+        "confirmed": {
+          "type": "boolean",
+          "description": "MUST be true only after the user explicitly confirmed publishing."
+        },
+        "mode": {
+          "type": "string",
+          "description": "Publish mode; defaults to the deployment configured publishMode.",
+          "enum": [
+            "artifact",
+            "meta-deploy"
+          ]
+        }
+      },
+      "required": [
+        "namespace",
+        "app",
+        "confirmed"
+      ]
+    }
+  },
+  {
     "name": "alioth_schema_info",
     "description": "Query the Alioth entity registry (isahl_meta). Actions: \"entities\" — list collections (optional substring `query` on table/name, exact `category`); \"entity\" — one collection's fields (`collection` = table_name); \"search-fields\" — fields by substring on name/title (`query`). Use before defining or referencing any entity/field; the registry is the structural truth. When the deployment has no registry rows (an open-source model copy ships none) the tool degrades to the model DDL inventory — tables and inheritance only — and says so via `degraded` + `note`. Dev-seed test entities (names ending -testing/-test) are hidden by default (`filteredTesting` reports how many); pass `includeTesting` to see them. Returns at most `limit` rows (default 20, max 100).",
     "parameters": {
@@ -896,7 +930,7 @@
   },
   {
     "name": "alioth_sources_scaffold",
-    "description": "Deterministic backend Sources scaffold (mirror layout): per declared service writes Sources/Apps/Services/{id}/service.json (contract-validated; entities with coordinates from your semantic alignment) plus a mount-only backend crate shell (Cargo.toml + src/lib.rs), and the namespace workspace Cargo.toml (namespace root) joining the crates. Business/DTO code is NOT generated here — author it in gated workflow steps (alioth-service track); the shell only mounts the service scope. Refuses overwrite: an existing service.json or namespace Cargo.toml stops the scaffold (inspect first). Compiles only where the Framework crates resolve (AliothMeta checkout or provisioned content root).",
+    "description": "Deterministic backend Sources generation (mirror layout) via the Rust ontology-gen-bridge full-leg pipeline (the same alioth-gen generator AppAgent uses). For each declared service with entities: writes contract-validated Sources/Apps/Services/{id}/service.json and invokes ontology-gen-bridge (live information_schema types, full models/repositories/handlers/generated legs; never an empty mount-only shell). Services with zero entities get contract service.json only (bridge codegen deferred until entities are declared). Existing namespace Cargo.toml is kept and updated idempotently by the bridge (members + workspace dependencies). Requires configured ALIOTH_GEN_BRIDGE_BIN and ALIOTH_MODEL_SCHEMA_DATABASE_URL (reference DB carrying physical isahl tables; ALIOTH_DATABASE_URL is registry-only). Refuses overwriting an existing service.json unless regenerate: true (which preserves handwritten lib.rs/Cargo.toml/handlers). Optional cargo verification follows cargoVerify policy inside an AliothMeta checkout.",
     "parameters": {
       "type": "object",
       "properties": {
@@ -977,6 +1011,10 @@
               "entities"
             ]
           }
+        },
+        "regenerate": {
+          "type": "boolean",
+          "description": "When true, allow existing service.json/backend crates to be regenerated without overwriting protected hand-written files (omit --write-all)."
         }
       },
       "required": [
