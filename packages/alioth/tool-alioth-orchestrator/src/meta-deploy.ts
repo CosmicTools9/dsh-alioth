@@ -33,6 +33,32 @@ export type MetaCommandRunner = (
   timeoutMs: number,
 ) => Promise<CommandStepResult>;
 
+/** Compose bounded error tail keeping BOTH stdout and stderr tails: concatenating stdout+stderr
+ * before slicing lets a flood of trailing stderr warnings (e.g. cargo unused-dependency warnings)
+ * push real build error lines printed on stdout completely out of the reported tail. */
+export function composeCommandTail(
+  stdout: string,
+  stderr: string,
+  limit = 4000,
+): string {
+  const outBudget = Math.max(0, Math.floor((limit - 40) / 2));
+  const errBudget = Math.max(0, limit - 40 - outBudget);
+  const outTrim = stdout.trim();
+  const errTrim = stderr.trim();
+  const outPart =
+    outTrim.length <= outBudget
+      ? outTrim
+      : outTrim.slice(outTrim.length - outBudget);
+  const errPart =
+    errTrim.length <= errBudget
+      ? errTrim
+      : errTrim.slice(errTrim.length - errBudget);
+  const sections: string[] = [];
+  if (outPart !== "") sections.push(`[stdout tail]\n${outPart}`);
+  if (errPart !== "") sections.push(`[stderr tail]\n${errPart}`);
+  return sections.join("\n").slice(0, limit);
+}
+
 function defaultRunner(
   scriptRelative: string,
   args: readonly string[],
@@ -52,9 +78,7 @@ function defaultRunner(
       maxBuffer: 16 * 1024 * 1024,
     },
     (error, stdout, stderr) => {
-      const text = `${String(stdout ?? "")}\n${String(stderr ?? "")}`.trim();
-      const tail =
-        text.length <= 4000 ? text : text.slice(text.length - 4000);
+      const tail = composeCommandTail(String(stdout ?? ""), String(stderr ?? ""));
       if (error === null) {
         resolve({ ok: true, code: 0, outputTail: tail });
       } else {

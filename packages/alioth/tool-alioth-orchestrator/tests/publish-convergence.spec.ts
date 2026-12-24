@@ -10,7 +10,24 @@ import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { appPrototypeRel, prototypePreviewUrl } from "@dsh-alioth/skill-alioth";
 import { apply } from "../src/index.ts";
-import { runMetaDeploy, type MetaCommandRunner } from "../src/meta-deploy.ts";
+import {
+  composeCommandTail,
+  runMetaDeploy,
+  type MetaCommandRunner,
+} from "../src/meta-deploy.ts";
+
+describe("composeCommandTail", () => {
+  it("keeps real stdout error visible even when trailing stderr warnings exceed the budget", () => {
+    const stdout = "step 1 ok\n❌ 共享前端包构建失败: @alioth/components\nmore error detail";
+    const stderr = `${"w".repeat(12000)}\nwarning-tail-marker`;
+    const tail = composeCommandTail(stdout, stderr);
+    expect(tail.length).toBeLessThanOrEqual(4000);
+    expect(tail).toContain("❌ 共享前端包构建失败: @alioth/components");
+    expect(tail).toContain("more error detail");
+    expect(tail).toContain("[stderr tail]");
+    expect(tail).toContain("warning-tail-marker");
+  });
+});
 
 const dirs: string[] = [];
 function tempDir(tag: string): string {
