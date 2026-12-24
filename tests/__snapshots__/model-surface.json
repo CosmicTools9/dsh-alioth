@@ -1,5 +1,49 @@
 [
   {
+    "name": "alioth_analyze_ontology",
+    "description": "桥接 Meta 原生 AnalyzeOntologyTool（用户/需求描述 → 本体规划 → flow-plan.json 落盘）。前置：目标 Pre-Proc/{ns}/Apps/{app} 需有已批准需求（默认不绕过 PRD 门禁；可显式传 seedRequirement 经生产 requirements API 播种）。ok=true 才代表真实产出成功。",
+    "parameters": {
+      "type": "object",
+      "properties": {
+        "namespace": {
+          "type": "string"
+        },
+        "app": {
+          "type": "string"
+        },
+        "userDescription": {
+          "type": "string",
+          "description": "本体分析的用户/业务需求描述"
+        },
+        "goal": {
+          "type": "string",
+          "description": "可选会话目标文本"
+        },
+        "seedRequirement": {
+          "type": "string",
+          "description": "可选：显式经生产 requirements API 为本应用播种一条已批准需求陈述（不传则要求已存在批准需求，否则工具被 PRD 门禁拒绝）"
+        },
+        "catalogJson": {
+          "type": "string",
+          "description": "可选离线 PlatformCatalog JSON 文件路径（DB 目录不可达时回退读取该快照）"
+        },
+        "llmResponseFile": {
+          "type": "string",
+          "description": "可选离线规划 LLM 应答文本 JSON 文件（测试/确定性回放用；缺省离线桥不调用外部 LLM，会如实报 LLM 调用失败）"
+        },
+        "skipProgramGates": {
+          "type": "boolean",
+          "description": "跳过 program 门禁（工具标记 degraded）"
+        }
+      },
+      "required": [
+        "namespace",
+        "app",
+        "userDescription"
+      ]
+    }
+  },
+  {
     "name": "alioth_app_configure",
     "description": "Programmatic app enrichment and growth: merge brand / navigation / routing / permissions / goal / non_scope into an existing app.json AND add modules (each new module gets a contract-valid module.json plus a Sources/Modules dir and joins config.modules and navigation) or replace blocks. Contract-validates before write. Deterministic — no LLM generation; the model supplies structured parameters only. Idempotent: fields not provided are left untouched; provided fields replace; re-adding an existing module id is a no-op. Refuses to write when the merged app.json fails its contract. Use this instead of writing app.json by hand.",
     "parameters": {
@@ -547,6 +591,33 @@
     }
   },
   {
+    "name": "alioth_compose_app",
+    "description": "桥接 Meta 原生 ComposeAppTool（读 flow-plan.json → composer 组装 → 写 app.json / extensions 并做产物落盘确认）。前置：flow-plan.json 已存在且带当前需求指纹；PRD 门禁与坐标/组装门按原生判据执行，失败返回 ok=false 及原始错误。",
+    "parameters": {
+      "type": "object",
+      "properties": {
+        "namespace": {
+          "type": "string"
+        },
+        "app": {
+          "type": "string"
+        },
+        "seedRequirement": {
+          "type": "string",
+          "description": "可选显式播种已批准需求陈述（默认不绕过 PRD 门禁）"
+        },
+        "skipProgramGates": {
+          "type": "boolean",
+          "description": "跳过 bun prototype build 等 program 门（仅离线/测试环境显式使用）"
+        }
+      },
+      "required": [
+        "namespace",
+        "app"
+      ]
+    }
+  },
+  {
     "name": "alioth_deferred",
     "description": "Register blockers as \"deferred but adjudicated\" instead of silently dropping them. Actions: \"register\" — record one blocker WITH an adjudication (why deferring is legitimate; empty is rejected) and a disk-decidable trigger (`{kind:\"artifact-exists\", path}` / `{kind:\"artifact-fingerprint\", path, sha256}` / `{kind:\"artifact-json-pointer\", path, pointer, equals}` = RFC 6901 value comparison); \"list\" — open blockers for this session PLUS every per-App human gate (extension verification degradation gates are App-scoped, so they are visible regardless of which session asks); \"unlock\" — release and return the blockers whose trigger is now satisfied (session blockers + App gates). Records are session/App-scoped on disk; a trigger is never an arbitrary expression.",
     "parameters": {
@@ -784,6 +855,32 @@
     }
   },
   {
+    "name": "alioth_generate_service_api",
+    "description": "桥接 Meta 原生 GenerateServiceApiTool（读 flow-plan.json / mapped-entities.json 经 service_gen 生成 Service backend crate 并注册）。注意：完整实体生成会写工作区 Gateway/Cargo.toml，需在目标工作区根执行；无映射实体时原生返回 noop 成功。坐标未解析（坐标门）或 PRD 未过一律 ok=false。",
+    "parameters": {
+      "type": "object",
+      "properties": {
+        "namespace": {
+          "type": "string"
+        },
+        "app": {
+          "type": "string"
+        },
+        "seedRequirement": {
+          "type": "string",
+          "description": "可选显式播种已批准需求陈述（默认不绕过 PRD 门禁）"
+        },
+        "skipProgramGates": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "namespace",
+        "app"
+      ]
+    }
+  },
+  {
     "name": "alioth_lint_file",
     "description": "受控单文件静态检查工具（固定调用工作区 node_modules/.bin/oxlint --deny-warnings，无 shell 拼接）。ok 仅在 linter 实际执行且退出码为 0 时为 true；linter 缺失如实返回 linter-unavailable（ok=false）。",
     "parameters": {
@@ -904,12 +1001,125 @@
             "artifact",
             "meta-deploy"
           ]
+        },
+        "requireRuntimeVerify": {
+          "type": "boolean",
+          "description": "Require canonical runtime-verify.json verdict='ready' before publishing; defaults to deployment config requireRuntimeVerify."
         }
       },
       "required": [
         "namespace",
         "app",
         "confirmed"
+      ]
+    }
+  },
+  {
+    "name": "alioth_runtime_control",
+    "description": "真实调用 Alioth 容器控制面（runtime-control：list/start/status/logs/stop/routes）。未配置 URL 或 token 失败时诚实返回 ok=false，绝不伪造容器运行状态。token 绝不回显。",
+    "parameters": {
+      "type": "object",
+      "properties": {
+        "action": {
+          "type": "string",
+          "enum": [
+            "list",
+            "start",
+            "status",
+            "logs",
+            "stop",
+            "routes"
+          ]
+        },
+        "key": {
+          "type": "string",
+          "description": "容器 key（status/logs/stop 必填）"
+        },
+        "tail": {
+          "type": "number",
+          "description": "logs 尾部行数（默认 200）"
+        },
+        "startBody": {
+          "type": "object",
+          "description": "action=start 的启动参数（至少含 ns）",
+          "additionalProperties": true,
+          "properties": {
+            "ns": {
+              "type": "string"
+            },
+            "label": {
+              "type": "string"
+            },
+            "image": {
+              "type": "string"
+            }
+          }
+        },
+        "url": {
+          "type": "string",
+          "description": "可选覆盖控制面 URL（默认读部署 config/env）"
+        }
+      },
+      "required": [
+        "action"
+      ]
+    }
+  },
+  {
+    "name": "alioth_runtime_verify",
+    "description": "执行真实运行期验证并落 canonical runtime-verify.json（只有所有 probeUrls 实测 2xx 才写 verdict=ready 并解除发布前置门）。可选经 runtime-control 先 start 容器验证完再 stop 收尾；环境不可达写互斥的 .degraded.json 且 ok=false，绝不冒充 ready。",
+    "parameters": {
+      "type": "object",
+      "properties": {
+        "namespace": {
+          "type": "string"
+        },
+        "app": {
+          "type": "string",
+          "description": "App code（对应 Pre-Proc/{ns}/Apps/{app}）"
+        },
+        "probeUrls": {
+          "type": "array",
+          "description": "健康/页面探针 URL（至少一个且全部 2xx 才 ready）",
+          "items": {
+            "type": "string"
+          }
+        },
+        "containerKey": {
+          "type": "string"
+        },
+        "image": {
+          "type": "string"
+        },
+        "startBody": {
+          "type": "object",
+          "description": "可选：先经 runtime-control 启动容器（必须配置控制面 URL），验证后自动 stop 清理",
+          "additionalProperties": true,
+          "properties": {
+            "ns": {
+              "type": "string"
+            },
+            "label": {
+              "type": "string"
+            },
+            "image": {
+              "type": "string"
+            }
+          }
+        },
+        "cleanup": {
+          "type": "boolean",
+          "description": "start 后是否执行 stop 收尾（默认 true）"
+        },
+        "timeoutMs": {
+          "type": "number",
+          "description": "单探针超时毫秒（默认 8000，2000–30000）"
+        }
+      },
+      "required": [
+        "namespace",
+        "app",
+        "probeUrls"
       ]
     }
   },

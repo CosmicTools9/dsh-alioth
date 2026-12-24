@@ -19,6 +19,11 @@ import z from "@deepseek-ai/schemastery";
 import { defineTool } from "@deepseek-ai/dsh-tools";
 import { appPrototypeRel, prototypePreviewUrl } from "@dsh-alioth/skill-alioth";
 import {
+  readRuntimeVerify,
+  runtimeVerificationSatisfied,
+} from "@dsh-alioth/verify-alioth";
+import { registerRuntimeGateTools } from "./runtime-gate-tools.ts";
+import {
   buildPlan,
   buildPrimitives,
   runDeterministicScaffold,
@@ -57,6 +62,17 @@ export interface Config {
   readonly publishMode?: PublishMode;
   /** AliothMeta checkout root for `meta-deploy` mode (must also contain preProcRoot's Pre-Proc tree). */
   readonly metaRoot?: string;
+  /**
+   * Require canonical runtime-verify.json with verdict='ready' before alioth_publish
+   * writes any release manifest or runs meta-deploy (default false for artifact profile;
+   * internal dev overlay pins true).
+   */
+  readonly requireRuntimeVerify?: boolean;
+  /** Runtime control plane base URL for alioth_runtime_control / alioth_runtime_verify. */
+  readonly runtimeControlUrl?: string;
+  /** Explicit runtime control token (fallback library env/file resolution applies). */
+  readonly runtimeControlToken?: string;
+  readonly runtimeControlTokenFile?: string;
 }
 
 export const Config: z<Config> = z.object({
@@ -64,6 +80,10 @@ export const Config: z<Config> = z.object({
   preProcRoot: z.string().required(),
   publishMode: z.union(["artifact", "meta-deploy"] as const),
   metaRoot: z.string(),
+  requireRuntimeVerify: z.boolean(),
+  runtimeControlUrl: z.string(),
+  runtimeControlToken: z.string(),
+  runtimeControlTokenFile: z.string(),
 });
 
 async function readAppModulesForPlan(
@@ -319,6 +339,11 @@ export function apply(ctx: Context, config: Config): void {
           description:
             "Publish mode; defaults to the deployment configured publishMode.",
         },
+        requireRuntimeVerify: {
+          type: "boolean",
+          description:
+            "Require canonical runtime-verify.json verdict='ready' before publishing; defaults to deployment config requireRuntimeVerify.",
+        },
       },
       output: {
         schema: {
@@ -353,6 +378,30 @@ export function apply(ctx: Context, config: Config): void {
           throw new Error(
             "alioth_publish: meta-deploy disabled by deployment policy (deployment publishMode is artifact)",
           );
+        }
+        const needRuntimeVerify =
+          (args.requireRuntimeVerify as boolean | undefined) ??
+          config.requireRuntimeVerify ??
+          false;
+        if (needRuntimeVerify) {
+          const appDir = path.join(
+            preProcRoot,
+            args.namespace,
+            "Apps",
+            args.app,
+          );
+          if (!(await runtimeVerificationSatisfied(appDir))) {
+            const state = await readRuntimeVerify(appDir);
+            const observed =
+              state.canonical?.verdict ??
+              (state.degraded
+                ? `degraded:${state.degraded.verdict}`
+                : "missing runtime-verify.json");
+            throw new Error(
+              `alioth_publish: runtime verification gate not satisfied (observed=${observed}; require canonical runtime-verify.json verdict='ready'). ` +
+                "Run alioth_runtime_verify against real health/page probes first — degraded/missing/failed never unlocks.",
+            );
+          }
         }
         const modules = await readAppModulesForPlan(
           preProcRoot,
@@ -429,4 +478,16 @@ export function apply(ctx: Context, config: Config): void {
       }),
     }),
   );
+
+  registerRuntimeGateTools(ctx, preProcRoot, {
+    ...(config.runtimeControlUrl
+      ? { runtimeControlUrl: config.runtimeControlUrl }
+      : {}),
+    ...(config.runtimeControlToken
+      ? { runtimeControlToken: config.runtimeControlToken }
+      : {}),
+    ...(config.runtimeControlTokenFile
+      ? { runtimeControlTokenFile: config.runtimeControlTokenFile }
+      : {}),
+  });
 }

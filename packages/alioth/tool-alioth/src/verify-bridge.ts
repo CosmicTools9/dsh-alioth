@@ -8,12 +8,21 @@ import { existsSync } from "node:fs";
 import path from "node:path";
 
 export interface RunVerifyToolInput {
-  tool: "verify_artifacts" | "e2e_verify";
+  tool:
+    | "verify_artifacts"
+    | "e2e_verify"
+    | "analyze_ontology"
+    | "compose_app"
+    | "generate_service_api";
   namespace: string;
   app: string;
   goal?: string;
   timeoutSecs?: number;
   skipProgramGates?: boolean;
+  userDescription?: string;
+  llmResponseFile?: string;
+  catalogJson?: string;
+  seedRequirement?: string;
 }
 
 export interface VerifyToolVerdict {
@@ -131,6 +140,18 @@ export async function runVerifyBridge(
   if (input.skipProgramGates === true) {
     argv.push("--skip-program-gates");
   }
+  if (input.userDescription !== undefined && input.userDescription !== "") {
+    argv.push("--user-description", input.userDescription);
+  }
+  if (input.llmResponseFile !== undefined && input.llmResponseFile !== "") {
+    argv.push("--llm-response-file", input.llmResponseFile);
+  }
+  if (input.catalogJson !== undefined && input.catalogJson !== "") {
+    argv.push("--catalog-json", input.catalogJson);
+  }
+  if (input.seedRequirement !== undefined && input.seedRequirement !== "") {
+    argv.push("--seed-requirement", input.seedRequirement);
+  }
   if (options?.jsonReportPath) {
     argv.push("--json-report", options.jsonReportPath);
   }
@@ -191,7 +212,9 @@ export async function runVerifyBridge(
   const ok =
     input.tool === "e2e_verify"
       ? success && data.ok === true && data.passed === true
-      : success && (data.violation_count ?? 1) === 0 && (data.failure_count ?? 0) === 0;
+      : input.tool === "verify_artifacts"
+        ? success && (data.violation_count ?? 1) === 0 && (data.failure_count ?? 0) === 0
+        : success && !bridgeDegraded;
 
   return {
     tool: typeof parsed.tool === "string" ? parsed.tool : input.tool,

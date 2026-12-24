@@ -14,6 +14,7 @@
     preProcRoot: !!js "process.env.ALIOTH_PRE_PROC_ROOT ?? process.env.HOME + '/.dsh-alioth/Pre-Proc'"
     publishMode: 'meta-deploy'
     metaRoot: !!js "process.env.ALIOTH_META_ROOT"
+    requireRuntimeVerify: true
 
 - id: tool-alioth
   name: '@dsh-alioth/tool-alioth'

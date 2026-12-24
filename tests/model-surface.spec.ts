@@ -93,7 +93,7 @@ describe('model-visible surface snapshot', () => {
     expect(current, 'model-visible tool surface changed — review, then refresh with UPDATE_SNAPSHOTS=1').toBe(golden)
   })
 
-  it('registers exactly the thirty-two Alioth tools', () => {
+  it('registers exactly the thirty-seven Alioth tools', () => {
     const names = new Set(ctx.tools.schemas().map(s => s.name))
     for (const expected of [
       'alioth_app_list', 'alioth_app_inspect', 'alioth_app_write', 'alioth_app_configure', 'alioth_app_delete',
@@ -102,6 +102,8 @@ describe('model-visible surface snapshot', () => {
       'alioth_workflow_step', 'alioth_workflow_complete', 'alioth_workflow_info', 'alioth_app_create', 'alioth_publish',
       'alioth_verify_artifacts', 'alioth_e2e_verify',
       'alioth_skill_ref_read', 'alioth_visual_verify', 'alioth_lint_file',
+      'alioth_analyze_ontology', 'alioth_compose_app', 'alioth_generate_service_api',
+      'alioth_runtime_control', 'alioth_runtime_verify',
       'alioth_workspace_current',
       'alioth_verify', 'alioth_closure', 'alioth_version', 'alioth_patch_assets',
       'alioth_capabilities', 'alioth_deferred', 'alioth_mapping_verdict', 'alioth_usage',
@@ -109,6 +111,6 @@ describe('model-visible surface snapshot', () => {
     ]) {
       expect(names, `tool ${expected} must be registered`).toContain(expected)
     }
-    expect([...names].filter(n => n.startsWith('alioth_'))).toHaveLength(32)
+    expect([...names].filter(n => n.startsWith('alioth_'))).toHaveLength(37)
   })
 })

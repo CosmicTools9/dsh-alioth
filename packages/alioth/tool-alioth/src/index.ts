@@ -25,6 +25,7 @@ import type {} from '@deepseek-ai/dsh-user-approval'
 import { findFrameworkBackend, runBridgeGenerate, verifyCargoCompile, type CargoVerifyMode } from './gen-bridge.ts'
 import { runVerifyBridge } from './verify-bridge.ts'
 import { registerKnowledgeVerifyTools } from './knowledge-verify-tools.ts'
+import { registerModelingBridgeTools } from './modeling-tools.ts'
 
 export const name = 'tool-alioth'
 export const inject = ['tools']
@@ -1369,4 +1370,8 @@ export function apply(ctx: Context, config: Config): void {
   }))
 
   registerKnowledgeVerifyTools(ctx, root)
+  registerModelingBridgeTools(ctx, verifyWorkspaceRoot, {
+    ...(config.verifyBridgeBin ? { verifyBridgeBin: config.verifyBridgeBin } : {}),
+    ...(verifyMetaRoot === undefined ? {} : { verifyMetaRoot }),
+  })
 }
