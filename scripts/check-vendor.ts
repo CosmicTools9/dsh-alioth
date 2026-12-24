@@ -17,6 +17,7 @@
 import { readdir, readFile } from 'node:fs/promises'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { checkKnowledgePack } from './check-knowledge-pack.ts'
 
 const SCRIPT_DIR = path.dirname(fileURLToPath(import.meta.url))
 const VENDOR_DIR = path.resolve(SCRIPT_DIR, '..', 'packages', 'alioth', 'env-alioth', 'vendor')
@@ -59,13 +60,21 @@ async function main(): Promise<void> {
     problems.push('vendor/LICENSE does not look like the Apache-2.0 text')
   }
 
+  // Consumer knowledge-pack integrity, hygiene and MANUAL text reference check —
+  // runs offline without an AliothMeta checkout so CI's `vendor provenance` step and
+  // pre-commit hooks enforce it. Strict upstream source drift check remains
+  // `node --import tsx scripts/check-knowledge-pack.ts --source-root <Meta>` (same
+  // maintainer-local discipline as `sync:framework --check`, see header of sync-framework.ts).
+  const kp = await checkKnowledgePack()
+  for (const p of kp.problems) problems.push(`knowledge-pack: ${p}`)
+
   if (problems.length > 0) {
     for (const p of problems) console.error(`✗ ${p}`)
     console.error(`\nvendor gate: ${problems.length} violation(s)`)
     process.exitCode = 1
     return
   }
-  console.log(`vendor gate: OK (${diskFiles.length} files, LICENSE + NOTICE present)`)
+  console.log(`vendor gate: OK (${diskFiles.length} files, LICENSE + NOTICE present, knowledge-pack ${kp.checkedSkills} skills OK)`)
 }
 
 main().catch(error => {
