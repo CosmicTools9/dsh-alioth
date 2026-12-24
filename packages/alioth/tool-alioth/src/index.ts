@@ -1123,6 +1123,7 @@ export function apply(ctx: Context, config: Config): void {
       const written: string[] = []
       const bridgeNotes: string[] = []
       const verifyNotes: string[] = []
+      const verifyTargets: { readonly id: string; readonly outDir: string; readonly crateName: string }[] = []
       if (!existsSync(workspaceManifest)) {
         const initialManifest = generateNamespaceWorkspace(args.namespace, args.services.map(service => service.id))
         await mkdir(nsRoot, { recursive: true })
@@ -1150,12 +1151,11 @@ export function apply(ctx: Context, config: Config): void {
           written.push(`Sources/Apps/Services/${plan.service.id}/backend/${rel}`)
         }
         bridgeNotes.push(`${plan.service.id}: bridge generated ${report.written.length} file(s), enriched ${report.enriched_field_count} schema column(s), preserved ${report.skipped_handwritten.length} hand-written file(s)`)
-        const verify = await verifyCargoCompile(
-          report.out_dir,
-          report.crate_name ?? `${nsLower}-service-${plan.service.id}`,
-          cargoVerify,
-        )
-        verifyNotes.push(`${plan.service.id} cargo check: ${verify.status} (${verify.detail})`)
+        verifyTargets.push({
+          id: plan.service.id,
+          outDir: report.out_dir,
+          crateName: report.crate_name ?? `${nsLower}-service-${plan.service.id}`,
+        })
       }
       // Gateway wiring (namespace onboarding): the vendored gateway's build.rs
       // auto-generates route registration from Sources/Services/*/service.json —
@@ -1199,6 +1199,14 @@ export function apply(ctx: Context, config: Config): void {
           console.log(`alioth_sources_scaffold: gateway ${kind} wired — ${what}`)
         }
         if (gatewayWired) await writeFile(gatewayManifest, manifest)
+      }
+
+      // Cargo check runs AFTER Gateway optional-dep wiring: root-workspace `cargo check -p <crate>`
+      // resolves service crates through Gateway's path deps (`[patch.crates-io]` applies only from
+      // that root workspace, not from a standalone nested Pre-Proc/{ns} workspace).
+      for (const target of verifyTargets) {
+        const verify = await verifyCargoCompile(target.outDir, target.crateName, cargoVerify)
+        verifyNotes.push(`${target.id} cargo check: ${verify.status} (${verify.detail})`)
       }
 
       return {

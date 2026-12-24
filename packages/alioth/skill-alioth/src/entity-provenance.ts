@@ -638,6 +638,9 @@ const skippedExistingTables = new Set(manifest.skippedExistingTables || [])
 const written = []
 const skippedExisting = []
 const skippedFieldsOfExisting = []
+const skippedMissingParents = []
+const skippedChildOfSkipped = new Set()
+const presentTables = new Set(existing)
 for (const id of manifest.applyOrder) {
   const src = path.join(selfDir, id + '.json')
   if (!fs.existsSync(src)) continue
@@ -647,12 +650,27 @@ for (const id of manifest.applyOrder) {
     console.error('Invalid ModelRequest document (requires proposed + created_at/updated_at):', id)
     process.exit(4)
   }
-  if (doc.kind === 'table' && existing.has(doc.payload.table_name)) {
-    skippedExistingTables.add(doc.payload.table_name)
-    skippedExisting.push(doc.id)
-    continue
+  if (doc.kind === 'table') {
+    if (existing.has(doc.payload.table_name)) {
+      skippedExistingTables.add(doc.payload.table_name)
+      skippedExisting.push(doc.id)
+      skippedChildOfSkipped.add(doc.payload.table_name)
+      continue
+    }
+    if (skippedChildOfSkipped.has(doc.payload.table_name)) {
+      skippedMissingParents.push({ id: doc.id, table: doc.payload.table_name, reason: 'ancestor table skipped' })
+      skippedChildOfSkipped.add(doc.payload.table_name)
+      continue
+    }
+    const missingParents = (Array.isArray(doc.payload.inherits) ? doc.payload.inherits : []).map(String).filter(p => !presentTables.has(p))
+    if (missingParents.length > 0) {
+      skippedMissingParents.push({ id: doc.id, table: doc.payload.table_name, missingParents })
+      skippedChildOfSkipped.add(doc.payload.table_name)
+      continue
+    }
+    presentTables.add(doc.payload.table_name)
   }
-  if (doc.kind === 'field' && skippedExistingTables.has(doc.payload.collection_id)) {
+  if (doc.kind === 'field' && skippedChildOfSkipped.has(doc.payload.collection_id)) {
     skippedFieldsOfExisting.push(doc.id)
     continue
   }
@@ -669,5 +687,5 @@ for (const id of manifest.applyOrder) {
   fs.renameSync(tmp, dest)
   written.push(doc.id)
 }
-console.log(JSON.stringify({ written, skippedExisting, skippedFieldsOfExisting, blockedRequests: (manifest.blockedRequests || []).map(b => b.table) }, null, 2))
+console.log(JSON.stringify({ written, skippedExisting, skippedFieldsOfExisting, skippedMissingParents, blockedRequests: (manifest.blockedRequests || []).map(b => b.table) }, null, 2))
 `;

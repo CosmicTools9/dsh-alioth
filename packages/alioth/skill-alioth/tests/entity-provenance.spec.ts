@@ -213,7 +213,7 @@ describe("bundled import-model-requests.mjs live precheck", () => {
     }
     const fakeBin = tempDir("psql-bin");
     const psqlPath = path.join(fakeBin, "psql");
-    writeFileSync(psqlPath, '#!/bin/sh\necho "zc_id_existing"\n', {
+    writeFileSync(psqlPath, '#!/bin/sh\nprintf "zc_id_existing\\nzc_id_object\\n"\n', {
       mode: 0o755,
     });
     chmodSync(psqlPath, 0o755);
@@ -275,6 +275,42 @@ describe("bundled import-model-requests.mjs live precheck", () => {
     );
     expect(run2.status).toBe(0);
     expect(readdirSync(metaReqDir).sort()).toEqual(files.sort());
+  });
+
+  it("holds back table requests whose physical parent is not registered in target meta_collections", () => {
+    const child = buildEntityProvenanceEntry(
+      { table: "zc_id_child_of_unreg", name: "缺登记父表子实体", inherits: ["zc_id_parent_not_in_meta"], fields: [] },
+      { nowIso: BASE_NOW },
+    );
+    const bundle = buildModelRequestBundle({
+      entries: [child],
+      referencedTables: [child.table],
+      knownParentTables: new Set(["zc_id_parent_not_in_meta"]),
+      nowIso: BASE_NOW,
+    });
+    expect(bundle.manifest.applyOrder.length).toBe(1);
+
+    const extractDir = tempDir("bundle-missparent");
+    for (const [rel, content] of Object.entries(bundle.files)) {
+      const p = path.join(extractDir, rel);
+      mkdirSync(path.dirname(p), { recursive: true });
+      writeFileSync(p, content);
+    }
+    const fakeBin = tempDir("psql-only-root");
+    const psqlPath = path.join(fakeBin, "psql");
+    writeFileSync(psqlPath, '#!/bin/sh\necho "zc_id_object"\n', { mode: 0o755 });
+    chmodSync(psqlPath, 0o755);
+    const targetDir = tempDir("meta-missparent-target");
+    const r = spawnSync(
+      process.execPath,
+      [path.join(extractDir, ".planning", "model-requests", "import-model-requests.mjs"), "--target-dir", targetDir, "--database-url", "postgres://ro@127.0.0.1/meta"],
+      { encoding: "utf8", env: { ...process.env, PATH: `${fakeBin}:${process.env.PATH ?? ""}` } },
+    );
+    expect(r.status).toBe(0);
+    const out = JSON.parse(r.stdout) as { written: string[]; skippedMissingParents: { table: string; missingParents: string[] }[] };
+    expect(out.written).toEqual([]);
+    expect(out.skippedMissingParents[0]?.table).toBe("zc_id_child_of_unreg");
+    expect(out.skippedMissingParents[0]?.missingParents).toEqual(["zc_id_parent_not_in_meta"]);
   });
 
   it("refuses to run without a precheck DSN unless --no-db-precheck is explicit", () => {
