@@ -239,9 +239,9 @@ describe('skill-alioth tool-surface mapping', () => {
 
   it('classifies the upstream vocabulary: mapped, manual, or missing', () => {
     // alioth-block/alioth-gui declare tools beyond the file trio: run_command
-    // and code_intel have harness equivalents, visual_verify does not (upstream
-    // ships its own tool), and an unknown name must stay visible as missing
-    // rather than being silently dropped.
+    // and code_intel have harness equivalents, visual_verify maps to the registered
+    // alioth_visual_verify bridge tool (reported missing only when that tool is not
+    // mounted), and an unknown name must stay visible as missing.
     const upstream = parseAdapterDocument(`
 name: probe
 description: "vocabulary probe"
@@ -254,17 +254,19 @@ tracks:
         tools: [run_command, code_intel, visual_verify, teleport]
         gates: []
 `, 'probe.yaml')
-    const registered = new Set(['bash', 'lsp'])
-    const missing = missingToolSurface(upstream, registered)
-    expect(missing.map(item => item.adapterTool)).toEqual(['teleport'])
-    expect(missing[0]?.required).toEqual([])
-    expect(manualToolSurface(upstream)).toEqual([
-      expect.objectContaining({ adapterTool: 'visual_verify', usedBy: ['1.1'] }),
-    ])
+    const withoutBridge = missingToolSurface(upstream, new Set(['bash', 'lsp']))
+    expect(withoutBridge.map(item => item.adapterTool)).toEqual(['visual_verify', 'teleport'])
+    expect(withoutBridge[0]?.required).toEqual(['alioth_visual_verify'])
+    expect(manualToolSurface(upstream)).toEqual([])
+
+    // A deployment that registers alioth_visual_verify has zero visual_verify gap.
+    const withBridge = missingToolSurface(upstream, new Set(['bash', 'lsp', 'alioth_visual_verify']))
+    expect(withBridge.map(item => item.adapterTool)).toEqual(['teleport'])
+    expect(withBridge[0]?.required).toEqual([])
     // A deployment without bash/lsp reports those as missing too — the surface
     // is checked against what is actually registered, never assumed.
     expect(missingToolSurface(upstream, new Set()).map(item => item.adapterTool))
-      .toEqual(['run_command', 'code_intel', 'teleport'])
+      .toEqual(['run_command', 'code_intel', 'visual_verify', 'teleport'])
   })
 })
 

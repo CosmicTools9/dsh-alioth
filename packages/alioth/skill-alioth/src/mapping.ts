@@ -29,14 +29,19 @@ import type { Adapter } from './adapter.ts'
  * bad code.
  */
 export const ADAPTER_TOOL_TO_DSH: Readonly<Record<string, readonly string[]>> = {
-  // File trio + code authoring/reading.
-  read_file: ['read'],
+  // File trio + code authoring/reading. `read_file` also surfaces alioth_skill_ref_read
+  // into declaredToolSurface/harnessTools (the tool itself enforces a strict manifest
+  // whitelist, so guard's path-based read fence can safely leave it to the tool).
+  read_file: ['read', 'alioth_skill_ref_read'],
   write_file: ['write'],
   patch_file: ['edit'],
   list_dir: ['read'],
   search_files: ['glob', 'grep'],
   search_content: ['grep'],
   inspect_image: ['read_image'],
+  // Real registered bridge tools in tool-alioth (moved out of MANUAL_ADAPTER_TOOLS).
+  visual_verify: ['alioth_visual_verify'],
+  lint_file: ['alioth_lint_file'],
   // Command / code execution / diffing all ride the harness shell surface.
   run_command: ['bash'],
   run_code: ['bash'],
@@ -66,16 +71,15 @@ export const ADAPTER_TOOL_TO_DSH: Readonly<Record<string, readonly string[]>> = 
  * 故本仓显式降级为人工/技能路径，并要求调用点把这些条目透出给模型。
  */
 export const MANUAL_ADAPTER_TOOLS: Readonly<Record<string, string>> = {
-  visual_verify:
-    'ego-browser 技能目视验证（harness 无视觉验证工具；上游该门禁要求写 visual-verify/report.json 且 /verdict == "PASS"）',
-  debug_start: 'harness 无调试器工具面：人工用 bash 起调试器（或由部署侧提供 wrapper）后按 ADA 报告恢复',
-  debug_eval: 'harness 无调试器工具面：调试会话表达式求值只能人工在调试器前端执行',
-  debug_breakpoint: 'harness 无调试器工具面：断点设置需人工在调试器前端完成',
-  debug_resume: 'harness 无调试器工具面：恢复执行需人工在调试器前端完成',
-  debug_stack: 'harness 无调试器工具面：调用栈查看需人工在调试器前端完成',
-  debug_stop: 'harness 无调试器工具面：终止调试会话需人工杀死进程（bash/hub stop）并记录结论',
-  lint_file: 'harness 无独立 lint 工具：改由 bash 跑项目 linter，或交给该步的门禁程序（bun/npx script）判定',
-  openspec_status: '本仓无 openspec 工作流工具：改读 openspec/ 目录或由人工核对变更状态',
+  // visual_verify and lint_file moved to real registered tools alioth_visual_verify /
+  // alioth_lint_file — never reference unshipped SKILL.md skills in manual text here.
+  debug_start: '可选人工项（本环境无调试器工具面）：本步骤验证请优先用确定性门禁程序或 alioth_verify_artifacts 定位问题，无需执行人工起调试器操作',
+  debug_eval: '可选人工项（本环境无调试器求值工具面）：优先用日志、单测或门禁程序输出定位，无需人工在调试器前端求值',
+  debug_breakpoint: '可选人工项（本环境无调试器断点工具面）：无需尝试断点操作，用确定性校验与测试断言替代',
+  debug_resume: '可选人工项（本环境无调试器会话工具面）：不存在需恢复的调试会话，直接推进后续确定性验证即可',
+  debug_stack: '可选人工项（本环境无调试器调用栈工具面）：失败堆栈请读取门禁/测试命令的 stderr 输出，无需人工调试器栈操作',
+  debug_stop: '可选人工项（本环境无调试器工具面）：无托管调试进程需清理；若自起临时进程请用 bash 正常结束并确认端口释放',
+  openspec_status: '无专用 openspec_status 工具：仅在步骤确需核对变更提案时，用只读 glob/grep 查看当前可访问 openspec 目录；不可访问时按无变更目录跳过，不调用不存在的工具',
 }
 
 /**

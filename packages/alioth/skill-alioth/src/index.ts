@@ -54,6 +54,12 @@ export {
   type StepInputPrecheckResult,
 } from './step-inputs.ts'
 export {
+  checkKnowledgeSourceDrift,
+  getKnowledgeManifest,
+  listKnowledgeCatalog,
+  readKnowledgeDoc,
+} from './knowledge.ts'
+export {
   ADAPTER_TOOL_TO_DSH,
   ADAPTER_TOOL_VOCABULARY,
   MANUAL_ADAPTER_TOOLS,

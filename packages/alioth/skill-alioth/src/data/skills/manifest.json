@@ -1,0 +1,49 @@
+{
+  "schemaVersion": 1,
+  "sourceRevision": "4f814b3cda653fb87146a4ea9f156e9706b193bd",
+  "note": "消费侧精选知识包：仅收录消费侧建应用/映射/验收通用 SOP；平台内部 git/parallel/checkout 运维技能严禁打入。sourceSha256 为上游蒸馏源文件 SHA-256，sha256 为随包下发文件的完整性指纹（读取时强校验）。",
+  "skills": {
+    "alioth-service-request-dto-payload": {
+      "description": "Service HTTP 写接口 Request DTO 无 serde default，须提交完整 camelCase 字段且 id 为 string；写 api 层 POST/PATCH 前必读",
+      "path": "alioth-service-request-dto-payload/SKILL.md",
+      "sha256": "f15b86c51f1f0f5889ebf92597205d9168f4426d1fd418c9446729f41ee1739b",
+      "sourcePath": ".agents/skills/alioth-service-request-dto-payload/SKILL.md",
+      "sourceSha256": "63bb69ddfcdd2d260bffbd522ff5014f1bff219255e36ca453dafcf72bdd4eb8"
+    },
+    "attachment-manager-standard": {
+      "description": "单据附件管理统一标准（入口、列表、缩略图、预览/下载/删除、二次确认、遮罩关闭、软删并清理归属引用）",
+      "path": "attachment-manager-standard/SKILL.md",
+      "sha256": "43e82e7fbe7bb1c0a7923add086dcb6231cfc2047e6740dbfc18548336bd1853",
+      "sourcePath": ".agents/skills/attachment-manager-standard/SKILL.md",
+      "sourceSha256": "061092cbf874166ef34796c401b4bc620adaaea785ff04f1e93eef02c1745966"
+    },
+    "common-infra-first": {
+      "description": "复用通用 crud/composables、引用选择 MUST 用 ReferenceSelect、id 语义一律 string；实体/表单字段设计前必读",
+      "path": "common-infra-first/SKILL.md",
+      "sha256": "8aec6521acb3de2d37bdcc1e7f14cedce0ac974d4f7b22f7214dc0bc93366318",
+      "sourcePath": ".omp/rules/common-infra-first.md",
+      "sourceSha256": "23a0e85d935774821dbd47ea947011b0afe855258e2c1b9da67abf422e6b3644"
+    },
+    "alioth-ontology-mapping": {
+      "description": "字段映射与 reference_config 方向规范（m2o local_key、m2n junction_table、m2n/hm 非空键铁律与裸表名）",
+      "path": "alioth-ontology-mapping/SKILL.md",
+      "sha256": "48cb5e63e88c1bfe5a8ff4536a32e87988a40078622360ee0e8b27de51b3e38b",
+      "sourcePath": ".agents/skills/alioth-ontology-mapping/SKILL.md",
+      "sourceSha256": "d6de432eedcbbd39b19f1d0328a5b71175255f29bc8ec2f97f22b66181f9e29d"
+    },
+    "alioth-content-scroll-calibration": {
+      "description": "Gateway/OpenActivity 内容区整页滚动与多数据面高度失控校准 SOP（flex min-height:0、高度锁定与真实 DOM 复验）",
+      "path": "alioth-content-scroll-calibration/SKILL.md",
+      "sha256": "6d3436babd3cf37925c4317e112d9698c36a26bbd7fadb6419612c3566528610",
+      "sourcePath": ".agents/skills/alioth-content-scroll-calibration/SKILL.md",
+      "sourceSha256": "30790e55c4aab2b2caccd9afbae088cf73fa3a28e98382d0aa0c226f2eb96dbb"
+    },
+    "css-prototype-debug": {
+      "description": "原型/前端样式不一致与 CSS 覆盖、flex 宽度错配、dist 陈旧或过渡测量误差的系统排查 SOP",
+      "path": "css-prototype-debug/SKILL.md",
+      "sha256": "0ef35da1c98cea76c4e7d48fa8b677f867f5336b8e6bf495a2613e694e49a876",
+      "sourcePath": ".agents/skills/css-prototype-debug/SKILL.md",
+      "sourceSha256": "0ea8c97b8704c59b318bc480469ca9d7b1e1363a61375cbba395a98fde88e5d2"
+    }
+  }
+}

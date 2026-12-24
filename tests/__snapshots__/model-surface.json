@@ -784,6 +784,26 @@
     }
   },
   {
+    "name": "alioth_lint_file",
+    "description": "受控单文件静态检查工具（固定调用工作区 node_modules/.bin/oxlint --deny-warnings，无 shell 拼接）。ok 仅在 linter 实际执行且退出码为 0 时为 true；linter 缺失如实返回 linter-unavailable（ok=false）。",
+    "parameters": {
+      "type": "object",
+      "properties": {
+        "filePath": {
+          "type": "string",
+          "description": "待检查 JS/TS 文件路径"
+        },
+        "cwd": {
+          "type": "string",
+          "description": "可选工作区根提示（辅助定位 node_modules/.bin/oxlint）"
+        }
+      },
+      "required": [
+        "filePath"
+      ]
+    }
+  },
+  {
     "name": "alioth_mapping_verdict",
     "description": "Record or recall a HUMAN mapping verdict (requirement domain → isahl table) in the knowledge ledger — the harness mirror of the upstream `record_mapping_verdict` sink. Record (default): `keep_gap: true` means \"keep the gap open\" and is REFUSED (nothing is sedimented, the call fails); a `table` outside the platform catalog is refused (a stale verdict would poison later recall); when the registry cannot be read the call fails closed (never writes an unverifiable verdict). Recall: returns this namespace's verdicts, newest first, optionally narrowed by `domain` / `table`.",
     "parameters": {
@@ -959,6 +979,31 @@
       "required": [
         "query"
       ]
+    }
+  },
+  {
+    "name": "alioth_skill_ref_read",
+    "description": "只读读取随包分发的消费侧领域 SOP/铁律全文（白名单 manifest 内技能）。无 name 返回目录（name+description）；传 name 返回该 SKILL.md 分页正文（支持 offset/maxChars 翻页至 done=true）。本工具可在 workflow 步骤内安全调用，不受 guard 文件读路径根限制。",
+    "parameters": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string",
+          "description": "清单内知识技能名（如 common-infra-first）；省略返回目录"
+        },
+        "ref": {
+          "type": "string",
+          "description": "可选相对参考路径（通常留空读 SKILL.md）"
+        },
+        "offset": {
+          "type": "number",
+          "description": "正文字符偏移，默认 0"
+        },
+        "maxChars": {
+          "type": "number",
+          "description": "每页最大字符（500–16000，默认 8000）"
+        }
+      }
     }
   },
   {
@@ -1166,6 +1211,34 @@
       },
       "required": [
         "action"
+      ]
+    }
+  },
+  {
+    "name": "alioth_visual_verify",
+    "description": "真实浏览器视觉验证工具桥：经 Meta scripts/visual-verify.ts 驱动 ego-browser 出三档截图并解析 verdict。前置预检 ego-browser 可用性；verdict 为 PASS 且非 degraded 才 ok=true。环境不可用返回 ok=false/verdict=unavailable 且绝不留下旧 PASS 报告（report.json 由工具原子写入，禁止手改伪造）。",
+    "parameters": {
+      "type": "object",
+      "properties": {
+        "prototypePath": {
+          "type": "string",
+          "description": "待验证原型 HTML 文件路径（绝对或相对当前 cwd）"
+        },
+        "metaRoot": {
+          "type": "string",
+          "description": "可选 AliothMeta checkout 根（含 scripts/visual-verify.ts），默认从 prototypePath 向上探测"
+        },
+        "reportDir": {
+          "type": "string",
+          "description": "报告目录（默认 <原型所在目录>/visual-verify，写 report.json）"
+        },
+        "timeoutSecs": {
+          "type": "number",
+          "description": "脚本执行超时秒（默认 420，范围 60–1800）"
+        }
+      },
+      "required": [
+        "prototypePath"
       ]
     }
   },

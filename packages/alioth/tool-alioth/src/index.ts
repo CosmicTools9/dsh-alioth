@@ -24,6 +24,7 @@ import { validateCoordinates, flowPlanFromWire, } from '@dsh-alioth/skill-alioth
 import type {} from '@deepseek-ai/dsh-user-approval'
 import { findFrameworkBackend, runBridgeGenerate, verifyCargoCompile, type CargoVerifyMode } from './gen-bridge.ts'
 import { runVerifyBridge } from './verify-bridge.ts'
+import { registerKnowledgeVerifyTools } from './knowledge-verify-tools.ts'
 
 export const name = 'tool-alioth'
 export const inject = ['tools']
@@ -1366,4 +1367,6 @@ export function apply(ctx: Context, config: Config): void {
     },
     presentCall: args => presentVerify(args, 'E2eVerify'),
   }))
+
+  registerKnowledgeVerifyTools(ctx, root)
 }

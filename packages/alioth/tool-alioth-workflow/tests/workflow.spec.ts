@@ -338,9 +338,10 @@ describe('tool-alioth-workflow: gates, step inputs and config defaults', () => {
       // Only the declared tools the deployment actually registers, expressed
       // through the harness vocabulary.
       harnessTools: ['write'],
-      manualTools: [{ adapterTool: 'visual_verify' }],
-      // Declared tools nothing satisfies — mapped-but-unregistered and unmapped.
-      missingTools: ['run_command', 'quantum_analyzer'],
+      // visual_verify now maps to alioth_visual_verify (not registered in this mock ctx)
+      // so it surfaces in missingTools rather than pretending a manual skill exists.
+      manualTools: [],
+      missingTools: ['run_command', 'visual_verify', 'quantum_analyzer'],
     })
     expect(step.gates).toEqual([
       { kind: 'output-glob', outputGlob: 'Pre-Proc/{ns}/Apps/{app}/app.json' },

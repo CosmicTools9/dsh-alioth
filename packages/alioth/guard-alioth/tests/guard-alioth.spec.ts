@@ -253,7 +253,7 @@ describe('工具面强制', () => {
     const agent = fakeAgent('surface-session')
     const denied = denyMessage(await callTool('edit', { file_path: `${preProcRoot}/Alioth/Sources/x.ts` }, agent))
     expect(ruleIdFromError(denied)).toBe(guard.GUARD_RULE_IDS.toolSurface)
-    expect(denied).toContain('本步允许：read, todo_write, write')
+    expect(denied).toContain('本步允许：alioth_skill_ref_read, read, todo_write, write')
 
     const allowed = await callTool('write', { file_path: `${preProcRoot}/Alioth/Apps/plan-app/plans/p.json` }, agent)
     expect(allowed.isError).toBe(false)

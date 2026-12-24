@@ -351,6 +351,8 @@ describe('adapter tool mapping completeness', () => {
     'web_fetch', 'read_image', 'terminal_open', 'terminal_read', 'terminal_close',
     // 本仓 Wave 2 提供的 deferred 登记工具（映射先行，实现随后）。
     'alioth_deferred',
+    // 本仓消费侧知识与验证工具桥（在 tool-alioth 中注册，映射进步骤工具面）。
+    'alioth_skill_ref_read', 'alioth_visual_verify', 'alioth_lint_file',
   ]
 
   it('covers every vocabulary tool with a mapping or an explicit manual entry', () => {

@@ -9,6 +9,7 @@
 import { readFile } from 'node:fs/promises'
 import path from 'node:path'
 import { parse as parseYaml } from 'yaml'
+import { enrichStepInstruction } from './knowledge.ts'
 
 /**
  * A gate on one step (upstream `StepGate`, skills/mod.rs). Two forms:
@@ -333,10 +334,25 @@ export function parseAdapterDocument(source: string, sourceName: string): Adapte
   return adapter
 }
 
-/** Read and parse one adapter file from a model snapshot. */
+/**
+ * Read and parse one adapter file from a model snapshot.
+ * Runtime-loaded adapters get concise domain iron rules and alioth_skill_ref_read
+ * knowledge pointers appended to each step instruction (parseAdapterDocument stays
+ * pure/un-enriched for vendor reachability and static analysis gates).
+ */
 export async function loadAdapter(dir: string, fileName: string): Promise<Adapter> {
   const source = await readFile(path.join(dir, 'skill-adapters', fileName), 'utf8')
-  return parseAdapterDocument(source, fileName)
+  const adapter = parseAdapterDocument(source, fileName)
+  return {
+    ...adapter,
+    tracks: adapter.tracks.map(track => ({
+      ...track,
+      steps: track.steps.map(step => ({
+        ...step,
+        instruction: enrichStepInstruction(adapter.name, step),
+      })),
+    })),
+  }
 }
 
 /**

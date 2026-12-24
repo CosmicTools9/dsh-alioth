@@ -60,7 +60,7 @@ function denial(adjudication: Adjudication): string {
 
 describe('surface: 工具面判定', () => {
   it('声明工具面 = 步骤 tools ∪ default_tools 的 harness 映射并集', () => {
-    expect(declaredToolSurface(ADAPTER, ADAPTER.tracks[0]?.steps[1])).toEqual(['bash', 'read', 'todo_write', 'write'])
+    expect(declaredToolSurface(ADAPTER, ADAPTER.tracks[0]?.steps[1])).toEqual(['alioth_skill_ref_read', 'bash', 'read', 'todo_write', 'write'])
     expect(declaredToolSurface(ADAPTER, undefined)).toEqual(['todo_write'])
   })
 
@@ -70,7 +70,7 @@ describe('surface: 工具面判定', () => {
     expect(toolSurfaceVerdict('alioth_workflow_step', []).ok).toBe(true)
     const reason = denial(toolSurfaceVerdict('bash', allowed))
     expect(ruleIdFromError(reason)).toBe(GUARD_RULE_IDS.toolSurface)
-    expect(reason).toContain('本步允许：read, todo_write, write')
+    expect(reason).toContain('本步允许：alioth_skill_ref_read, read, todo_write, write')
   })
 
   it('无当前步骤（空声明面）时面外调用同样被列出为空清单', () => {
