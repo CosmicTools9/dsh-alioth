@@ -3,8 +3,11 @@ packages:
   - 'examples/*'
   # Host harness source tree (same pattern as deepseek-harness including
   # ../dsh-chess): @deepseek-ai devDependencies resolve to the local checkout
-  # instead of npm when it is present. Absent (CI without the sibling), the
-  # glob is empty and the registry versions below apply.
+  # instead of npm when it is present. A sibling checkout is REQUIRED for a full
+  # install: root devDependencies use `workspace:^` on harness packages, which do
+  # NOT fall back to registry versions when absent — both `--frozen-lockfile` and
+  # non-frozen `pnpm install` fail without it. CI provisions the pinned sibling
+  # via `.github/actions/harness-boot/action.yml` (single source for the ref).
   - '../deepseek-harness/packages/*/*'
   # Harness vendor tier: @deepseek-ai/cordis + plugin family + schemastery /
   # cosmokit live here, referenced workspace:^ from harness packages.
