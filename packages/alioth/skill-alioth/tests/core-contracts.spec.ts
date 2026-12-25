@@ -353,6 +353,7 @@ describe('adapter tool mapping completeness', () => {
     'alioth_deferred',
     // 本仓消费侧知识与验证工具桥（在 tool-alioth 中注册，映射进步骤工具面）。
     'alioth_skill_ref_read', 'alioth_visual_verify', 'alioth_lint_file',
+    'alioth_openspec_status', 'alioth_debug_trace',
   ]
 
   it('covers every vocabulary tool with a mapping or an explicit manual entry', () => {

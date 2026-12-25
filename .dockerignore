@@ -11,3 +11,7 @@ reports
 openspec
 .agents
 .tmp
+# The optional Linux bridge binary (docker/bridge/) must not be dropped by the
+# generic ignores above; keep the whole directory in the build context.
+!docker/bridge
+!docker/bridge/**

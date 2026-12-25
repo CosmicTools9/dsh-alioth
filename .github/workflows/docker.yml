@@ -34,6 +34,36 @@ jobs:
         # Keep their .git/node_modules out of the sent context.
         run: |
           printf '%s\n' '**/.git' '**/node_modules' '**/coverage' > .dockerignore
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: prepare bridge binary (optional)
+        # Ship the Linux `app_agent_verify_bridge` when an AliothMeta checkout is
+        # reachable (vars.ALIOTH_META_ROOT or a sibling/checked-out tree). Hosted
+        # runners without private Gitea access skip this step: the image still
+        # builds, and the bridge-backed modeling tools honestly report the binary
+        # as unavailable at runtime instead of the container failing to start.
+        env:
+          ALIOTH_META_ROOT: ${{ vars.ALIOTH_META_ROOT }}
+        run: |
+          meta_root=""
+          for cand in "$ALIOTH_META_ROOT" \
+                      "${{ github.workspace }}/alioth-meta" \
+                      "${{ github.workspace }}/../AliothMeta" \
+                      "../AliothMeta"; do
+            if [ -n "$cand" ] && [ -f "$cand/Meta/backend/Cargo.toml" ]; then
+              meta_root="$cand"
+              break
+            fi
+          done
+          if [ -z "$meta_root" ]; then
+            echo "::notice title=Bridge binary skipped::No AliothMeta checkout found (set vars.ALIOTH_META_ROOT or check out AliothMeta at alioth-meta/); image builds without app_agent_verify_bridge."
+            exit 0
+          fi
+          echo "Preparing Linux bridge binary from $meta_root"
+          node dsh-alioth/scripts/prepare-bridge-binary.ts \
+            --meta-root "$meta_root" \
+            --out dsh-alioth/docker/bridge/app_agent_verify_bridge
       - name: build image
         # Context is the workspace root: it holds dsh-alioth/ and the sibling
         # deepseek-harness/, which is exactly what the Dockerfile consumes.
@@ -42,5 +72,16 @@ jobs:
         run: docker build --build-arg GIT_COMMIT="$(git -C dsh-alioth rev-parse HEAD)" -f dsh-alioth/Dockerfile -t dsh-alioth:ci .
       # `--check` goes through the entry script, which starts PostgreSQL 18 on
       # /data and exports ALIOTH_DATABASE_URL before running docker-check.sh.
+      - name: bridge binary smoke (only when shipped)
+        # Executes the shipped Linux binary inside the image; `--help` prints Usage
+        # (its exit code may be non-zero, only the Usage text is asserted).
+        run: |
+          if [ ! -f dsh-alioth/docker/bridge/app_agent_verify_bridge ]; then
+            echo "bridge binary not prepared; skipping in-image smoke"
+            exit 0
+          fi
+          help_output="$(docker run --rm --entrypoint /opt/alioth-bridge/app_agent_verify_bridge dsh-alioth:ci --help 2>&1 || true)"
+          printf '%s\n' "$help_output"
+          printf '%s\n' "$help_output" | grep -q 'Usage' || { echo "FAIL: bridge --help output lacks Usage"; exit 1; }
       - name: keyless self-check (composition smoke + doctor, no API key)
         run: docker run --rm dsh-alioth:ci --check

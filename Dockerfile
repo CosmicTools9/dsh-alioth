@@ -79,6 +79,10 @@ COPY dsh-alioth/packages ./packages
 COPY dsh-alioth/examples ./examples
 COPY dsh-alioth/scripts ./scripts
 COPY dsh-alioth/tsconfig*.json ./
+# Optional Linux `app_agent_verify_bridge` payload (see docker/bridge/README.md).
+# The directory always exists in the repo (.gitkeep), so this COPY succeeds even
+# when no binary was prepared; `/tmp/alioth-bridge-bin/` then holds only `.gitkeep`.
+COPY dsh-alioth/docker/bridge/ /tmp/alioth-bridge-bin/
 # onnxruntime-node / sharp run their native postinstall steps; allowBuilds in
 # pnpm-workspace.yaml already whitelists them.
 RUN pnpm install --frozen-lockfile
@@ -144,10 +148,18 @@ COPY --from=build /deepseek-harness/.dsh-build /deepseek-harness/.dsh-build
 COPY dsh-alioth/LICENSE dsh-alioth/NOTICE dsh-alioth/THIRD_PARTY_NOTICES.md /app/
 COPY --from=build /deepseek-harness/LICENSE /deepseek-harness/THIRD_PARTY_NOTICES.md /deepseek-harness/
 
-# Web GUI port.
+# Optional Linux bridge binary: only install the executable when the build context
+# actually carried one. When absent, `.gitkeep` is removed and NO file is left at
+# APPAGENT_VERIFY_BRIDGE_BIN (an empty placeholder would be mistaken for an executable).
+COPY --from=build /tmp/alioth-bridge-bin/ /opt/alioth-bridge/
+
+# Web GUI port + bridge defaults (the bridge workspace lives on /data so non-root
+# `node` can write Pre-Proc artifacts and Gateway/backend outputs).
 ENV DSH_WEB_PORT=3100 \
     DSH_OPEN=false \
     ALIOTH_DATA_ROOT=/data/alioth \
+    APPAGENT_VERIFY_BRIDGE_BIN=/opt/alioth-bridge/app_agent_verify_bridge \
+    APPAGENT_VERIFY_BRIDGE_ROOT=/data/bridge-workspace \
     PATH="/usr/lib/postgresql/18/bin:${PATH}" \
     PGPASSWORD=alioth
 
@@ -156,8 +168,17 @@ ENV DSH_WEB_PORT=3100 \
 # and the cluster lives under /data (metadata-only chown, no data copy).
 COPY dsh-alioth/scripts/docker-entry.sh dsh-alioth/scripts/docker-check.sh /app/scripts/
 RUN chmod +x /app/scripts/docker-entry.sh /app/scripts/docker-check.sh \
-  && chown -R node:node /app \
-  && mkdir -p /data && chown node:node /data
+  && rm -f /opt/alioth-bridge/.gitkeep /opt/alioth-bridge/README.md \
+  && if [ -f /opt/alioth-bridge/app_agent_verify_bridge ]; then \
+       chmod +x /opt/alioth-bridge/app_agent_verify_bridge \
+       && echo "bridge binary installed: /opt/alioth-bridge/app_agent_verify_bridge"; \
+     else \
+       echo "bridge binary not provided; /opt/alioth-bridge/app_agent_verify_bridge is absent"; \
+     fi \
+  && chown -R node:node /app /opt/alioth-bridge \
+  && mkdir -p /data /data/bridge-workspace/Pre-Proc /data/bridge-workspace/Gateway/backend \
+  && chown node:node /data \
+  && chown -R node:node /data/bridge-workspace
 VOLUME ["/data"]
 EXPOSE 3100 3900
 USER node

@@ -14,6 +14,9 @@
  *   brief + knowledge names into `instruction` and relies on the model calling
  *   `alioth_skill_ref_read` for full text — it never relies on `inputs` inlining
  *   (which caps content and only reads under preProcRoot).
+ * - Adapter load also auto-preloads core rule sections from mapped vendored
+ *   SOPs (`preloadSopRulesForAdapter`, <=2000 chars, integrity-checked via
+ *   `readKnowledgeDoc`) so rules reach the step context without a model tool call.
  * @module @dsh-alioth/skill-alioth/knowledge
  */
 
@@ -342,16 +345,184 @@ function ironRulesForStep(
 
 const KNOWLEDGE_MARKER = "## 运行时领域铁律（消费侧知识包注入）";
 
+/** Per-adapter vendored SOP mapping used for automatic step-rule preloading. */
+export const ADAPTER_SOP_SKILLS: Readonly<Record<string, readonly string[]>> = {
+  "alioth-service": [
+    "alioth-service-request-dto-payload",
+    "alioth-ontology-mapping",
+  ],
+  "alioth-gui": [
+    "common-infra-first",
+    "frontend-form-single-source",
+    "attachment-manager-standard",
+  ],
+  "alioth-module": [
+    "common-infra-first",
+    "alioth-content-scroll-calibration",
+    "css-prototype-debug",
+  ],
+  "alioth-block": [
+    "alioth-content-scroll-calibration",
+    "css-prototype-debug",
+  ],
+  "alioth-app": [
+    "alioth-content-scroll-calibration",
+    "css-prototype-debug",
+  ],
+  "alioth-compose": [
+    "alioth-ontology-mapping",
+    "alioth-service-request-dto-payload",
+  ],
+  "mini-write": ["common-infra-first"],
+  "mini-readonly": ["common-infra-first"],
+};
+
+export const MAX_SOP_PRELOAD_CHARS = 2_000;
+export const MAX_STEP_ENRICH_CHARS = 2_100;
+
+interface RuleSection {
+  readonly heading: string;
+  readonly body: string;
+}
+
+const CORE_RULE_PATTERN = /铁律|MUST|禁止|NEVER|红线|硬门禁|不可协商|硬性规则/;
+
+/** Extract `##` / `###` sections from a Markdown skill document. */
+function splitRuleSections(markdown: string): readonly RuleSection[] {
+  const withoutFrontmatter = markdown.replace(/^---\r?\n[\s\S]*?\r?\n---\r?\n/, "");
+  const lines = withoutFrontmatter.split(/\r?\n/);
+  const sections: RuleSection[] = [];
+  let heading: string | null = null;
+  let body: string[] = [];
+  const flush = (): void => {
+    if (heading === null) return;
+    const text = body.join("\n").trim();
+    sections.push({ heading, body: text });
+  };
+  for (const line of lines) {
+    const match = /^#{2,3}\s+(.+?)\s*$/.exec(line);
+    if (match !== null) {
+      flush();
+      heading = line.trim();
+      body = [];
+    } else if (heading !== null) {
+      body.push(line);
+    }
+  }
+  flush();
+  return sections;
+}
+
+/** Truncate at a line or sentence boundary so no half-sentence fragment survives. */
+export function truncateAtBoundary(text: string, maxChars: number): string {
+  if (maxChars <= 0) return "";
+  if (text.length <= maxChars) return text;
+  const slice = text.slice(0, maxChars);
+  const newline = slice.lastIndexOf("\n");
+  if (newline >= Math.floor(maxChars * 0.4)) {
+    return slice.slice(0, newline).trimEnd();
+  }
+  const sentence = slice.match(/[\s\S]*[。！？；.!?;]/);
+  if (sentence !== null && sentence[0].length >= Math.floor(maxChars * 0.4)) {
+    return sentence[0].trimEnd();
+  }
+  return slice.replace(/\s+\S*$/, "").trimEnd();
+}
+
+/**
+ * Extract the core-rule summary from a Markdown SOP: sections whose heading or
+ * body carries MUST/禁止/铁律 etc.; falls back to the first substantive section.
+ */
+export function extractCoreRulesSummary(
+  markdown: string,
+  maxChars: number = MAX_SOP_PRELOAD_CHARS,
+): string {
+  const sections = splitRuleSections(markdown);
+  const matching = sections.filter(
+    (section) => CORE_RULE_PATTERN.test(section.heading) || CORE_RULE_PATTERN.test(section.body),
+  );
+  const picked = matching.length > 0 ? matching : sections.slice(0, 1);
+  const seen = new Set<string>();
+  const chunks: string[] = [];
+  for (const section of picked) {
+    const chunk = `${section.heading}\n${section.body}`.trim();
+    const key = chunk.replace(/\s+/g, " ").trim();
+    if (chunk === "" || seen.has(key)) continue;
+    seen.add(key);
+    chunks.push(chunk);
+  }
+  return truncateAtBoundary(chunks.join("\n\n"), maxChars);
+}
+
+/** Read one full bundled SOP through the integrity-checked knowledge reader. */
+async function readFullKnowledgeDocText(name: string): Promise<string> {
+  let offset = 0;
+  let text = "";
+  for (let i = 0; i < 100; i++) {
+    const page = await readKnowledgeDoc({ name, offset, maxChars: MAX_PAGE_CHARS });
+    text += page.content;
+    offset = page.nextOffset;
+    if (page.done) return text;
+  }
+  throw new Error(`知识包技能 ${name} 分页读取未收敛`);
+}
+
+/**
+ * Automatically preload core rules for an adapter from its mapped vendored
+ * SKILL.md documents. Throws fail-closed on manifest/sha integrity errors.
+ */
+export async function preloadSopRulesForAdapter(
+  adapterName: string,
+  maxChars: number = MAX_SOP_PRELOAD_CHARS,
+): Promise<string> {
+  const names = ADAPTER_SOP_SKILLS[adapterName] ?? [];
+  if (names.length === 0) return "";
+  const sections: string[] = [];
+  for (const name of names) {
+    const fullText = await readFullKnowledgeDocText(name);
+    const summary = extractCoreRulesSummary(fullText, maxChars);
+    if (summary !== "") {
+      sections.push(`### SOP 核心规则：${name}\n${summary}`);
+    }
+  }
+  return truncateAtBoundary(sections.join("\n\n"), maxChars);
+}
+
+function sopPreloadMarker(adapterName: string): string {
+  return `<!-- alioth-sop-preload:${adapterName} -->`;
+}
+
 /** Enrich a step instruction with concise iron rules + exact tool pointers for full SOPs. */
 export function enrichStepInstruction(
   adapterName: string,
   step: StepKnowledgeShape,
+  preloadedSopRules?: string,
 ): string {
-  if (step.instruction.includes(KNOWLEDGE_MARKER)) return step.instruction;
+  if (
+    step.instruction.includes(KNOWLEDGE_MARKER) ||
+    step.instruction.includes("<!-- alioth-sop-preload:")
+  ) {
+    return step.instruction;
+  }
   const refs = knowledgeRefsForStep(adapterName, step);
   const refLines =
     refs.length > 0
       ? refs.map((r) => `- name: "${r.name}" — ${r.reason}`).join("\n")
       : '- 需要字段/组件复用规范时可传 name: "common-infra-first"';
-  return `${step.instruction}\n\n${KNOWLEDGE_MARKER}\n${ironRulesForStep(adapterName, step)}\n需要详细 SOP 时调用 alioth_skill_ref_read 工具读取全文（不传 name 返回目录，传 name 分页返回正文，支持 offset/maxChars 翻页）：\n${refLines}`;
+  const baseSuffix = `\n\n${KNOWLEDGE_MARKER}\n${ironRulesForStep(adapterName, step)}\n需要详细 SOP 时调用 alioth_skill_ref_read 工具读取全文（不传 name 返回目录，传 name 分页返回正文，支持 offset/maxChars 翻页）：\n${refLines}`;
+  let suffix = baseSuffix;
+  const preloaded = (preloadedSopRules ?? "").trim();
+  const marker = sopPreloadMarker(adapterName);
+  if (preloaded !== "") {
+    const header = `\n\n${marker}\n## 自动预载 SOP 核心规则（${adapterName}）\n`;
+    const budget = Math.min(
+      MAX_SOP_PRELOAD_CHARS,
+      MAX_STEP_ENRICH_CHARS - baseSuffix.length - header.length,
+    );
+    const capped = truncateAtBoundary(preloaded, budget);
+    if (capped !== "") {
+      suffix += `${header}${capped}`;
+    }
+  }
+  return `${step.instruction}${suffix}`;
 }

@@ -44,6 +44,48 @@
     }
   },
   {
+    "name": "alioth_app_agent_tool",
+    "description": "AppAgent 通用流水线工具桥（渐近披露）。action=list/describe 经 pipeline_catalog 返回白名单工具的 JSON schema；action=call 经 pipeline 调用白名单内单个工具（显式排除 publish/rollback/refresh_manifest/exec_sql/ask_user）。ok=true 仅当桥真实执行且 success=true 且未降级。",
+    "parameters": {
+      "type": "object",
+      "properties": {
+        "action": {
+          "type": "string",
+          "description": "list 列出全部白名单工具；describe 查询单个工具 schema；call 调用工具",
+          "enum": [
+            "list",
+            "describe",
+            "call"
+          ]
+        },
+        "tool": {
+          "type": "string",
+          "description": "工具名：describe 必填，call 必填且必须在白名单内"
+        },
+        "params": {
+          "type": "object",
+          "description": "call 时传给目标工具的参数字典（透传至 bridge --params-file）",
+          "additionalProperties": true
+        },
+        "metaRoot": {
+          "type": "string",
+          "description": "可选桥工作区根（默认按 APPAGENT_VERIFY_BRIDGE_ROOT / ALIOTH_META_ROOT / 隔离工作区解析）"
+        },
+        "namespace": {
+          "type": "string",
+          "description": "可选 namespace（默认 Default）"
+        },
+        "app": {
+          "type": "string",
+          "description": "可选 app code（默认 app）"
+        }
+      },
+      "required": [
+        "action"
+      ]
+    }
+  },
+  {
     "name": "alioth_app_configure",
     "description": "Programmatic app enrichment and growth: merge brand / navigation / routing / permissions / goal / non_scope into an existing app.json AND add modules (each new module gets a contract-valid module.json plus a Sources/Modules dir and joins config.modules and navigation) or replace blocks. Contract-validates before write. Deterministic — no LLM generation; the model supplies structured parameters only. Idempotent: fields not provided are left untouched; provided fields replace; re-adding an existing module id is a no-op. Refuses to write when the merged app.json fails its contract. Use this instead of writing app.json by hand.",
     "parameters": {
@@ -618,6 +660,57 @@
     }
   },
   {
+    "name": "alioth_debug_trace",
+    "description": "桥接 Meta 真实 CDP 调试工具序列（debug_session）。把 code 写成临时脚本 Pre-Proc/.debug/<id>.mjs，自动前置 debug_start（script/runtime=node）并保证末尾 debug_stop；steps 仅允许 debug_breakpoint/debug_resume/debug_stack/debug_eval/debug_stop。结束时清理脚本与调试进程，ok=true 要求全部步骤成功且 cleaned_up=true。",
+    "parameters": {
+      "type": "object",
+      "properties": {
+        "code": {
+          "type": "string",
+          "description": "待调试的 JS 脚本源码（CommonJS/普通顶层语句，由 node --inspect-brk 载入）"
+        },
+        "steps": {
+          "type": "array",
+          "description": "顺序调试步骤列表（tool + params；auto 前置 debug_start、末尾 debug_stop，无需调用方提供）",
+          "items": {
+            "type": "object",
+            "additionalProperties": true,
+            "properties": {
+              "tool": {
+                "type": "string",
+                "description": "debug_breakpoint | debug_resume | debug_stack | debug_eval | debug_stop"
+              },
+              "params": {
+                "type": "object",
+                "description": "工具参数；字符串 \"$SESSION\" 由桥自动替换为调试会话 id",
+                "additionalProperties": true
+              }
+            },
+            "required": [
+              "tool"
+            ]
+          }
+        },
+        "metaRoot": {
+          "type": "string",
+          "description": "可选桥工作区根（默认按环境/隔离工作区解析）"
+        },
+        "namespace": {
+          "type": "string",
+          "description": "可选 namespace（默认 Default）"
+        },
+        "app": {
+          "type": "string",
+          "description": "可选 app code（默认 app）"
+        }
+      },
+      "required": [
+        "code",
+        "steps"
+      ]
+    }
+  },
+  {
     "name": "alioth_deferred",
     "description": "Register blockers as \"deferred but adjudicated\" instead of silently dropping them. Actions: \"register\" — record one blocker WITH an adjudication (why deferring is legitimate; empty is rejected) and a disk-decidable trigger (`{kind:\"artifact-exists\", path}` / `{kind:\"artifact-fingerprint\", path, sha256}` / `{kind:\"artifact-json-pointer\", path, pointer, equals}` = RFC 6901 value comparison); \"list\" — open blockers for this session PLUS every per-App human gate (extension verification degradation gates are App-scoped, so they are visible regardless of which session asks); \"unlock\" — release and return the blockers whose trigger is now satisfied (session blockers + App gates). Records are session/App-scoped on disk; a trigger is never an arbitrary expression.",
     "parameters": {
@@ -934,6 +1027,27 @@
       "required": [
         "namespace"
       ]
+    }
+  },
+  {
+    "name": "alioth_openspec_status",
+    "description": "桥接 Meta 原生 OpenSpecStatusTool（在目标目录调用 openspec status/validate）。fail-closed：result.success=false 或 validation 以 INVALID / spawn error / timeout 开头时 ok=false。",
+    "parameters": {
+      "type": "object",
+      "properties": {
+        "rootDir": {
+          "type": "string",
+          "description": "可选待检查项目根目录（默认解析后的桥工作区根）"
+        },
+        "validate": {
+          "type": "boolean",
+          "description": "是否执行 openspec validate（默认 true）"
+        },
+        "metaRoot": {
+          "type": "string",
+          "description": "可选桥工作区根（默认按环境/隔离工作区解析）"
+        }
+      }
     }
   },
   {

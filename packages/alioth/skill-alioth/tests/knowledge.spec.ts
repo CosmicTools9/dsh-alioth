@@ -3,12 +3,19 @@ import { cpSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
+import { readdirSync } from "node:fs";
+import { fileURLToPath } from "node:url";
 import { loadAdapter, parseAdapterDocument } from "../src/adapter.ts";
 import {
+  ADAPTER_SOP_SKILLS,
   checkKnowledgeSourceDrift,
+  extractCoreRulesSummary,
   getKnowledgeManifest,
   listKnowledgeCatalog,
+  MAX_SOP_PRELOAD_CHARS,
+  MAX_STEP_ENRICH_CHARS,
   readKnowledgeDoc,
+  truncateAtBoundary,
 } from "../src/knowledge.ts";
 import { enrichStepInstruction } from "../src/knowledge.ts";
 import {
@@ -37,7 +44,14 @@ describe("consumer knowledge pack integrity & hygiene", () => {
     const manifest = getKnowledgeManifest();
     expect(manifest.sourceRevision).toMatch(/^[0-9a-f]{40}$/);
     const names = Object.keys(manifest.skills);
-    expect(names.length).toBeGreaterThanOrEqual(6);
+    expect(names.length).toBeGreaterThanOrEqual(9);
+    for (const required of [
+      "frontend-form-single-source",
+      "debug-frontend-change-not-effective",
+      "alioth-mobile",
+    ]) {
+      expect(names, required).toContain(required);
+    }
     // Platform-dev-only workflow skills MUST NOT ship in this pack.
     for (const forbidden of [
       "parallel",
@@ -83,6 +97,86 @@ describe("consumer knowledge pack integrity & hygiene", () => {
       expect(assembled).not.toContain("alioth-pj-join-loop");
       expect(assembled).not.toContain("dag-safe-commit-rewrite");
       expect(assembled).not.toContain("shared-checkout-");
+    }
+  });
+
+  it("extracts core rule sections and truncates on clean boundaries", () => {
+    const md = [
+      "---",
+      "name: demo",
+      "description: demo",
+      "---",
+      "# Demo SOP",
+      "",
+      "## 背景",
+      "这是背景说明，不含硬规则。",
+      "",
+      "## 硬性规则",
+      "1. 字段 MUST 单一来源。",
+      "2. 禁止提交二次读取。",
+      "",
+      "## 验收",
+      "运行类型检查并核对 payload。",
+    ].join("\n");
+    const summary = extractCoreRulesSummary(md, MAX_SOP_PRELOAD_CHARS);
+    expect(summary).toContain("硬性规则");
+    expect(summary).toContain("单一来源");
+    expect(summary).not.toContain("这是背景说明");
+    const truncated = truncateAtBoundary("第一句完整。第二句完整。第三句很长很长", 12);
+    expect(truncated.length).toBeLessThanOrEqual(12);
+    expect(truncated.endsWith("。")).toBe(true);
+    expect(truncated).not.toContain("第三句");
+  });
+
+  it("auto-preloads mapped SOP core rules into every vendored adapter step without duplication or internal commands", async () => {
+    const vendorDir = fileURLToPath(
+      new URL("../../env-alioth/vendor", import.meta.url),
+    );
+    const adaptersDir = path.join(vendorDir, "skill-adapters");
+    const adapterFiles = readdirSync(adaptersDir)
+      .filter((f) => f.endsWith(".yaml") && !f.startsWith("_"))
+      .sort();
+    expect(adapterFiles.length).toBeGreaterThanOrEqual(6);
+    for (const file of adapterFiles) {
+      const pureSource = readFileSync(path.join(adaptersDir, file), "utf8");
+      const pure = parseAdapterDocument(pureSource, file);
+      const first = await loadAdapter(vendorDir, file);
+      const second = await loadAdapter(vendorDir, file);
+      const pureSteps = pure.tracks.flatMap((t) => t.steps);
+      const firstSteps = first.tracks.flatMap((t) => t.steps);
+      const secondSteps = second.tracks.flatMap((t) => t.steps);
+      expect(firstSteps.length).toBe(pureSteps.length);
+      expect(firstSteps.map((s) => s.instruction)).toEqual(
+        secondSteps.map((s) => s.instruction),
+      );
+      expect(ADAPTER_SOP_SKILLS[first.name]?.length ?? 0).toBeGreaterThan(0);
+      firstSteps.forEach((step, index) => {
+        const base = pureSteps[index]?.instruction ?? "";
+        const added = step.instruction.length - base.length;
+        expect(added, `${file} step ${step.id}`).toBeGreaterThan(0);
+        expect(added, `${file} step ${step.id}`).toBeLessThanOrEqual(
+          MAX_STEP_ENRICH_CHARS,
+        );
+        expect(step.instruction, `${file} step ${step.id}`).toContain(
+          `<!-- alioth-sop-preload:${first.name} -->`,
+        );
+        expect(
+          step.instruction.split(`<!-- alioth-sop-preload:${first.name} -->`).length,
+        ).toBe(2);
+        expect(step.instruction).toContain("自动预载 SOP 核心规则");
+        const addedText = step.instruction.slice(base.length);
+        expect(addedText).not.toContain("docs/specs/");
+        expect(step.instruction).not.toMatch(/git\s+(push|merge|rebase|commit)/i);
+        expect(step.instruction).not.toMatch(/\bp\s*s\s*q\s*l\b/i);
+        expect(step.instruction).not.toMatch(/\b(CREATE|ALTER|DROP)\s+TABLE\b/i);
+        // Idempotent re-enrichment over an already enriched instruction.
+        expect(
+          enrichStepInstruction(first.name, {
+            instruction: step.instruction,
+            tools: step.tools,
+          }),
+        ).toBe(step.instruction);
+      });
     }
   });
 
@@ -193,6 +287,18 @@ describe("loadAdapter instruction enrichment and mapping integrity", () => {
     expect(step?.instruction).toContain("alioth_skill_ref_read");
     expect(step?.instruction).toContain("alioth-service-request-dto-payload");
     expect(step?.instruction).not.toContain("docs/specs/");
+    expect(step?.instruction).toContain("自动预载 SOP 核心规则");
+    const pureInstruction = "生成 DTO 接口与 reference 关系映射";
+    const added = (step?.instruction.length ?? 0) - pureInstruction.length;
+    expect(added).toBeGreaterThan(0);
+    expect(added).toBeLessThanOrEqual(MAX_STEP_ENRICH_CHARS);
+    expect(
+      (step?.instruction ?? "").split("<!-- alioth-sop-preload:alioth-service -->").length,
+    ).toBe(2);
+    const preloadIndex = (step?.instruction ?? "").indexOf("<!-- alioth-sop-preload:alioth-service -->");
+    expect((step?.instruction ?? "").length - preloadIndex).toBeLessThanOrEqual(
+      MAX_SOP_PRELOAD_CHARS + 120,
+    );
 
     // Pure parser unchanged for static analysis tools.
     const pure = parseAdapterDocument(yaml, "probe.yaml");

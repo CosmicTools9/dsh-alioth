@@ -19,7 +19,7 @@
  */
 
 import { createHash } from 'node:crypto'
-import { existsSync, mkdirSync, readdirSync, readFileSync, rmdirSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmdirSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { unreachableGatePrograms } from '@dsh-alioth/skill-alioth'
@@ -28,6 +28,8 @@ import { unreachableAdapterReferences } from './lib/adapter-references.ts'
 const SCRIPT_DIR = path.dirname(fileURLToPath(import.meta.url))
 const REPO_ROOT = path.resolve(SCRIPT_DIR, '..')
 const VENDOR = path.join(REPO_ROOT, 'packages', 'alioth', 'env-alioth', 'vendor')
+const SKILL_PACK_DIR = path.join(REPO_ROOT, 'packages', 'alioth', 'skill-alioth', 'src', 'data', 'skills')
+const SKILL_PACK_MANIFEST = path.join(SKILL_PACK_DIR, 'manifest.json')
 const META_ROOT = path.resolve(process.env.ALIOTH_META_ROOT ?? path.join(REPO_ROOT, '..', 'AliothMeta'))
 const CHECK_ONLY = process.argv.includes('--check')
 
@@ -269,6 +271,87 @@ function reapplyLocalPatches(): string[] {
   return applied
 }
 
+interface KnowledgePackEntry {
+  description: string
+  path: string
+  sha256: string
+  sourcePath: string
+  sourceSha256: string
+}
+
+interface KnowledgePackManifest {
+  schemaVersion: number
+  sourceRevision: string
+  note?: string
+  skills: Record<string, KnowledgePackEntry>
+}
+
+/**
+ * Re-sync the consumer knowledge pack from its declared upstream SKILL.md
+ * sources and atomically rewrite `manifest.json`. Verbatim copies
+ * (`sha256 === sourceSha256`) are refreshed automatically; distilled copies
+ * whose upstream changed cannot be machine-merged, so they fail closed with an
+ * explicit re-distillation message. `--check` compares without writing.
+ */
+function syncKnowledgePack(): { checked: number; drifted: string[]; updated: string[]; errors: string[] } {
+  const drifted: string[] = []
+  const updated: string[] = []
+  const errors: string[] = []
+  const manifest = JSON.parse(readFileSync(SKILL_PACK_MANIFEST, 'utf8')) as KnowledgePackManifest
+  let manifestChanged = false
+  let checked = 0
+  for (const [name, entry] of Object.entries(manifest.skills).sort(([a], [b]) => a.localeCompare(b))) {
+    checked += 1
+    const sourceFile = path.join(META_ROOT, entry.sourcePath)
+    const destFile = path.join(SKILL_PACK_DIR, entry.path)
+    if (!existsSync(sourceFile)) {
+      errors.push(`knowledge-pack: 上游源缺失 ${name}: ${entry.sourcePath}`)
+      continue
+    }
+    const actualSourceSha = sha256(sourceFile)
+    const packageSha = existsSync(destFile) ? sha256(destFile) : null
+    const verbatim = entry.sha256 === entry.sourceSha256
+    if (actualSourceSha === entry.sourceSha256 && packageSha === entry.sha256) continue
+    if (actualSourceSha === entry.sourceSha256 && packageSha !== entry.sha256) {
+      if (!verbatim) {
+        errors.push(`knowledge-pack: ${name} 包内副本与 manifest sha256 不符（蒸馏副本无法从上游自动重建）`)
+        continue
+      }
+      drifted.push(`${entry.path} (package mismatch)`)
+      if (!CHECK_ONLY) {
+        const content = readFileSync(sourceFile, 'utf8')
+        mkdirSync(path.dirname(destFile), { recursive: true })
+        writeFileSync(destFile, content)
+        updated.push(entry.path)
+      }
+      continue
+    }
+    // Upstream source changed relative to manifest.sourceSha256.
+    if (!verbatim) {
+      errors.push(
+        `knowledge-pack: ${name} 上游源已变更且为蒸馏副本，需人工重新蒸馏后更新 manifest（sourceSha256 ${entry.sourceSha256} -> ${actualSourceSha}）`,
+      )
+      continue
+    }
+    drifted.push(`${entry.path} (upstream changed)`)
+    if (!CHECK_ONLY) {
+      const content = readFileSync(sourceFile, 'utf8')
+      mkdirSync(path.dirname(destFile), { recursive: true })
+      writeFileSync(destFile, content)
+      entry.sha256 = actualSourceSha
+      entry.sourceSha256 = actualSourceSha
+      manifestChanged = true
+      updated.push(entry.path)
+    }
+  }
+  if (manifestChanged) {
+    const tmp = `${SKILL_PACK_MANIFEST}.tmp-${process.pid}`
+    writeFileSync(tmp, `${JSON.stringify(manifest, null, 2)}\n`)
+    renameSync(tmp, SKILL_PACK_MANIFEST)
+  }
+  return { checked, drifted, updated, errors }
+}
+
 function main(): number {
   if (!existsSync(META_ROOT)) {
     console.error(`sync-framework: upstream checkout not found at ${META_ROOT} — set ALIOTH_META_ROOT (the framework source of truth is the AliothMeta checkout)`)
@@ -382,6 +465,16 @@ function main(): number {
     return 1
   }
 
+  const knowledge = syncKnowledgePack()
+  for (const error of knowledge.errors) console.error(`framework-sync: ${error}`)
+  if (knowledge.errors.length > 0) return 1
+  if (CHECK_ONLY && knowledge.drifted.length > 0) {
+    console.error(`framework-sync: ${knowledge.drifted.length} knowledge-pack file(s) drifted from the upstream checkout:`)
+    for (const item of knowledge.drifted) console.error(`  - ${item}`)
+    console.error('run `pnpm run sync:framework` to refresh the knowledge pack')
+    return 1
+  }
+
   if (CHECK_ONLY) {
     if (drifted.length > 0) {
       console.error(`framework-sync: ${drifted.length} file(s) drifted from the upstream checkout (${META_ROOT}):`)
@@ -418,6 +511,7 @@ function main(): number {
 
   const patches = reapplyLocalPatches()
   console.log(`framework-sync: synced ${copied} drifted file(s) of ${checked} (source: ${META_ROOT})`)
+  console.log(`framework-sync: knowledge pack checked ${knowledge.checked} skill(s), updated ${knowledge.updated.length}`)
   if (stale.length > 0) {
     console.log(`framework-sync: pruned ${stale.length} stale file(s) SYNC_SET no longer produces`)
     for (const item of stale) console.log(`  - ${item}`)

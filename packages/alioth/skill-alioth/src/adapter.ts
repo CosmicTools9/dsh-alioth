@@ -9,7 +9,7 @@
 import { readFile } from 'node:fs/promises'
 import path from 'node:path'
 import { parse as parseYaml } from 'yaml'
-import { enrichStepInstruction } from './knowledge.ts'
+import { enrichStepInstruction, preloadSopRulesForAdapter } from './knowledge.ts'
 
 /**
  * A gate on one step (upstream `StepGate`, skills/mod.rs). Two forms:
@@ -343,13 +343,14 @@ export function parseAdapterDocument(source: string, sourceName: string): Adapte
 export async function loadAdapter(dir: string, fileName: string): Promise<Adapter> {
   const source = await readFile(path.join(dir, 'skill-adapters', fileName), 'utf8')
   const adapter = parseAdapterDocument(source, fileName)
+  const sopRules = await preloadSopRulesForAdapter(adapter.name)
   return {
     ...adapter,
     tracks: adapter.tracks.map(track => ({
       ...track,
       steps: track.steps.map(step => ({
         ...step,
-        instruction: enrichStepInstruction(adapter.name, step),
+        instruction: enrichStepInstruction(adapter.name, step, sopRules),
       })),
     })),
   }

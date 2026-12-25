@@ -93,7 +93,7 @@ describe('model-visible surface snapshot', () => {
     expect(current, 'model-visible tool surface changed — review, then refresh with UPDATE_SNAPSHOTS=1').toBe(golden)
   })
 
-  it('registers exactly the thirty-seven Alioth tools', () => {
+  it('registers exactly the forty Alioth tools', () => {
     const names = new Set(ctx.tools.schemas().map(s => s.name))
     for (const expected of [
       'alioth_app_list', 'alioth_app_inspect', 'alioth_app_write', 'alioth_app_configure', 'alioth_app_delete',
@@ -111,6 +111,6 @@ describe('model-visible surface snapshot', () => {
     ]) {
       expect(names, `tool ${expected} must be registered`).toContain(expected)
     }
-    expect([...names].filter(n => n.startsWith('alioth_'))).toHaveLength(37)
+    expect([...names].filter(n => n.startsWith('alioth_'))).toHaveLength(40)
   })
 })

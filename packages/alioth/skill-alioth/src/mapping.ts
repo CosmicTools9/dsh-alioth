@@ -42,6 +42,14 @@ export const ADAPTER_TOOL_TO_DSH: Readonly<Record<string, readonly string[]>> = 
   // Real registered bridge tools in tool-alioth (moved out of MANUAL_ADAPTER_TOOLS).
   visual_verify: ['alioth_visual_verify'],
   lint_file: ['alioth_lint_file'],
+  // AppAgent pipeline/debug/OpenSpec bridge tools in tool-alioth.
+  openspec_status: ['alioth_openspec_status'],
+  debug_start: ['alioth_debug_trace'],
+  debug_eval: ['alioth_debug_trace'],
+  debug_breakpoint: ['alioth_debug_trace'],
+  debug_resume: ['alioth_debug_trace'],
+  debug_stack: ['alioth_debug_trace'],
+  debug_stop: ['alioth_debug_trace'],
   // Command / code execution / diffing all ride the harness shell surface.
   run_command: ['bash'],
   run_code: ['bash'],
@@ -71,15 +79,10 @@ export const ADAPTER_TOOL_TO_DSH: Readonly<Record<string, readonly string[]>> = 
  * 故本仓显式降级为人工/技能路径，并要求调用点把这些条目透出给模型。
  */
 export const MANUAL_ADAPTER_TOOLS: Readonly<Record<string, string>> = {
-  // visual_verify and lint_file moved to real registered tools alioth_visual_verify /
-  // alioth_lint_file — never reference unshipped SKILL.md skills in manual text here.
-  debug_start: '可选人工项（本环境无调试器工具面）：本步骤验证请优先用确定性门禁程序或 alioth_verify_artifacts 定位问题，无需执行人工起调试器操作',
-  debug_eval: '可选人工项（本环境无调试器求值工具面）：优先用日志、单测或门禁程序输出定位，无需人工在调试器前端求值',
-  debug_breakpoint: '可选人工项（本环境无调试器断点工具面）：无需尝试断点操作，用确定性校验与测试断言替代',
-  debug_resume: '可选人工项（本环境无调试器会话工具面）：不存在需恢复的调试会话，直接推进后续确定性验证即可',
-  debug_stack: '可选人工项（本环境无调试器调用栈工具面）：失败堆栈请读取门禁/测试命令的 stderr 输出，无需人工调试器栈操作',
-  debug_stop: '可选人工项（本环境无调试器工具面）：无托管调试进程需清理；若自起临时进程请用 bash 正常结束并确认端口释放',
-  openspec_status: '无专用 openspec_status 工具：仅在步骤确需核对变更提案时，用只读 glob/grep 查看当前可访问 openspec 目录；不可访问时按无变更目录跳过，不调用不存在的工具',
+  // Every upstream vocabulary tool currently maps to a real registered tool:
+  // visual_verify / lint_file → alioth_visual_verify / alioth_lint_file;
+  // openspec_status → alioth_openspec_status; debug_* → alioth_debug_trace.
+  // Never reference unshipped SKILL.md skills in manual text here.
 }
 
 /**

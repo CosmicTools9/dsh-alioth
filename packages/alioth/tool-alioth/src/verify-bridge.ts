@@ -7,13 +7,19 @@ import { execFile } from "node:child_process";
 import { existsSync } from "node:fs";
 import path from "node:path";
 
+export type VerifyBridgeTool =
+  | "verify_artifacts"
+  | "e2e_verify"
+  | "analyze_ontology"
+  | "compose_app"
+  | "generate_service_api"
+  | "openspec_status"
+  | "debug_session"
+  | "pipeline"
+  | "pipeline_catalog";
+
 export interface RunVerifyToolInput {
-  tool:
-    | "verify_artifacts"
-    | "e2e_verify"
-    | "analyze_ontology"
-    | "compose_app"
-    | "generate_service_api";
+  tool: VerifyBridgeTool;
   namespace: string;
   app: string;
   goal?: string;
@@ -23,6 +29,9 @@ export interface RunVerifyToolInput {
   llmResponseFile?: string;
   catalogJson?: string;
   seedRequirement?: string;
+  targetTool?: string;
+  paramsFile?: string;
+  stepsFile?: string;
 }
 
 export interface VerifyToolVerdict {
@@ -43,6 +52,8 @@ export function resolveVerifyBridgeBinary(metaRoot: string, configured?: string)
   if (explicit) return explicit;
   const fromEnv = process.env.ALIOTH_VERIFY_BRIDGE_BIN?.trim();
   if (fromEnv) return fromEnv;
+  const fromAppAgentEnv = process.env.APPAGENT_VERIFY_BRIDGE_BIN?.trim();
+  if (fromAppAgentEnv) return fromAppAgentEnv;
   const release = path.join(
     metaRoot,
     "Meta",
@@ -151,6 +162,15 @@ export async function runVerifyBridge(
   }
   if (input.seedRequirement !== undefined && input.seedRequirement !== "") {
     argv.push("--seed-requirement", input.seedRequirement);
+  }
+  if (input.targetTool !== undefined && input.targetTool !== "") {
+    argv.push("--target-tool", input.targetTool);
+  }
+  if (input.paramsFile !== undefined && input.paramsFile !== "") {
+    argv.push("--params-file", input.paramsFile);
+  }
+  if (input.stepsFile !== undefined && input.stepsFile !== "") {
+    argv.push("--steps-file", input.stepsFile);
   }
   if (options?.jsonReportPath) {
     argv.push("--json-report", options.jsonReportPath);

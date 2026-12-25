@@ -20,6 +20,7 @@ import {
   checkKnowledgeSourceDrift,
   readKnowledgeDoc,
 } from "../packages/alioth/skill-alioth/src/knowledge.ts";
+import type { KnowledgeSourceDriftRow } from "../packages/alioth/skill-alioth/src/knowledge.ts";
 import { getKnowledgeManifest } from "../packages/alioth/skill-alioth/src/knowledge.ts";
 import { MANUAL_ADAPTER_TOOLS } from "../packages/alioth/skill-alioth/src/mapping.ts";
 
@@ -28,6 +29,28 @@ export interface KnowledgePackCheckResult {
   readonly checkedSkills: number;
   readonly problems: readonly string[];
   readonly driftRows: readonly { skill: string; status: string }[];
+}
+
+export interface KnowledgePackSourceDriftResult {
+  readonly ok: boolean;
+  readonly rows: readonly KnowledgeSourceDriftRow[];
+  readonly problems: readonly string[];
+}
+
+/** Compare manifest `sourceSha256` against an upstream checkout; fail-closed on any non-in-sync row. */
+export function checkKnowledgePackSourceDrift(
+  sourceRoot: string,
+): KnowledgePackSourceDriftResult {
+  const rows = checkKnowledgeSourceDrift(sourceRoot);
+  const problems: string[] = [];
+  for (const row of rows) {
+    if (row.status !== "in_sync") {
+      problems.push(
+        `上游源漂移 ${row.skill}: ${row.status}（上游已变更，须重新蒸馏并更新 manifest sourceSha256）`,
+      );
+    }
+  }
+  return { ok: problems.length === 0, rows, problems };
 }
 
 export async function checkKnowledgePack(
@@ -83,17 +106,12 @@ export async function checkKnowledgePack(
 
   let driftRows: { skill: string; status: string }[] = [];
   if (sourceRoot !== undefined && sourceRoot.trim() !== "") {
-    driftRows = checkKnowledgeSourceDrift(sourceRoot).map((r) => ({
+    const drift = checkKnowledgePackSourceDrift(sourceRoot);
+    driftRows = drift.rows.map((r) => ({
       skill: r.skill,
       status: r.status,
     }));
-    for (const row of driftRows) {
-      if (row.status !== "in_sync") {
-        problems.push(
-          `上游源漂移 ${row.skill}: ${row.status}（上游已变更，须重新蒸馏并更新 manifest sourceSha256）`,
-        );
-      }
-    }
+    for (const problem of drift.problems) problems.push(problem);
   }
 
   return {

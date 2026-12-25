@@ -14,13 +14,19 @@
  * (the AliothMeta checkout) is `pnpm run sync:framework --check`; the model registry's
  * freshness own gate is `pnpm run check:dicts`. Exit 1 on violation.
  */
+import { existsSync, statSync } from 'node:fs'
 import { readdir, readFile } from 'node:fs/promises'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { checkKnowledgePack } from './check-knowledge-pack.ts'
+import {
+  checkKnowledgePack,
+  checkKnowledgePackSourceDrift,
+} from './check-knowledge-pack.ts'
 
 const SCRIPT_DIR = path.dirname(fileURLToPath(import.meta.url))
-const VENDOR_DIR = path.resolve(SCRIPT_DIR, '..', 'packages', 'alioth', 'env-alioth', 'vendor')
+const REPO_ROOT = path.resolve(SCRIPT_DIR, '..')
+const VENDOR_DIR = path.join(REPO_ROOT, 'packages', 'alioth', 'env-alioth', 'vendor')
+const META_ROOT = path.resolve(process.env.ALIOTH_META_ROOT ?? path.join(REPO_ROOT, '..', 'AliothMeta'))
 
 async function walk(dir: string): Promise<string[]> {
   const out: string[] = []
@@ -68,13 +74,28 @@ async function main(): Promise<void> {
   const kp = await checkKnowledgePack()
   for (const p of kp.problems) problems.push(`knowledge-pack: ${p}`)
 
+  // Strict upstream source drift check runs only when an AliothMeta checkout is
+  // present (maintainer machines); GitHub CI has no sibling checkout and skips.
+  const upstreamSkills = path.join(META_ROOT, '.agents', 'skills')
+  const hasUpstream =
+    existsSync(upstreamSkills) && statSync(upstreamSkills).isDirectory()
+  let upstreamNote: string
+  if (hasUpstream) {
+    const drift = checkKnowledgePackSourceDrift(META_ROOT)
+    for (const p of drift.problems) problems.push(`knowledge-pack-upstream: ${p}`)
+    upstreamNote = `upstream source drift checked (${drift.rows.length} skills, ${META_ROOT})`
+  } else {
+    upstreamNote = 'upstream source check skipped (no AliothMeta checkout)'
+    console.log(upstreamNote)
+  }
+
   if (problems.length > 0) {
     for (const p of problems) console.error(`✗ ${p}`)
     console.error(`\nvendor gate: ${problems.length} violation(s)`)
     process.exitCode = 1
     return
   }
-  console.log(`vendor gate: OK (${diskFiles.length} files, LICENSE + NOTICE present, knowledge-pack ${kp.checkedSkills} skills OK)`)
+  console.log(`vendor gate: OK (${diskFiles.length} files, LICENSE + NOTICE present, knowledge-pack ${kp.checkedSkills} skills OK; ${upstreamNote})`)
 }
 
 main().catch(error => {

@@ -26,6 +26,7 @@ import { findFrameworkBackend, runBridgeGenerate, verifyCargoCompile, type Cargo
 import { runVerifyBridge } from './verify-bridge.ts'
 import { registerKnowledgeVerifyTools } from './knowledge-verify-tools.ts'
 import { registerModelingBridgeTools } from './modeling-tools.ts'
+import { registerAppAgentTools } from './app-agent-tools.ts'
 
 export const name = 'tool-alioth'
 export const inject = ['tools']
@@ -1371,6 +1372,10 @@ export function apply(ctx: Context, config: Config): void {
 
   registerKnowledgeVerifyTools(ctx, root)
   registerModelingBridgeTools(ctx, verifyWorkspaceRoot, {
+    ...(config.verifyBridgeBin ? { verifyBridgeBin: config.verifyBridgeBin } : {}),
+    ...(verifyMetaRoot === undefined ? {} : { verifyMetaRoot }),
+  })
+  registerAppAgentTools(ctx, {
     ...(config.verifyBridgeBin ? { verifyBridgeBin: config.verifyBridgeBin } : {}),
     ...(verifyMetaRoot === undefined ? {} : { verifyMetaRoot }),
   })

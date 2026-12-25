@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "sourceRevision": "4f814b3cda653fb87146a4ea9f156e9706b193bd",
+  "sourceRevision": "11c295dc9a3bebc44f877d6224cc2c634f861815",
   "note": "消费侧精选知识包：仅收录消费侧建应用/映射/验收通用 SOP；平台内部 git/parallel/checkout 运维技能严禁打入。sourceSha256 为上游蒸馏源文件 SHA-256，sha256 为随包下发文件的完整性指纹（读取时强校验）。",
   "skills": {
     "alioth-service-request-dto-payload": {
@@ -44,6 +44,27 @@
       "sha256": "0ef35da1c98cea76c4e7d48fa8b677f867f5336b8e6bf495a2613e694e49a876",
       "sourcePath": ".agents/skills/css-prototype-debug/SKILL.md",
       "sourceSha256": "0ea8c97b8704c59b318bc480469ca9d7b1e1363a61375cbba395a98fde88e5d2"
+    },
+    "frontend-form-single-source": {
+      "description": "前端表单字段单一状态源——校验与提交共用同一快照，禁止 useState/DOM ref 双源与提交二次读取，异步预填不覆盖手改值",
+      "path": "frontend-form-single-source/SKILL.md",
+      "sha256": "6462a196a0d7b357c299e1fd6a96181728cada597e6473faf75286bce1d18ffe",
+      "sourcePath": ".omp/rules/frontend-form-single-source.md",
+      "sourceSha256": "a75b91515e5af6246752858f82df6a9889f25e3370d52016e49ca3e98a66a2d2"
+    },
+    "debug-frontend-change-not-effective": {
+      "description": "共享前端/模块前端改动不生效的取证与修复 SOP：构建产物与覆盖链排查、flex 尺寸错配、真实 DOM 测量",
+      "path": "debug-frontend-change-not-effective/SKILL.md",
+      "sha256": "7dba03c36295a4d5d9e80cea0b03b4192a2bc6d5b393132926c75041f168c54a",
+      "sourcePath": ".agents/skills/debug-frontend-change-not-effective/SKILL.md",
+      "sourceSha256": "fd8eb5c0408000575c569c0e8797e1fb42016819364e4d750ee09bce6e14f09e"
+    },
+    "alioth-mobile": {
+      "description": "Android/iOS 原生屏幕设计与实现交接——NativeDeviceFrame 多屏设计稿、Kotlin/Compose 或 SwiftUI 实现、真机或模拟器证据",
+      "path": "alioth-mobile/SKILL.md",
+      "sha256": "5da732e2eccb20b5b7c484edc99dc1899e0635a80b7b53de96aa4506d8637f16",
+      "sourcePath": ".agents/skills/alioth-mobile/SKILL.md",
+      "sourceSha256": "7a3d5b90e89a3ba0631e5fc11d8c8d56da590b8b885e3055e9bd56def422889c"
     }
   }
 }
