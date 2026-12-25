@@ -128,9 +128,15 @@ describe("docker-build.mjs context staging", () => {
     expect(
       existsSync(path.join(contextDir, "deepseek-harness", "package.json")),
     ).toBe(true);
-    expect(
-      readFileSync(path.join(contextDir, ".dockerignore"), "utf8"),
-    ).toContain("**/target");
+    const dockerignore = readFileSync(
+      path.join(contextDir, ".dockerignore"),
+      "utf8",
+    );
+    expect(dockerignore).not.toContain("target-*");
+    const targetSrc = path.join(meta, "packages/client/target-key.ts");
+    mkdirSync(path.dirname(targetSrc), { recursive: true });
+    writeFileSync(targetSrc, "export const k = 1;\n", "utf8");
+    expect(listSourceFiles(meta)).toContain("packages/client/target-key.ts");
   });
 
   it("stages non-git source directories (e.g. extracted archive) without requiring .git and excluding .cargo/.git/target dirs", () => {

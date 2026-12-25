@@ -139,17 +139,11 @@ export function stageDockerBuildContext({
     harness: stageSourceTree(harnessRoot, path.join(contextDir, "deepseek-harness")),
     meta: stageSourceTree(metaRoot, path.join(contextDir, "AliothMeta")),
   };
+  // staging 已物理剔除 target* 目录；切勿在 .dockerignore 写 `**/target-*`——
+  // Docker 的 `*` 匹配文件名全字符（含扩展名），会把 `target-key.ts` 这类源码一并过滤掉。
   writeFileSync(
     path.join(contextDir, ".dockerignore"),
-    [
-      "**/.git",
-      "**/node_modules",
-      "**/target",
-      "**/target-*",
-      "**/coverage",
-      "**/.cargo",
-      "",
-    ].join("\n"),
+    ["**/.git", "**/node_modules", "**/.cargo", ""].join("\n"),
     "utf8",
   );
   return counts;
