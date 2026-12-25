@@ -567,3 +567,81 @@ describe("real app_agent_verify_bridge integration", () => {
     },
   );
 });
+
+describe("bridge artifact landing workspace convergence", () => {
+  it("resolveBridgeWorkspace prefers defaultWorkspaceRoot over env overrides, and explicit arg over defaultWorkspaceRoot", () => {
+    for (const key of ENV_KEYS) delete process.env[key];
+    const explicit = tmp();
+    const defaultRoot = tmp();
+    const envRoot = tmp();
+    process.env.APPAGENT_VERIFY_BRIDGE_ROOT = envRoot;
+    process.env.ALIOTH_META_ROOT = envRoot;
+
+    expect(resolveBridgeWorkspace(undefined, defaultRoot)).toBe(defaultRoot);
+    expect(resolveBridgeWorkspace(explicit, defaultRoot)).toBe(explicit);
+  });
+
+  it("passes options.workspaceRoot (dsh Pre-Proc parent) to bridge --root even when verifyMetaRoot and APPAGENT_VERIFY_BRIDGE_ROOT point elsewhere", async () => {
+    for (const key of ENV_KEYS) delete process.env[key];
+    const dshWs = tmp();
+    const metaDir = tmp();
+    mkdirSync(path.join(metaDir, "Meta", "backend"), { recursive: true });
+    const envBridgeRoot = tmp();
+    process.env.APPAGENT_VERIFY_BRIDGE_ROOT = envBridgeRoot;
+
+    const binDir = tmp();
+    const argvLog = path.join(binDir, "argv.jsonl");
+    const fakeBin = path.join(binDir, "fake-bridge.mjs");
+    writeFileSync(
+      fakeBin,
+      `#!/usr/bin/env node
+import { appendFileSync } from "node:fs";
+appendFileSync(${JSON.stringify(argvLog)}, JSON.stringify(process.argv.slice(2)) + "\\n");
+process.stdout.write(JSON.stringify({ tool: "pipeline", success: true, data: { cleaned_up: true } }));
+`,
+      "utf8",
+    );
+    chmodSync(fakeBin, 0o755);
+
+    const { ctx, tools } = captureTools();
+    registerAppAgentTools(ctx, {
+      verifyBridgeBin: fakeBin,
+      verifyMetaRoot: metaDir,
+      workspaceRoot: dshWs,
+    });
+
+    const list = await tools.get("alioth_app_agent_tool")!.execute({
+      action: "list",
+    });
+    expect(list.ok).toBe(true);
+
+    const debug = await tools
+      .get("alioth_debug_trace")!
+      .execute({ code: "console.log(1)", steps: [{ tool: "debug_eval", params: { expression: "1" } }] });
+    expect(debug.ok).toBe(true);
+
+    const openspec = await tools.get("alioth_openspec_status")!.execute({});
+    expect(openspec.ok).toBe(true);
+
+    const recorded = readFileSync(argvLog, "utf8")
+      .trim()
+      .split("\n")
+      .map((line) => JSON.parse(line) as string[]);
+    expect(recorded.length).toBe(3);
+    for (const args of recorded) {
+      const rootIdx = args.indexOf("--root");
+      expect(rootIdx).toBeGreaterThanOrEqual(0);
+      expect(args[rootIdx + 1]).toBe(path.resolve(dshWs));
+    }
+    expect(existsSync(path.join(metaDir, "Pre-Proc"))).toBe(false);
+    expect(existsSync(path.join(envBridgeRoot, "Pre-Proc"))).toBe(false);
+
+    const explicitDir = tmp();
+    await tools.get("alioth_app_agent_tool")!.execute({
+      action: "list",
+      metaRoot: explicitDir,
+    });
+    const lastArgs = JSON.parse(readFileSync(argvLog, "utf8").trim().split("\n").pop()!) as string[];
+    expect(lastArgs[lastArgs.indexOf("--root") + 1]).toBe(path.resolve(explicitDir));
+  });
+});

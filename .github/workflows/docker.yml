@@ -1,9 +1,9 @@
 # Docker delivery gate: build the image and run the keyless self-check
 # (composition smoke + doctor inside the container). Slow job — isolated from
-# ci.yml so the gate matrix stays fast. The build context is the parent of
-# both checkouts: the Dockerfile consumes `dsh-alioth/` plus the harness
-# source tree (`deepseek-harness/`, pinned by the harness-boot action) that
-# the workspace devDependencies resolve to.
+# ci.yml so the gate matrix stays fast. `scripts/docker-build.mjs` stages clean
+# sources of dsh-alioth/, deepseek-harness/ (pinned by harness-boot) and AliothMeta/
+# into an isolated build context so the Dockerfile compiles the Linux bridge
+# binary itself — no separate pre-build step and no optional binary payload.
 name: docker
 
 on:
@@ -37,51 +37,63 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 24
-      - name: prepare bridge binary (optional)
-        # Ship the Linux `app_agent_verify_bridge` when an AliothMeta checkout is
-        # reachable (vars.ALIOTH_META_ROOT or a sibling/checked-out tree). Hosted
-        # runners without private Gitea access skip this step: the image still
-        # builds, and the bridge-backed modeling tools honestly report the binary
-        # as unavailable at runtime instead of the container failing to start.
+      - name: locate or checkout AliothMeta for bridge build (mandatory)
+        # The Dockerfile compiles app_agent_verify_bridge itself; every image
+        # MUST carry it. Internal runners provide vars.ALIOTH_META_ROOT or a
+        # sibling checkout; other runners provide secret ALIOTH_META_GIT_TOKEN.
         env:
           ALIOTH_META_ROOT: ${{ vars.ALIOTH_META_ROOT }}
+          ALIOTH_META_GIT_TOKEN: ${{ secrets.ALIOTH_META_GIT_TOKEN }}
+          ALIOTH_META_REF: ${{ vars.ALIOTH_META_REF }}
+          GITHUB_WORKSPACE_DIR: ${{ github.workspace }}
         run: |
           meta_root=""
           for cand in "$ALIOTH_META_ROOT" \
-                      "${{ github.workspace }}/alioth-meta" \
-                      "${{ github.workspace }}/../AliothMeta" \
+                      "$GITHUB_WORKSPACE_DIR/alioth-meta" \
+                      "$GITHUB_WORKSPACE_DIR/../AliothMeta" \
                       "../AliothMeta"; do
             if [ -n "$cand" ] && [ -f "$cand/Meta/backend/Cargo.toml" ]; then
-              meta_root="$cand"
+              meta_root="$(cd "$cand" && pwd)"
               break
             fi
           done
           if [ -z "$meta_root" ]; then
-            echo "::notice title=Bridge binary skipped::No AliothMeta checkout found (set vars.ALIOTH_META_ROOT or check out AliothMeta at alioth-meta/); image builds without app_agent_verify_bridge."
-            exit 0
+            if [ -z "$ALIOTH_META_GIT_TOKEN" ]; then
+              echo "::error title=AliothMeta source required::Image always ships app_agent_verify_bridge. Set vars.ALIOTH_META_ROOT (self-hosted runner checkout) or secret ALIOTH_META_GIT_TOKEN (private clone)."
+              exit 1
+            fi
+            meta_root="$GITHUB_WORKSPACE_DIR/alioth-meta"
+            # Provide credentials via ephemeral GIT_ASKPASS so neither the repo URL
+            # nor .git/config ever stores the token. Keep .git until staging so
+            # docker-build.mjs reads `git ls-files`; staging never copies .git.
+            askpass="$(mktemp)"
+            trap 'rm -f "$askpass"' EXIT
+            printf '#!/bin/sh\ncase "$1" in *Username*) echo x-access-token ;; *) echo "$ALIOTH_META_GIT_TOKEN" ;; esac\n' > "$askpass"
+            chmod 700 "$askpass"
+            GIT_ASKPASS="$askpass" GIT_TERMINAL_PROMPT=0 \
+              git clone "https://git.isahl.com:3000/cosmic-tools/AliothMeta.git" "$meta_root"
+            if [ -n "$ALIOTH_META_REF" ]; then
+              GIT_ASKPASS="$askpass" GIT_TERMINAL_PROMPT=0 \
+                git -C "$meta_root" checkout --detach "$ALIOTH_META_REF"
+            fi
+            rm -f "$askpass"
+            trap - EXIT
           fi
-          echo "Preparing Linux bridge binary from $meta_root"
-          node dsh-alioth/scripts/prepare-bridge-binary.ts \
-            --meta-root "$meta_root" \
-            --out dsh-alioth/docker/bridge/app_agent_verify_bridge
-      - name: build image
-        # Context is the workspace root: it holds dsh-alioth/ and the sibling
-        # deepseek-harness/, which is exactly what the Dockerfile consumes.
-        # GIT_COMMIT: the build context excludes .git, so the harness's client build record would
-        # otherwise carry no commit (its helper reads `git rev-parse HEAD`).
-        run: docker build --build-arg GIT_COMMIT="$(git -C dsh-alioth rev-parse HEAD)" -f dsh-alioth/Dockerfile -t dsh-alioth:ci .
-      # `--check` goes through the entry script, which starts PostgreSQL 18 on
-      # /data and exports ALIOTH_DATABASE_URL before running docker-check.sh.
-      - name: bridge binary smoke (only when shipped)
-        # Executes the shipped Linux binary inside the image; `--help` prints Usage
-        # (its exit code may be non-zero, only the Usage text is asserted).
+          echo "ALIOTH_META_ROOT=$meta_root" >> "$GITHUB_ENV"
+      - name: build image (bridge binary compiled automatically in multi-stage build)
         run: |
-          if [ ! -f dsh-alioth/docker/bridge/app_agent_verify_bridge ]; then
-            echo "bridge binary not prepared; skipping in-image smoke"
-            exit 0
-          fi
+          node dsh-alioth/scripts/docker-build.mjs \
+            --tag dsh-alioth:ci \
+            --dsh-root "$GITHUB_WORKSPACE/dsh-alioth" \
+            --harness-root "$GITHUB_WORKSPACE/deepseek-harness" \
+            --meta-root "$ALIOTH_META_ROOT"
+      # `--check` goes through the entry script, which starts PostgreSQL 18 on
+      # /data and exports ALIOTH_DATABASE_URL before running docker-check.sh
+      # (which also asserts the bridge binary is executable and matches contract).
+      - name: bridge binary smoke (mandatory in every image)
+        run: |
           help_output="$(docker run --rm --entrypoint /opt/alioth-bridge/app_agent_verify_bridge dsh-alioth:ci --help 2>&1 || true)"
           printf '%s\n' "$help_output"
-          printf '%s\n' "$help_output" | grep -q 'Usage' || { echo "FAIL: bridge --help output lacks Usage"; exit 1; }
+          printf '%s\n' "$help_output" | grep -q 'pipeline_catalog' || { echo "FAIL: bridge --help lacks pipeline_catalog"; exit 1; }
       - name: keyless self-check (composition smoke + doctor, no API key)
         run: docker run --rm dsh-alioth:ci --check

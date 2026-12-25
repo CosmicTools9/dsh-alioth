@@ -14,9 +14,51 @@
 # builds: clone it next to this repo and build from the parent directory, or
 # pass the harness as an additional context).
 #
-# Build (CI layout): docker build -f dsh-alioth/Dockerfile .
+# Build: node dsh-alioth/scripts/docker-build.mjs --tag dsh-alioth:local
+#        (stages dsh-alioth/ + deepseek-harness/ + AliothMeta/ source trees into a clean
+#         build context and builds the bridge binary automatically in bridge-build;
+#         raw `docker build -f dsh-alioth/Dockerfile` also works when that build
+#         context already contains those three directory names).
 # Run:    docker run --rm -p 3100:3100 -e DEEPSEEK_API_KEY=... -v alioth-data:/data dsh-alioth
 # Self-check (keyless): docker run --rm dsh-alioth --check   # entry starts PG, then runs docker-check.sh
+
+# Default Linux builder base MUST stay on Debian bookworm (glibc 2.36), matching
+# the runtime image node:24.20-slim (glibc 2.36). Default tag follows AliothMeta's
+# rust-toolchain.toml channel; the stage also honors that file's exact channel.
+ARG RUST_BUILDER_IMAGE=rust:1.100.1-slim-bookworm
+
+# ── bridge-build stage: compile app_agent_verify_bridge (mandatory in image) ──
+FROM ${RUST_BUILDER_IMAGE} AS bridge-build
+COPY AliothMeta/ /alioth-meta/
+WORKDIR /alioth-meta/Meta/backend
+# - trigger-registry/build.rs calls `psql` at compile time: an exit-1 stub plus a
+#   dead loopback BUILD_DATABASE_URL select its official empty-graph WARN path in
+#   milliseconds, never touching any database (and no apt-get in slim container).
+# - rsproxy sparse registry mirrors crates.io inside containers where crates.io
+#   downloads are slow; --locked enforces Cargo.lock reproducibility.
+RUN --mount=type=cache,target=/usr/local/cargo/registry,sharing=locked \
+    --mount=type=cache,target=/usr/local/cargo/git,sharing=locked \
+    --mount=type=cache,target=/alioth-target,sharing=locked \
+    mkdir -p /tmp/bridge-bin \
+ && printf '#!/bin/sh\nexit 1\n' > /tmp/bridge-bin/psql \
+ && chmod +x /tmp/bridge-bin/psql \
+ && CHANNEL="$(sed -n 's/^[[:space:]]*channel[[:space:]]*=[[:space:]]*"\([^"]*\)".*/\1/p' /alioth-meta/rust-toolchain.toml | head -n1)" \
+ && if [ -z "${CHANNEL}" ]; then echo "FAIL: cannot read toolchain channel from rust-toolchain.toml" >&2; exit 1; fi \
+ && if ! /usr/local/cargo/bin/rustup toolchain list | grep -q "^${CHANNEL}"; then \
+      /usr/local/cargo/bin/rustup toolchain install "${CHANNEL}" --profile minimal; \
+    fi \
+ && PATH="/tmp/bridge-bin:${PATH}" \
+    CARGO_TARGET_DIR=/alioth-target \
+    BUILD_DATABASE_URL="postgres://postgres@127.0.0.1:1/bridge_build_offline" \
+    /usr/local/cargo/bin/cargo +${CHANNEL} \
+      --config 'source.crates-io.replace-with="rsproxy-sparse"' \
+      --config 'source.rsproxy-sparse.registry="sparse+https://rsproxy.cn/index/"' \
+      build --release --locked -p app-agent --bin app_agent_verify_bridge \
+ && cp /alioth-target/release/app_agent_verify_bridge /usr/local/bin/app_agent_verify_bridge \
+ && chmod 0755 /usr/local/bin/app_agent_verify_bridge \
+ && ( /usr/local/bin/app_agent_verify_bridge --help > /tmp/bridge-help.txt 2>&1 || true ) \
+ && grep -q 'pipeline_catalog' /tmp/bridge-help.txt \
+ && rm -f /tmp/bridge-help.txt
 
 # ── build stage: install the workspace with production binaries ──
 FROM node:24.20-slim AS build
@@ -79,10 +121,6 @@ COPY dsh-alioth/packages ./packages
 COPY dsh-alioth/examples ./examples
 COPY dsh-alioth/scripts ./scripts
 COPY dsh-alioth/tsconfig*.json ./
-# Optional Linux `app_agent_verify_bridge` payload (see docker/bridge/README.md).
-# The directory always exists in the repo (.gitkeep), so this COPY succeeds even
-# when no binary was prepared; `/tmp/alioth-bridge-bin/` then holds only `.gitkeep`.
-COPY dsh-alioth/docker/bridge/ /tmp/alioth-bridge-bin/
 # onnxruntime-node / sharp run their native postinstall steps; allowBuilds in
 # pnpm-workspace.yaml already whitelists them.
 RUN pnpm install --frozen-lockfile
@@ -148,18 +186,18 @@ COPY --from=build /deepseek-harness/.dsh-build /deepseek-harness/.dsh-build
 COPY dsh-alioth/LICENSE dsh-alioth/NOTICE dsh-alioth/THIRD_PARTY_NOTICES.md /app/
 COPY --from=build /deepseek-harness/LICENSE /deepseek-harness/THIRD_PARTY_NOTICES.md /deepseek-harness/
 
-# Optional Linux bridge binary: only install the executable when the build context
-# actually carried one. When absent, `.gitkeep` is removed and NO file is left at
-# APPAGENT_VERIFY_BRIDGE_BIN (an empty placeholder would be mistaken for an executable).
-COPY --from=build /tmp/alioth-bridge-bin/ /opt/alioth-bridge/
+# Bridge binary is compiled in the bridge-build stage above — always shipped.
+COPY --from=bridge-build /usr/local/bin/app_agent_verify_bridge /opt/alioth-bridge/app_agent_verify_bridge
 
-# Web GUI port + bridge defaults (the bridge workspace lives on /data so non-root
-# `node` can write Pre-Proc artifacts and Gateway/backend outputs).
+# Pre-Proc and bridge artifact root share ONE directory on the persistent /data
+# volume: preProcRoot=/data/Pre-Proc ⇒ bridge --root=/data ⇒ bridge modeling,
+# pipeline, openspec and debug tools read/write the exact same Pre-Proc tree as
+# alioth_app_write / alioth_verify_artifacts (no separate isolated bridge fork).
 ENV DSH_WEB_PORT=3100 \
     DSH_OPEN=false \
     ALIOTH_DATA_ROOT=/data/alioth \
+    ALIOTH_PRE_PROC_ROOT=/data/Pre-Proc \
     APPAGENT_VERIFY_BRIDGE_BIN=/opt/alioth-bridge/app_agent_verify_bridge \
-    APPAGENT_VERIFY_BRIDGE_ROOT=/data/bridge-workspace \
     PATH="/usr/lib/postgresql/18/bin:${PATH}" \
     PGPASSWORD=alioth
 
@@ -168,17 +206,10 @@ ENV DSH_WEB_PORT=3100 \
 # and the cluster lives under /data (metadata-only chown, no data copy).
 COPY dsh-alioth/scripts/docker-entry.sh dsh-alioth/scripts/docker-check.sh /app/scripts/
 RUN chmod +x /app/scripts/docker-entry.sh /app/scripts/docker-check.sh \
-  && rm -f /opt/alioth-bridge/.gitkeep /opt/alioth-bridge/README.md \
-  && if [ -f /opt/alioth-bridge/app_agent_verify_bridge ]; then \
-       chmod +x /opt/alioth-bridge/app_agent_verify_bridge \
-       && echo "bridge binary installed: /opt/alioth-bridge/app_agent_verify_bridge"; \
-     else \
-       echo "bridge binary not provided; /opt/alioth-bridge/app_agent_verify_bridge is absent"; \
-     fi \
+  && chmod 0755 /opt/alioth-bridge/app_agent_verify_bridge \
+  && mkdir -p /data/Pre-Proc \
   && chown -R node:node /app /opt/alioth-bridge \
-  && mkdir -p /data /data/bridge-workspace/Pre-Proc /data/bridge-workspace/Gateway/backend \
-  && chown node:node /data \
-  && chown -R node:node /data/bridge-workspace
+  && chown -R node:node /data
 VOLUME ["/data"]
 EXPOSE 3100 3900
 USER node

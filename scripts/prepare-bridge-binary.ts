@@ -1,6 +1,9 @@
 #!/usr/bin/env node
 /**
- * Prepare the Linux `app_agent_verify_bridge` binary for the dsh-alioth container image.
+ * Prepare a standalone Linux `app_agent_verify_bridge` binary (for host/non-Docker
+ * runs via APPAGENT_VERIFY_BRIDGE_BIN). Container images built via Dockerfile
+ * already compile this binary automatically in the `bridge-build` stage — use
+ * `node scripts/docker-build.mjs` to build the image with zero manual pre-steps.
  *
  * Usage:
  *   node scripts/prepare-bridge-binary.ts [--meta-root <AliothMeta path>] [--out <path>] [--force]
@@ -15,9 +18,11 @@
  * Build environments:
  *   - Linux host with cargo on PATH: native `cargo build --release --locked` into a
  *     dedicated target dir (<metaRoot>/Meta/backend/target-bridge-linux).
- *   - macOS / other host: Linux build in Docker using `rust:<channel>-slim`, where
- *     `<channel>` is read from `<metaRoot>/rust-toolchain.toml` (override the image
- *     with `BRIDGE_RUST_IMAGE`). Cargo registry/git caches are mounted read-only and
+ *   - macOS / other host: Linux build in Docker using `rust:<channel>-slim-bookworm`,
+ *     where `<channel>` is read from `<metaRoot>/rust-toolchain.toml` (override the
+ *     image with `BRIDGE_RUST_IMAGE`). bookworm is pinned because the dsh runtime
+ *     base `node:24.20-slim` is Debian bookworm (glibc 2.36); a trixie-built binary
+ *     (glibc 2.41) fails with `GLIBC_2.xx not found` inside the runtime image. Cargo registry/git caches are mounted read-only and
  *     a dedicated named volume holds the Linux target dir.
  */
 
@@ -96,7 +101,7 @@ Options:
 
 Environment:
   ALIOTH_META_ROOT           Default AliothMeta checkout path
-  BRIDGE_RUST_IMAGE          Docker builder image (default: rust:<channel>-slim)
+  BRIDGE_RUST_IMAGE          Docker builder image (default: rust:<channel>-slim-bookworm, bookworm glibc matches node:24.20-slim)
   BRIDGE_CARGO_TARGET_DIR    Native Linux build target dir override
 `;
 

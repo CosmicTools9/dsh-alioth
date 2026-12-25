@@ -1376,6 +1376,7 @@ export function apply(ctx: Context, config: Config): void {
     ...(verifyMetaRoot === undefined ? {} : { verifyMetaRoot }),
   })
   registerAppAgentTools(ctx, {
+    workspaceRoot: verifyWorkspaceRoot,
     ...(config.verifyBridgeBin ? { verifyBridgeBin: config.verifyBridgeBin } : {}),
     ...(verifyMetaRoot === undefined ? {} : { verifyMetaRoot }),
   })

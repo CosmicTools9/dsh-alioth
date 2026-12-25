@@ -27,6 +27,17 @@ for f in /app/LICENSE /app/NOTICE /app/THIRD_PARTY_NOTICES.md \
   fi
 done
 echo "licenses/notices OK"
+echo "--- app_agent_verify_bridge binary (shipped & executable) ---"
+BRIDGE_BIN="${APPAGENT_VERIFY_BRIDGE_BIN:-/opt/alioth-bridge/app_agent_verify_bridge}"
+if [ ! -x "${BRIDGE_BIN}" ]; then
+  echo "FAIL: app_agent_verify_bridge is not executable at ${BRIDGE_BIN}";
+  exit 1
+fi
+BRIDGE_HELP="$("${BRIDGE_BIN}" --help 2>&1 || true)"
+case "${BRIDGE_HELP}" in
+  *pipeline_catalog*) echo "bridge binary OK: ${BRIDGE_BIN}" ;;
+  *) echo "FAIL: bridge --help lacks pipeline_catalog contract: ${BRIDGE_HELP}"; exit 1 ;;
+esac
 echo "--- doctor (assembled fixture model source, environment PostgreSQL) ---"
 # `builtin` is retired and a container self-check must stay keyless: assemble a fixture source
 # (vendored kit + a tiny registry seed) for the check itself. A real deployment passes its own

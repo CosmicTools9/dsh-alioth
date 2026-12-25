@@ -69,7 +69,7 @@
         },
         "metaRoot": {
           "type": "string",
-          "description": "可选桥工作区根（默认按 APPAGENT_VERIFY_BRIDGE_ROOT / ALIOTH_META_ROOT / 隔离工作区解析）"
+          "description": "可选桥工作区根覆盖（默认使用 dsh Pre-Proc 所属工作根，与 alioth_app_write / 验证工具一致）"
         },
         "namespace": {
           "type": "string",
@@ -667,22 +667,22 @@
       "properties": {
         "code": {
           "type": "string",
-          "description": "待调试的 JS 脚本源码（CommonJS/普通顶层语句，由 node --inspect-brk 载入）"
+          "description": "待调试的 JS 脚本源码（ESM .mjs 模块作用域：用 import 而非 CommonJS require；默认 --inspect 非暂停启动，脚本内需用定时器等保持存活以便命中断点）"
         },
         "steps": {
           "type": "array",
-          "description": "顺序调试步骤列表（tool + params；auto 前置 debug_start、末尾 debug_stop，无需调用方提供）",
+          "description": "顺序调试步骤列表（自动前置 debug_start、末尾补 debug_stop；params.session 省略时桥自动填当前会话 id。断点典型顺序：debug_breakpoint → wait_paused → debug_stack/debug_resume；注意 debug_eval 走全局 Runtime.evaluate 读全局变量/globalThis，函数局部变量用 debug_stack 查看）",
           "items": {
             "type": "object",
             "additionalProperties": true,
             "properties": {
               "tool": {
                 "type": "string",
-                "description": "debug_breakpoint | debug_resume | debug_stack | debug_eval | debug_stop"
+                "description": "debug_breakpoint | wait_paused | debug_resume | debug_stack | debug_eval | debug_stop"
               },
               "params": {
                 "type": "object",
-                "description": "工具参数；字符串 \"$SESSION\" 由桥自动替换为调试会话 id",
+                "description": "工具参数（session 可省略自动注入，\"$SESSION\" 亦自动替换）；debug_breakpoint 的 file 省略或 \"$SCRIPT\" 时自动指向本次临时脚本",
                 "additionalProperties": true
               }
             },
@@ -693,7 +693,7 @@
         },
         "metaRoot": {
           "type": "string",
-          "description": "可选桥工作区根（默认按环境/隔离工作区解析）"
+          "description": "可选桥工作区根覆盖（默认使用 dsh Pre-Proc 所属工作根，与 alioth_app_write / 验证工具一致）"
         },
         "namespace": {
           "type": "string",
@@ -1045,7 +1045,7 @@
         },
         "metaRoot": {
           "type": "string",
-          "description": "可选桥工作区根（默认按环境/隔离工作区解析）"
+          "description": "可选桥工作区根覆盖（默认使用 dsh Pre-Proc 所属工作根，与 alioth_app_write / 验证工具一致）"
         }
       }
     }

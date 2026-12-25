@@ -84,6 +84,7 @@ const DEBUG_STEP_TOOLS: ReadonlySet<string> = new Set([
   "debug_stack",
   "debug_eval",
   "debug_stop",
+  "wait_paused",
 ]);
 
 const CARGO_TOML_MINIMAL =
@@ -92,15 +93,23 @@ const CARGO_TOML_MINIMAL =
 /**
  * Resolve the workspace root handed to the bridge via `--root`.
  *
- * Priority: explicit arg → `APPAGENT_VERIFY_BRIDGE_ROOT` → `ALIOTH_META_ROOT`
- * when it is a real Meta checkout (contains `Meta/backend`) → isolated
- * `<ALIOTH_DATA_ROOT|os.tmpdir()>/dsh-bridge-workspace`. For isolated
+ * Priority: explicit arg → `defaultWorkspaceRoot`（dsh 实际 `Pre-Proc` 的父目录，
+ * 保证桥产物落盘位置与 dsh 写盘/校验位置一致）→ `APPAGENT_VERIFY_BRIDGE_ROOT`
+ * → `ALIOTH_META_ROOT` when it is a real Meta checkout (contains `Meta/backend`)
+ * → isolated `<ALIOTH_DATA_ROOT|os.tmpdir()>/dsh-bridge-workspace`. For isolated
  * workspaces, seed `Pre-Proc/` and a minimal `Gateway/backend/Cargo.toml`
  * without ever overwriting an existing file.
  */
-export function resolveBridgeWorkspace(explicit?: string): string {
+export function resolveBridgeWorkspace(
+  explicit?: string,
+  defaultWorkspaceRoot?: string,
+): string {
   const explicitTrim = explicit?.trim();
   if (explicitTrim) return ensureBridgeWorkspace(path.resolve(explicitTrim));
+  const defaultTrim = defaultWorkspaceRoot?.trim();
+  if (defaultTrim) {
+    return ensureBridgeWorkspace(path.resolve(defaultTrim));
+  }
   const envRoot = process.env.APPAGENT_VERIFY_BRIDGE_ROOT?.trim();
   if (envRoot) return ensureBridgeWorkspace(path.resolve(envRoot));
   const metaRoot = process.env.ALIOTH_META_ROOT?.trim();
@@ -225,7 +234,10 @@ async function withTempJson<T>(
 
 export interface RegisterAppAgentToolsOptions {
   readonly verifyBridgeBin?: string | undefined;
+  /** 仅用于定位桥二进制/Meta checkout，绝不作为产物落盘工作根。 */
   readonly verifyMetaRoot?: string | undefined;
+  /** dsh 实际工作区根（`Pre-Proc` 的父目录）；桥读写 `Pre-Proc` 默认落在这里。 */
+  readonly workspaceRoot?: string | undefined;
 }
 
 export function registerAppAgentTools(
@@ -245,7 +257,8 @@ export function registerAppAgentTools(
     rootOverride?: string,
   ): Promise<VerifyToolVerdict> => {
     const workspace = resolveBridgeWorkspace(
-      args.metaRoot ?? options.verifyMetaRoot,
+      args.metaRoot,
+      options.workspaceRoot,
     );
     const root = rootOverride ?? workspace;
     const metaRoot = args.metaRoot ?? options.verifyMetaRoot ?? workspace;
@@ -291,7 +304,7 @@ export function registerAppAgentTools(
         metaRoot: {
           type: "string",
           description:
-            "可选桥工作区根（默认按 APPAGENT_VERIFY_BRIDGE_ROOT / ALIOTH_META_ROOT / 隔离工作区解析）",
+            "可选桥工作区根覆盖（默认使用 dsh Pre-Proc 所属工作根，与 alioth_app_write / 验证工具一致）",
         },
         namespace: {
           type: "string",
@@ -400,7 +413,8 @@ export function registerAppAgentTools(
         },
         metaRoot: {
           type: "string",
-          description: "可选桥工作区根（默认按环境/隔离工作区解析）",
+          description:
+            "可选桥工作区根覆盖（默认使用 dsh Pre-Proc 所属工作根，与 alioth_app_write / 验证工具一致）",
         },
       },
       output: {
@@ -414,7 +428,8 @@ export function registerAppAgentTools(
       },
       async execute(args) {
         const workspace = resolveBridgeWorkspace(
-          args.metaRoot ?? options.verifyMetaRoot,
+          args.metaRoot,
+          options.workspaceRoot,
         );
         const rootDir = args.rootDir?.trim()
           ? path.resolve(args.rootDir)
@@ -478,13 +493,13 @@ export function registerAppAgentTools(
           type: "string",
           required: true,
           description:
-            "待调试的 JS 脚本源码（CommonJS/普通顶层语句，由 node --inspect-brk 载入）",
+            '待调试的 JS 脚本源码（ESM .mjs 模块作用域：用 import 而非 CommonJS require；默认 --inspect 非暂停启动，脚本内需用定时器等保持存活以便命中断点）',
         },
         steps: {
           type: "array",
           required: true,
           description:
-            "顺序调试步骤列表（tool + params；auto 前置 debug_start、末尾 debug_stop，无需调用方提供）",
+            '顺序调试步骤列表（自动前置 debug_start、末尾补 debug_stop；params.session 省略时桥自动填当前会话 id。断点典型顺序：debug_breakpoint → wait_paused → debug_stack/debug_resume；注意 debug_eval 走全局 Runtime.evaluate 读全局变量/globalThis，函数局部变量用 debug_stack 查看）',
           items: {
             type: "object",
             additionalProperties: true,
@@ -493,20 +508,21 @@ export function registerAppAgentTools(
                 type: "string",
                 required: true,
                 description:
-                  "debug_breakpoint | debug_resume | debug_stack | debug_eval | debug_stop",
+                  "debug_breakpoint | wait_paused | debug_resume | debug_stack | debug_eval | debug_stop",
               },
               params: {
                 type: "object",
                 additionalProperties: true,
                 description:
-                  '工具参数；字符串 "$SESSION" 由桥自动替换为调试会话 id',
+                  '工具参数（session 可省略自动注入，"$SESSION" 亦自动替换）；debug_breakpoint 的 file 省略或 "$SCRIPT" 时自动指向本次临时脚本',
               },
             },
           },
         },
         metaRoot: {
           type: "string",
-          description: "可选桥工作区根（默认按环境/隔离工作区解析）",
+          description:
+            "可选桥工作区根覆盖（默认使用 dsh Pre-Proc 所属工作根，与 alioth_app_write / 验证工具一致）",
         },
         namespace: {
           type: "string",
@@ -525,7 +541,8 @@ export function registerAppAgentTools(
       },
       async execute(args) {
         const workspace = resolveBridgeWorkspace(
-          args.metaRoot ?? options.verifyMetaRoot,
+          args.metaRoot,
+          options.workspaceRoot,
         );
         const steps = args.steps as Array<{
           tool: string;
@@ -550,15 +567,22 @@ export function registerAppAgentTools(
         try {
           mkdirSync(path.dirname(scriptAbs), { recursive: true });
           writeFileSync(scriptAbs, args.code, "utf8");
+          const scriptFileName = path.basename(scriptRel);
           const bodySteps = steps
             .filter(
               (step) =>
                 step.tool !== "debug_start" && step.tool !== "debug_stop",
             )
-            .map((step) => ({
-              tool: step.tool,
-              params: step.params ?? {},
-            }));
+            .map((step) => {
+              const params = { ...step.params };
+              if (
+                step.tool === "debug_breakpoint" &&
+                (params.file === undefined || params.file === "$SCRIPT")
+              ) {
+                params.file = scriptFileName;
+              }
+              return { tool: step.tool, params };
+            });
           const sessionSteps = [
             {
               tool: "debug_start",
