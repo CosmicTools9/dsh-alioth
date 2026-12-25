@@ -37,10 +37,15 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 24
-      - name: locate or checkout AliothMeta for bridge build (mandatory)
-        # The Dockerfile compiles app_agent_verify_bridge itself; every image
-        # MUST carry it. Internal runners provide vars.ALIOTH_META_ROOT or a
-        # sibling checkout; other runners provide secret ALIOTH_META_GIT_TOKEN.
+      - name: locate or checkout AliothMeta for bridge build
+        id: meta-source
+        # Every built image MUST carry app_agent_verify_bridge (Dockerfile + docker-check
+        # enforce it). The invariant is about image content, not whether a public
+        # fork PR has private Gitea credentials: when neither a checkout path nor
+        # ALIOTH_META_GIT_TOKEN is available (external fork PR), skip the build steps
+        # with a notice instead of failing every fork PR.
+        outputs:
+          available: ${{ steps.meta-source.outputs.available }}
         env:
           ALIOTH_META_ROOT: ${{ vars.ALIOTH_META_ROOT }}
           ALIOTH_META_GIT_TOKEN: ${{ secrets.ALIOTH_META_GIT_TOKEN }}
@@ -57,11 +62,14 @@ jobs:
               break
             fi
           done
+          if [ -z "$meta_root" ] && [ -z "$ALIOTH_META_GIT_TOKEN" ]; then
+            echo "::notice title=Docker bridge job skipped::No AliothMeta source checkout and no ALIOTH_META_GIT_TOKEN (expected on external PRs). Internal images built via scripts/docker-build.mjs always compile and ship app_agent_verify_bridge."
+            echo "available=false" >> "$GITHUB_OUTPUT"
+            echo "ALIOTH_META_ROOT=" >> "$GITHUB_ENV"
+            exit 0
+          fi
+          echo "available=true" >> "$GITHUB_OUTPUT"
           if [ -z "$meta_root" ]; then
-            if [ -z "$ALIOTH_META_GIT_TOKEN" ]; then
-              echo "::error title=AliothMeta source required::Image always ships app_agent_verify_bridge. Set vars.ALIOTH_META_ROOT (self-hosted runner checkout) or secret ALIOTH_META_GIT_TOKEN (private clone)."
-              exit 1
-            fi
             meta_root="$GITHUB_WORKSPACE_DIR/alioth-meta"
             # Provide credentials via ephemeral GIT_ASKPASS so neither the repo URL
             # nor .git/config ever stores the token. Keep .git until staging so
@@ -81,6 +89,7 @@ jobs:
           fi
           echo "ALIOTH_META_ROOT=$meta_root" >> "$GITHUB_ENV"
       - name: build image (bridge binary compiled automatically in multi-stage build)
+        if: steps.meta-source.outputs.available == 'true'
         run: |
           node dsh-alioth/scripts/docker-build.mjs \
             --tag dsh-alioth:ci \
@@ -90,10 +99,12 @@ jobs:
       # `--check` goes through the entry script, which starts PostgreSQL 18 on
       # /data and exports ALIOTH_DATABASE_URL before running docker-check.sh
       # (which also asserts the bridge binary is executable and matches contract).
-      - name: bridge binary smoke (mandatory in every image)
+      - name: bridge binary smoke (mandatory in every built image)
+        if: steps.meta-source.outputs.available == 'true'
         run: |
           help_output="$(docker run --rm --entrypoint /opt/alioth-bridge/app_agent_verify_bridge dsh-alioth:ci --help 2>&1 || true)"
           printf '%s\n' "$help_output"
           printf '%s\n' "$help_output" | grep -q 'pipeline_catalog' || { echo "FAIL: bridge --help lacks pipeline_catalog"; exit 1; }
       - name: keyless self-check (composition smoke + doctor, no API key)
+        if: steps.meta-source.outputs.available == 'true'
         run: docker run --rm dsh-alioth:ci --check

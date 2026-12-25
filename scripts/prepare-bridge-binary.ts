@@ -13,7 +13,8 @@
  *
  * Defaults:
  *   --meta-root   $ALIOTH_META_ROOT, else <dsh repo>/../AliothMeta
- *   --out         <dsh repo>/docker/bridge/app_agent_verify_bridge
+ *   --out         <os tmpdir>/dsh-alioth/bridge/app_agent_verify_bridge (standalone host use;
+ *                 Dockerfile never reads this file — it compiles its own bridge in-stage)
  *
  * Build environments:
  *   - Linux host with cargo on PATH: native `cargo build --release --locked` into a
@@ -43,15 +44,15 @@ import {
   statSync,
   writeFileSync,
 } from "node:fs";
-import { homedir } from "node:os";
+import { homedir, tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 const SCRIPT_PATH = fileURLToPath(import.meta.url);
 export const REPO_ROOT = path.resolve(path.dirname(SCRIPT_PATH), "..");
 export const DEFAULT_OUT = path.join(
-  REPO_ROOT,
-  "docker",
+  tmpdir(),
+  "dsh-alioth",
   "bridge",
   "app_agent_verify_bridge",
 );
@@ -92,7 +93,7 @@ const USAGE = `Usage: prepare-bridge-binary.ts [options]
 
 Options:
   --meta-root <path>          AliothMeta checkout (default: $ALIOTH_META_ROOT or ../AliothMeta)
-  --out <path>                Output binary path (default: docker/bridge/app_agent_verify_bridge)
+  --out <path>                Output binary path (standalone host use; default: <tmpdir>/dsh-alioth/bridge/app_agent_verify_bridge)
   --force                     Rebuild even when a valid Linux binary already exists at --out
   --from-linux-binary <path>  Install an already-built Linux binary at --out (no build)
   --verify-artifact <path>    Validate that a file is a Linux ELF executable and print size/sha256

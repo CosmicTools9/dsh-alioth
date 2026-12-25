@@ -23,12 +23,13 @@ node scripts/docker-build.mjs --tag dsh-alioth:local --meta-root ../AliothMeta
 桥二进制（配合 `APPAGENT_VERIFY_BRIDGE_BIN` 指向），仍可使用独立工具脚本：
 
 ```sh
-# macOS / Linux 宿主机产出独立 Linux 二进制（输出到 docker/bridge/app_agent_verify_bridge）
-# 注意：该产物不用于 Dockerfile 构建，镜像构建始终走上面的多阶段自动编译。
+# macOS / Linux 宿主机产出独立 Linux 二进制
+# 默认 --out 为 <系统临时目录>/dsh-alioth/bridge/app_agent_verify_bridge（刻意不写本目录，
+# 避免误以为镜像会消费本目录文件；可用 --out 显式指定输出路径）。
 node scripts/prepare-bridge-binary.ts
 
 # 校验已有 Linux ELF 产物
-node scripts/prepare-bridge-binary.ts --verify-artifact docker/bridge/app_agent_verify_bridge
+node scripts/prepare-bridge-binary.ts --verify-artifact <你的二进制路径>
 ```
 
 独立脚本同样默认使用 `rust:<channel>-slim-bookworm`（`<channel>` 读自
