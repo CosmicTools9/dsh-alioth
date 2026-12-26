@@ -166,6 +166,7 @@ describe("consumer knowledge pack integrity & hygiene", () => {
         expect(step.instruction).toContain("自动预载 SOP 核心规则");
         const addedText = step.instruction.slice(base.length);
         expect(addedText).not.toContain("docs/specs/");
+        // 禁令只针对消费侧注入段（防注入夹带命令）；上游 adapter 原文（如「禁止 CREATE TABLE」）不在本门禁范围。
         expect(addedText).not.toMatch(/git\s+(push|merge|rebase|commit)/i);
         expect(addedText).not.toMatch(/\bp\s*s\s*q\s*l\b/i);
         expect(addedText).not.toMatch(/\b(CREATE|ALTER|DROP)\s+TABLE\b/i);

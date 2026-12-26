@@ -490,9 +490,11 @@ describe("registerAppAgentTools", () => {
 // ── real bridge integration (runs only when the binary supports new subcommands) ──
 
 function probeRealBridge(): string | null {
+  const metaRoot = process.env.ALIOTH_META_ROOT?.trim();
   const candidates = [
     process.env.ALIOTH_VERIFY_BRIDGE_BIN,
-    "/Users/william.d.zk/WorkSpace/AliothMeta/Meta/backend/target/debug/app_agent_verify_bridge",
+    metaRoot ? path.join(metaRoot, "Meta", "backend", "target", "release", "app_agent_verify_bridge") : undefined,
+    metaRoot ? path.join(metaRoot, "Meta", "backend", "target", "debug", "app_agent_verify_bridge") : undefined,
   ].filter(
     (value): value is string => typeof value === "string" && value.length > 0,
   );

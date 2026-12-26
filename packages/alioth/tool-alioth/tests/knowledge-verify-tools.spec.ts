@@ -226,7 +226,10 @@ describe("runVisualVerify canonical report preservation", () => {
             ? { code: 0, stdout: "0.6", stderr: "" }
             : { code: 0, stdout: "report saved (score=99, verdict=PASS, degraded=false)", stderr: "" },
       };
-      const r = await runVisualVerify({ prototypePath: html, metaRoot: path.resolve("/Users/william.d.zk/WorkSpace/AliothMeta"), reportDir: path.dirname(reportPath) }, deps);
+      const fakeMetaRoot = path.join(dir, "MetaCheckout");
+      mkdirSync(path.join(fakeMetaRoot, "scripts"), { recursive: true });
+      writeFileSync(path.join(fakeMetaRoot, "scripts", "visual-verify.ts"), "// fixture\n", "utf8");
+      const r = await runVisualVerify({ prototypePath: html, metaRoot: fakeMetaRoot, reportDir: path.dirname(reportPath) }, deps);
       expect(r.ok).toBe(true);
       expect(r.score).toBe(99);
       const after = JSON.parse(readFileSync(reportPath, "utf8")) as { screenshots?: unknown[] };

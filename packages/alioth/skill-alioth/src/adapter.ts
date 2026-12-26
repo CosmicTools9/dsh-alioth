@@ -66,6 +66,8 @@ export interface Step {
   readonly referencePaths: readonly string[]
   /** Input files the engine reads and injects (templates `{ns}`/`{module}`). */
   readonly inputs: readonly string[]
+  /** Optional input files injected when present; never block precheck when absent. */
+  readonly optionalInputs?: readonly string[]
   /** Step phase; `plan` steps only write their declared proposal artifacts. */
   readonly phase: StepPhase
 }
@@ -240,6 +242,7 @@ function parseStep(value: unknown, index: number): Step {
     ),
     referencePaths: asStringArray(record.reference_paths, `step ${id} reference_paths`),
     inputs: asStringArray(record.inputs, `step ${id} inputs`),
+    optionalInputs: asStringArray(record.optional_inputs, `step ${id} optional_inputs`),
     phase: parsePhase(record.phase, `step ${id} phase`),
   }
 }

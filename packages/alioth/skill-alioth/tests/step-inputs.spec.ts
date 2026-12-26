@@ -40,6 +40,30 @@ describe('precheckStepInputs', () => {
     expect(result.checked).toEqual(['Pre-Proc/U-x/Apps/a/app.json'])
   })
 
+  it('resolves non-Pre-Proc inputs (e.g. .agents/) against contentRoot, not preProcRoot', async () => {
+    const contentRoot = await mkdtemp(path.join(tmpdir(), 'step-inputs-cr-'))
+    try {
+      const preProcRoot = path.join(contentRoot, 'Pre-Proc')
+      await mkdir(path.join(contentRoot, '.agents', 'skills', 'demo', 'references'), { recursive: true })
+      await mkdir(preProcRoot, { recursive: true })
+      await writeFile(path.join(contentRoot, '.agents', 'skills', 'demo', 'references', 'ref.json'), '{"ok":1}\n')
+      const base = {
+        ownOutputs: [] as string[],
+        preProcRoot,
+        contentRoot,
+        variables,
+      }
+      // Present under contentRoot/.agents even though absent under preProcRoot/.agents:
+      expect(stepInputExists(preProcRoot, '.agents/skills/demo/references/ref.json', contentRoot)).toBe(true)
+      expect(precheckStepInputs({ ...base, declaredInputs: ['.agents/skills/demo/references/ref.json'] }).missing).toEqual([])
+      expect(stepInputExists(preProcRoot, '.agents/skills/demo/references/missing.json', contentRoot)).toBe(false)
+      expect(precheckStepInputs({ ...base, declaredInputs: ['.agents/skills/demo/references/missing.json'] }).missing)
+        .toEqual(['.agents/skills/demo/references/missing.json'])
+    } finally {
+      await rm(contentRoot, { recursive: true, force: true })
+    }
+  })
+
   it('reports a declared upstream input with no file under the run root', () => {
     const result = check(['Pre-Proc/{ns}/Apps/{app}/upstream.json'])
     expect(result.missing).toEqual(['Pre-Proc/U-x/Apps/a/upstream.json'])

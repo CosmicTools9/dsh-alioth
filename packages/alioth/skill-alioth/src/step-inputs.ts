@@ -27,6 +27,12 @@ export interface StepInputPrecheckInput {
   readonly ownOutputs: readonly string[]
   /** Run root (`GateContext.preProcRoot`); a leading `Pre-Proc/` is stripped like the reader does. */
   readonly preProcRoot: string
+  /**
+   * Repo-like content root (upstream `project_root`, holding `.agents/`, `Framework/`
+   * and `Pre-Proc/`). Defaults to `dirname(preProcRoot)`. Non-`Pre-Proc/` inputs
+   * such as `.agents/skills/...` resolve against it, matching upstream `run_skill`.
+   */
+  readonly contentRoot?: string
   /** Gate variables for `{ns}` / `{app}` substitution. */
   readonly variables: Readonly<Record<string, string>>
 }
@@ -48,15 +54,23 @@ function withoutRootPrefix(target: string): string {
   return target.startsWith('Pre-Proc/') ? target.slice('Pre-Proc/'.length) : target
 }
 
+/** Resolve root + relative pattern for an input (Pre-Proc/ -> preProcRoot, others -> contentRoot). */
+function resolveInputRoot(preProcRoot: string, pattern: string, contentRoot?: string): { cwd: string; relative: string } {
+  if (pattern.startsWith('Pre-Proc/')) {
+    return { cwd: preProcRoot, relative: withoutRootPrefix(pattern) }
+  }
+  return { cwd: contentRoot ? path.resolve(contentRoot) : path.dirname(path.resolve(preProcRoot)), relative: pattern }
+}
+
 /** Does the (already template-resolved) pattern resolve to a file under the run root? */
-export function stepInputExists(preProcRoot: string, pattern: string): boolean {
-  const relative = withoutRootPrefix(pattern)
+export function stepInputExists(preProcRoot: string, pattern: string, contentRoot?: string): boolean {
+  const { cwd, relative } = resolveInputRoot(preProcRoot, pattern, contentRoot)
   if (!relative.includes('*')) {
-    return statSync(path.resolve(preProcRoot, relative), { throwIfNoEntry: false })?.isFile() ?? false
+    return statSync(path.resolve(cwd, relative), { throwIfNoEntry: false })?.isFile() ?? false
   }
   try {
     // `DEFAULT_SKIP_DIRS` equivalent: `node_modules`/`.git` trees are never step inputs.
-    return globSync(relative, { cwd: preProcRoot, withFileTypes: true, exclude: entry => entry.name === 'node_modules' || entry.name === '.git' })
+    return globSync(relative, { cwd, withFileTypes: true, exclude: entry => entry.name === 'node_modules' || entry.name === '.git' })
       .some(entry => entry.isFile())
   } catch {
     return false // an unusable pattern is a missing input, never a pass
@@ -77,7 +91,7 @@ export function precheckStepInputs(input: StepInputPrecheckInput): StepInputPrec
       continue // this step produces it
     }
     checked.push(resolved)
-    if (!stepInputExists(input.preProcRoot, resolved)) {
+    if (!stepInputExists(input.preProcRoot, resolved, input.contentRoot)) {
       missing.push(resolved)
     }
   }
