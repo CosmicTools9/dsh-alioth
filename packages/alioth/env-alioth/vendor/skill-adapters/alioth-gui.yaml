@@ -1,6 +1,6 @@
 name: alioth-gui
 description: "前端业务代码开发 — 类型 → API hooks → 页面组件 → 路由 → 视觉验证"
-version: "3.0"
+version: "3.1"
 default_tools: [todo]
 reference_paths:
   - ".agents/skills/alioth-design/references/gateway-shell.tsx"
@@ -37,7 +37,7 @@ tracks:
           - output_glob: "Pre-Proc/{ns}/Sources/Apps/Modules/{module}/frontend/src/types/*.ts"
           - output_glob: "Pre-Proc/{ns}/Sources/Apps/Modules/{module}/frontend/src/api/*.ts"
       - id: "1.3"
-        instruction: "Track 2 — 已有 pages/**/*.tsx 时 MUST 只读确认，MUST NOT 覆盖或重生成；只读确认且门禁通过即输出 completed: true，禁止因无需写入而标记 false；仅缺失时写页面组件。列表页 → 表单页 → 详情页 → 通用组件；UI 组件 MUST 使用 @alioth/components 与仓内既有 composables，MUST NOT 导入 antd 或引入第二套 UI kit；tsconfig MUST NOT 添加 ignoreDeprecations。同一对象的同级集合列表 MUST 共享一个内容井 + 可访问 tabs，不得以全宽卡上下堆叠（每表仍可读时才可并排）"
+        instruction: "Track 2 — 已有 pages/**/*.tsx 时 MUST 只读确认，MUST NOT 覆盖或重生成；只读确认且门禁通过即输出 completed: true，禁止因无需写入而标记 false；仅缺失时写页面组件。列表页 → 表单页 → 详情页 → 通用组件；UI 组件 MUST 使用 @alioth/components 与仓内既有 composables，MUST NOT 导入 antd 或引入第二套 UI kit；tsconfig MUST NOT 添加 ignoreDeprecations。同一对象的同级集合列表 MUST 共享一个内容井 + 可访问 tabs，不得以全宽卡上下堆叠（每表仍可读时才可并排）。父子层重构 MUST 先抽公共父组件/通用组件：跨模块共用组件放 @alioth/components，模块只保留数据源、作用域类、本地化文案与业务差异项的薄子层"
         tools: [read_file, write_file, search_files, code_intel, search_content, lint_file]
         inputs:
           - "Pre-Proc/{ns}/Sources/Apps/Modules/{module}/module.json"
@@ -70,7 +70,7 @@ tracks:
             args: ["tsc", "--noEmit"]
             timeout_sec: 180
       - id: "1.5"
-        instruction: "Track 4 — 原型代码对齐：差距分析 → Block 修正 → 视觉验证（调用 visual_verify 对最新 v<N>.html 执行截图评分；失败则修复后重跑）。本步骤工具面较宽（含调试/服务/图像工具），按需选用——常规对齐只需 read_file/patch_file/write_file/visual_verify/inspect_image，深调试与服务观察仅在页面不渲染或行为异常时使用。"
+        instruction: "Track 4 — 原型到代码对齐：差距分析 → Block 分级修正 → 代码执行 → 实现证据 + 原型回流/无呈现影响证明。设计报告（v<N>-report.json / m-v<N>-report.json，evidence_kind=design）只证明原型自身渲染与原型内交互，smoke-test 100 分不得表述为实现完成；实现证据 MUST 取自真实前端运行面（dev server 首页含 /@vite/client 或 Deploy/{ns}/frontend，MUST NOT 用平台共享 Gateway/frontend/dist 或 vite preview），独立保存且路径/命名含 implementation（evidence_kind=implementation），含真实浏览器操作断言与必要 API/状态交叉核对，MUST NOT 覆盖原型报告。实现驱动可感知 UI 变更（交互、接口字段、区块、指标、审计源）MUST 在同一闭环反向同步原型源（llm-tsx/共享组件）并由 prototype-tool.js build 重建（禁止手改产物 HTML 或仅刷新旧报告），或给出无呈现影响证明；禁止一刀切「原型有误一律先改原型再改代码」。确认设计稿打开最新重建并校验的原型；确认实施结果打开实装面（dev/发布应用）。"
         tools: [read_file, write_file, visual_verify, patch_file, file_diff, inspect_image, start_service, stop_service, service_logs, debug_start, debug_eval, debug_breakpoint, debug_resume, debug_stack, debug_stop, eval]
         optional_inputs:
           - "Pre-Proc/{ns}/Prototypes/Apps/{app}/direction-approved.md"
@@ -81,7 +81,7 @@ tracks:
             require_json_pointer: "/verdict"
             require_json_equals: "PASS"
       - id: "1.6"
-        instruction: "Track 5 构建验证 — 本步骤由门禁自动执行前端库构建（tsc 类型检查 + vite build → dist/single-spa.es.js），与原型链「组装构建」步骤同形：两链的验证都落在产出可验证产物。你【不需要】自己运行构建；构建失败时按门禁回灌的错误修复源码后重试。确认产物存在且门禁通过即输出 completed: true；禁止因无需写入而标记 false。"
+        instruction: "Track 5 验证 — 实现证据/设计报告分层验证：本步骤由门禁自动执行前端库构建（tsc 类型检查 + vite build → dist/single-spa.es.js），并校验前端隔离与类型；实现证据 MUST 取自真实前端运行面且独立保存（路径含 implementation，evidence_kind=implementation，不覆盖原型设计报告），design 报告 smoke-test 100 分不得表述为实现完成。你【不需要】自己运行构建；构建失败时按门禁回灌的错误修复源码后重试。确认产物存在且门禁通过即输出 completed: true；禁止因无需写入而标记 false。"
         tools: [read_file, write_file]
         schema: {type: object, required: [build_verified, completed]}
         gates:
@@ -96,7 +96,9 @@ tracks:
             args: ["scripts/check/check-app-frontend-isolation.ts", "--fail", "--ns", "{ns}"]
             timeout_sec: 120
 source:
-  content_sha256: dfe7c369192695f8107954b683dc994e89414cca40599660fa08aaca46964acf
+  content_sha256: bb2fc694d5128d5e179364d5b6b4767f6fc28d316afe47a2a2ee50fd2bdc1c47
+  # 2026-12-26 同步 alioth-gui SKILL v0.4.0：Track 2 父子层重构薄子层、Track 4 原型回流/证据分层与实现证据面、
+  #   Track 5 实现证据/设计报告分层；重记 content_sha256。version 3.0 → 3.1
   # 2026-12-22 typed 内容修复（change fix-skill-adapter-config-drift；SKILL.md 未动，content_sha256 值不变）：
   #   step 1.5 指令 `v{N}.html` → `v<N>.html`——instruction 正文的字面花括号会被 run_skill::template_var_names
   #   扫成模板变量并以 gate-unresolved-template-var 拦截整次调用；契约 =

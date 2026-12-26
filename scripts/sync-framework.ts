@@ -147,6 +147,10 @@ const SYNC_SET: readonly { readonly source: string; readonly dest: string }[] = 
   { source: 'Meta/backend/app-agent/src/skills/iron_rules.md', dest: 'Meta/backend/app-agent/src/skills/iron_rules.md' },
   { source: '.agents/skills/alioth-design/references', dest: '.agents/skills/alioth-design/references' },
   { source: 'Framework/frontend/components/utilities.json', dest: 'Framework/frontend/components/utilities.json' },
+  // prototype-tool.js 顶层 IIFE FEEDBACK_ZH_LABELS 无条件读取该 catalog（缺文件则任何
+  // prototype-tool.js build 启动即 ENOENT 崩溃）。core/index.ts 不纳入（无未 vendor 的 React
+  // 依赖闭包时 buildFeedbackIife 对缺入口优雅返回空串，保留内联零依赖原型）。
+  { source: 'Framework/frontend/components/src/components/feedback-annotation/core/labels.catalog.json', dest: 'Framework/frontend/components/src/components/feedback-annotation/core/labels.catalog.json' },
   { source: 'Framework/backend', dest: 'Framework/backend' },
   { source: 'Gateway/backend', dest: 'Gateway/backend' },
   { source: 'SSO/backend', dest: 'SSO/backend' },

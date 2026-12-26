@@ -58,6 +58,24 @@ for toolchain_cmd in cargo rustc cc pnpm bun; do
 done
 cargo --version && rustc --version && pnpm --version
 echo "runtime gate toolchain OK (cargo/rustc/cc/pnpm/bun)"
+# Native session flock addon + Landlock launcher (headless/web turns fail without them on Linux).
+node -e '
+const fs = require("node:fs"), path = require("node:path");
+const base = path.join("/deepseek-harness", "native", "system", "packages", `linux-${process.arch}`, "bin");
+for (const rel of ["glibc/system.node", "landlock-run"]) {
+  const p = path.join(base, rel);
+  if (!fs.existsSync(p) || fs.statSync(p).size === 0) { console.error("FAIL: native system binary missing/empty: " + p); process.exit(1); }
+  fs.accessSync(p, fs.constants.X_OK);
+}
+console.log("native system binaries OK: glibc/system.node + landlock-run (linux-" + process.arch + ")");
+'
+# prototype-tool.js ESBUILD_BIN fallback resolves `esbuild` on PATH.
+if ! command -v esbuild >/dev/null 2>&1; then
+  echo "FAIL: esbuild is not on PATH (prototype-tool.js build requires it)";
+  exit 1
+fi
+esbuild --version
+echo "esbuild on PATH OK"
 echo "--- doctor (assembled fixture model source, environment PostgreSQL) ---"
 # `builtin` is retired and a container self-check must stay keyless: assemble a fixture source
 # (vendored kit + a tiny registry seed) for the check itself. A real deployment passes its own

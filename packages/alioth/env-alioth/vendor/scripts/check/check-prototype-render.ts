@@ -64,6 +64,7 @@ import { parseDesignMetadata } from "../prototype-tool.js";
 import { repoRootOf } from "../lib/repo-role";
 import {
   defineCheck,
+  isTrackedPath,
   substrateRoot,
   type Violation,
 } from "./lib/check-interface";
@@ -479,7 +480,8 @@ function collectChangedPaths(): string[] {
     else paths.add(file);
   }
   for (const p of run(["diff", "--name-only", "HEAD~1..HEAD"])) paths.add(p);
-  return [...paths];
+  // 未入库的工作树草稿（并行会话遗留的 untracked 目录）不属本仓内容 ⇒ 不作为门禁目标。
+  return [...paths].filter((p) => isTrackedPath(CHANGE_ROOT, p));
 }
 
 /** 页内点击选择器：按钮 / 链接 / ARIA role 控件（声明面点击的唯一命中口径）。 */

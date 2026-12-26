@@ -64,7 +64,7 @@ export function DubheSidebar({
   return (
     <aside
       data-slot="dubhe-sidebar"
-      className="hidden w-[232px] shrink-0 flex-col border-r border-border bg-card md:flex"
+      className="hidden dubhe-shell-w-232 shrink-0 flex-col border-r border-border bg-card md:flex"
     >
       <nav className="flex flex-1 flex-col gap-4 overflow-y-auto px-3 py-4">
         {navGroups.map((group, groupIndex) => (
@@ -105,6 +105,17 @@ export function DubheSidebar({
   );
 }
 
+/**
+ * 壳专用尺寸工具类内聚：不写入共享 prototype-base.css，避免单壳工具类变更使全 ns 历史原型的内嵌 CSS 哈希过期。
+ */
+const DUBHE_SHELL_UTILITY_CSS = `
+.dubhe-shell-w-232{width:232px}
+.dubhe-shell-h-72{height:72px}
+.dubhe-shell-w-360{width:360px}
+.dubhe-shell-max-w-40{max-width:10rem}
+.dubhe-shell-dock-max-w{max-width:calc(100vw - 2rem)}
+`;
+
 /** AI 指挥 Dock：仅 command 模式挂载（组件常驻、入口按钮悬浮、面板默认收起可展开）。 */
 export function DubheCommandDock() {
   const [command, setCommand] = useState("");
@@ -131,7 +142,7 @@ export function DubheCommandDock() {
         aria-label="AI 指挥 Dock"
         aria-hidden={!open}
         className={cn(
-          "fixed bottom-4 right-4 top-36 z-40 w-[360px] max-w-[calc(100vw-2rem)] flex-col gap-3 overflow-hidden rounded-[10px] border border-border bg-card p-4 shadow-2xl",
+          "fixed bottom-4 right-4 top-36 z-40 dubhe-shell-w-360 dubhe-shell-dock-max-w flex-col gap-3 overflow-hidden rounded-[10px] border border-border bg-card p-4 shadow-2xl",
           open ? "flex" : "hidden",
         )}
       >
@@ -176,6 +187,7 @@ export function DubheShell({
       className="flex h-screen min-h-0 w-full bg-background text-foreground"
       data-dubhe-mode={mode}
     >
+      <style data-dubhe-shell-css="">{DUBHE_SHELL_UTILITY_CSS}</style>
       {command ? null : (
         <DubheSidebar
           navGroups={navGroups}
@@ -184,7 +196,7 @@ export function DubheShell({
         />
       )}
       <div className="flex min-w-0 flex-1 flex-col overflow-hidden">
-        <header className="flex h-[72px] shrink-0 items-center justify-between border-b border-border bg-background px-5">
+        <header className="flex dubhe-shell-h-72 shrink-0 items-center justify-between border-b border-border bg-background px-5">
           <div className="flex min-w-0 items-center gap-3">
             <span className="flex h-8 w-8 items-center justify-center rounded-lg bg-primary text-sm font-bold text-primary-foreground">
               {brandMark ?? markOf(brand)}
@@ -198,7 +210,7 @@ export function DubheShell({
           </div>
           <div className="flex items-center gap-2 text-xs text-muted-foreground">
             {userName ? (
-              <span className="hidden max-w-40 truncate md:inline">{userName}</span>
+              <span className="hidden dubhe-shell-max-w-40 truncate md:inline">{userName}</span>
             ) : null}
             <span className="flex h-7 w-7 items-center justify-center rounded-md bg-primary/10 text-[11px] font-bold text-primary">
               {markOf(userName ?? "D")}

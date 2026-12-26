@@ -1231,7 +1231,7 @@ export function apply(ctx: Context, config: Config): void {
         }
         function changed(kind: string, what: string): void {
           gatewayWired = true
-          console.log(`alioth_sources_scaffold: gateway ${kind} wired — ${what}`)
+          ctx.logger.info(`alioth_sources_scaffold: gateway ${kind} wired — ${what}`)
         }
         if (gatewayWired) await writeFile(gatewayManifest, manifest)
       }

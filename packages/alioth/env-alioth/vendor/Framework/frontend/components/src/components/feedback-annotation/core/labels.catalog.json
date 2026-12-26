@@ -1,0 +1,152 @@
+{
+  "toolbarActivate": {
+    "localeKey": "feedback.toolbar.activate",
+    "en": "Annotate",
+    "zh": "批注",
+    "prototypeZh": "意见"
+  },
+  "toolbarDeactivate": {
+    "localeKey": "feedback.toolbar.deactivate",
+    "en": "Exit annotate",
+    "zh": "退出批注",
+    "prototypeZh": "退出意见"
+  },
+  "pickHint": {
+    "localeKey": "feedback.pickHint",
+    "en": "Click an element or select text to annotate (Alt+Enter annotates the element under the cursor)",
+    "zh": "点击元素或划选文本添加批注（Alt+Enter 标注光标所在元素）",
+    "prototypeZh": "点击元素或划选文本添加意见（Alt+Enter 标注光标所在元素）"
+  },
+  "areaHint": {
+    "localeKey": "feedback.areaHint",
+    "en": "Alt+drag to select an area",
+    "zh": "Alt+拖拽框选区域"
+  },
+  "pauseAnimations": {
+    "localeKey": "feedback.animations.pause",
+    "en": "Pause animations",
+    "zh": "暂停动画"
+  },
+  "resumeAnimations": {
+    "localeKey": "feedback.animations.resume",
+    "en": "Resume animations",
+    "zh": "恢复动画"
+  },
+  "commentPlaceholder": {
+    "localeKey": "feedback.commentPlaceholder",
+    "en": "Describe the issue or suggestion…",
+    "zh": "描述问题或建议…"
+  },
+  "submit": {
+    "localeKey": "feedback.submit",
+    "en": "Submit",
+    "zh": "提交"
+  },
+  "cancel": {
+    "localeKey": "feedback.cancel",
+    "en": "Cancel",
+    "zh": "取消"
+  },
+  "addToBatch": {
+    "localeKey": "feedback.addToBatch",
+    "en": "Add to batch",
+    "zh": "加入待提交"
+  },
+  "adjustLayout": {
+    "localeKey": "feedback.adjustLayout",
+    "en": "Adjust layout",
+    "zh": "调整位置",
+    "prototypeZh": "调整位置"
+  },
+  "adjustDone": {
+    "localeKey": "feedback.adjustDone",
+    "en": "Adjusting…",
+    "zh": "调整中…",
+    "prototypeZh": "调整中…"
+  },
+  "globalNote": {
+    "localeKey": "feedback.globalNote",
+    "en": "Page note",
+    "zh": "整页意见",
+    "prototypeZh": "整页意见"
+  },
+  "submitBatch": {
+    "localeKey": "feedback.submitBatch",
+    "en": "Submit {n}",
+    "zh": "提交 {n} 条",
+    "param": "n"
+  },
+  "removePin": {
+    "localeKey": "feedback.removePin",
+    "en": "Remove",
+    "zh": "移除"
+  },
+  "pinsPending": {
+    "localeKey": "feedback.pinsPending",
+    "en": "{n} annotated — submit once to send as one review",
+    "zh": "已标注 {n} 处，点「提交」一次性发送",
+    "param": "n"
+  },
+  "submitSuccess": {
+    "localeKey": "feedback.submitSuccess",
+    "en": "Submitted",
+    "zh": "已提交"
+  },
+  "submitError": {
+    "localeKey": "feedback.submitError",
+    "en": "Submit failed, please retry",
+    "zh": "提交失败，请重试"
+  },
+  "submitErrorUnreachable": {
+    "localeKey": "feedback.submitErrorUnreachable",
+    "en": "Cannot reach feedback server — start it first: bun scripts/feedback/server.ts",
+    "zh": "无法连接反馈服务——请先启动 bun scripts/feedback/server.ts"
+  },
+  "submitErrorBlocked": {
+    "localeKey": "feedback.submitErrorBlocked",
+    "en": "Feedback server is running but rejects this page origin — not in the allowlist (FEEDBACK_ALLOWED_ORIGINS)",
+    "zh": "反馈服务已运行但拒绝本页来源——该 origin 不在 allowlist（FEEDBACK_ALLOWED_ORIGINS）"
+  },
+  "shotNote": {
+    "localeKey": "feedback.shotNote",
+    "en": "Shot & box",
+    "zh": "截图标注",
+    "prototypeZh": "截图意见"
+  },
+  "shotTitle": {
+    "localeKey": "feedback.shot.title",
+    "en": "Annotate screenshot",
+    "zh": "截图画框标注"
+  },
+  "shotHint": {
+    "localeKey": "feedback.shot.hint",
+    "en": "Drag to draw a box; click a box to edit its note",
+    "zh": "拖拽画框，点框可编辑备注"
+  },
+  "shotRedo": {
+    "localeKey": "feedback.shot.redo",
+    "en": "Re-capture",
+    "zh": "重新截图"
+  },
+  "shotSubmit": {
+    "localeKey": "feedback.shot.submit",
+    "en": "Submit {n} boxes",
+    "zh": "提交 {n} 框",
+    "param": "n"
+  },
+  "shotCommentPlaceholder": {
+    "localeKey": "feedback.shot.commentPlaceholder",
+    "en": "Note for this box (optional)",
+    "zh": "此框备注（可留空）"
+  },
+  "shotDefaultComment": {
+    "localeKey": "feedback.shot.defaultComment",
+    "en": "Screenshot box",
+    "zh": "截图框选"
+  },
+  "shotCaptureFailed": {
+    "localeKey": "feedback.shot.captureFailed",
+    "en": "Screenshot capture unavailable in this browser",
+    "zh": "当前浏览器不支持截图采集"
+  }
+}

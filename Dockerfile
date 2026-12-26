@@ -86,6 +86,19 @@ COPY deepseek-harness/ ./
 # IPv6 answers for cdn.sheetjs.com (xlsx tarball in harness lockfile) whose IPv6 route
 # hangs/resets while IPv4 returns 200 in <2s. Build stage only, affects all pnpm installs below.
 RUN printf 'precedence ::ffff:0:0/96 100\n' >> /etc/gai.conf
+# Native Linux system binaries (flock N-API addon for glibc/musl + static musl
+# landlock-run launcher). macOS checkouts only carry darwin-arm64 binaries, so an
+# unbuilt Linux image fails every session turn on flock system.node and lacks the
+# workspace-write Landlock sandbox launcher. Compiled into /deepseek-harness below,
+# which the runtime stage copies wholesale.
+RUN apt-get update && apt-get install -y --no-install-recommends musl-tools \
+ && rm -rf /var/lib/apt/lists/* \
+ && node native/system/scripts/build.ts --host-addon-only \
+ && mkdir -p native/system/packages/linux-arm64/bin \
+ && musl-gcc -std=c11 -Os -Wall -Wextra -Werror -static -s native/system/packages/entry/src/main.c -o native/system/packages/linux-arm64/bin/landlock-run \
+ && chmod 0755 native/system/packages/linux-arm64/bin/landlock-run \
+ && test -s native/system/packages/linux-arm64/bin/glibc/system.node \
+ && test -x native/system/packages/linux-arm64/bin/landlock-run
 # Not frozen, same reason as CI: the harness workspace lists out-of-root
 # members (../dsh-chess, ../../.dsh-chess/profiles) whose importers are in its
 # lockfile but cannot be checked out here. Lifecycle scripts are skipped: they
@@ -239,6 +252,17 @@ RUN chmod +x /app/scripts/docker-entry.sh /app/scripts/docker-check.sh \
   && chown -R node:node /data
 VOLUME ["/data"]
 EXPOSE 3100 3900
+# Link @dsh-alioth/* + dsh-page-feedback into the shipped profiles' node_modules at image
+# build time (loader resolves bare entry names from the profile dir; fresh containers
+# otherwise fail every Alioth plugin import). Also expose esbuild on PATH and in /app's
+# .bin: prototype-tool.js looks for <contentRoot>/node_modules/.bin/esbuild then PATH
+# `esbuild`, and production node_modules does not place esbuild at the root .bin.
+RUN ln -sf "$( (ls -d /app/node_modules/.pnpm/@esbuild+linux-arm64@*/node_modules/@esbuild/linux-arm64/bin/esbuild 2>/dev/null || ls -d /app/node_modules/.pnpm/@esbuild+linux-x64@*/node_modules/@esbuild/linux-x64/bin/esbuild) | head -1 )" /usr/local/bin/esbuild \
+ && ln -sf /usr/local/bin/esbuild /app/node_modules/.bin/esbuild \
+ && chown -h node:node /usr/local/bin/esbuild /app/node_modules/.bin/esbuild \
+ && HOME=/home/node DSH_HOME=/home/node/.dsh DSH_HARNESS_ROOT=/deepseek-harness bash /app/scripts/link-dsh-profiles.sh \
+ && chown -R node:node /home/node/.dsh \
+ && esbuild --version
 USER node
 
 ENTRYPOINT ["/app/scripts/docker-entry.sh"]
