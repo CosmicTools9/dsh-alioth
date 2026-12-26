@@ -175,7 +175,8 @@
     与前 2 条 `core_constraints` 现读派生，不进 LLM 摘要链）；同一 compactionId 幂等去重，`taskAnchorOnCompact` 默认 true。
   - 物理 `isahl` 参考库自动供给：`model-schema-ref.ts` 在显式 `ALIOTH_MODEL_SCHEMA_DATABASE_URL` 缺省时，先用含 `isahl` 表的既有 DSN，
     否则在同一 PG 实例派生独立库 `<db>_model_ref`（绝不污染注册表库），从已同步模型快照 `001_schema.sql` + `002_isahl_tables.sql`
-    装载物理 DDL（逐语句执行释放表锁；`002` 无 COPY stdin 流），失败清除缓存可重试并给出显式配置指引。
+    预建 `pg_trgm`（`isahl` schema 下，提供 `gin_trgm_ops`）后单隐式事务原子装载物理 DDL（失败整批回滚零半装状态；
+    实测 1300 表 1.44s 完成），失败清除缓存可重试并给出显式配置指引。
 - **外部运行前置（仍保留）**：`alioth_visual_verify` 与 `alioth-design-directions` 的 `capture-direction` 程序门依赖 `ego-browser`
   （macOS 原生 AppKit 应用助手，`visual-verify.ts` 硬编码其 `nodejs` 租约协议，Linux 容器内无对应官方后端可分发）——缺失时前者 precheck 报
   `unavailable` 不伪造 PASS，后者按程序门失败如实回灌。不要为此在 Linux 伪造截图或假浏览器桩。

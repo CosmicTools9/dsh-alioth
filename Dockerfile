@@ -82,6 +82,10 @@ WORKDIR /deepseek-harness
 # time. .git/node_modules are excluded by the context .dockerignore the workflow
 # writes (and by the sibling layout docker.yml checks out).
 COPY deepseek-harness/ ./
+# Prefer IPv4 over IPv6 in glibc getaddrinfo: OrbStack containers receive Cloudflare
+# IPv6 answers for cdn.sheetjs.com (xlsx tarball in harness lockfile) whose IPv6 route
+# hangs/resets while IPv4 returns 200 in <2s. Build stage only, affects all pnpm installs below.
+RUN printf 'precedence ::ffff:0:0/96 100\n' >> /etc/gai.conf
 # Not frozen, same reason as CI: the harness workspace lists out-of-root
 # members (../dsh-chess, ../../.dsh-chess/profiles) whose importers are in its
 # lockfile but cannot be checked out here. Lifecycle scripts are skipped: they
@@ -101,9 +105,9 @@ RUN pnpm install --no-frozen-lockfile --ignore-scripts
 # pipeline (desktop bundle needs git), and rc.3 made the typert artifacts
 # (/remote entries, ClientRemote members) a prerequisite of BOTH compiler faces.
 RUN node --import tsx/esm scripts/generate-typert.ts \
- && node --max-old-space-size=6144 ./node_modules/typescript/bin/tsc -b tsconfig.host.json \
+ && node --max-old-space-size=8192 ./node_modules/typescript/bin/tsc -b tsconfig.host.json \
  && ./node_modules/.bin/tsdown --env.DSH_BUILD_FACE host \
- && node --max-old-space-size=6144 ./node_modules/typescript/bin/tsc -b tsconfig.client.json \
+ && node --max-old-space-size=8192 ./node_modules/typescript/bin/tsc -b tsconfig.client.json \
  && ./node_modules/.bin/tsdown --env.DSH_BUILD_FACE client
 # The console serves BUILT client artifacts (`apps/web/dist` + the client build record). The
 # library builds above do not produce them: a lib-only image ships the console with stale or

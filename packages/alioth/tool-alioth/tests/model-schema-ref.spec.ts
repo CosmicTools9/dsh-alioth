@@ -3,10 +3,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
 import type { PgHandle } from "@dsh-alioth/env-alioth";
-import {
-  ensureModelSchemaRefDatabase,
-  splitDdlStatements,
-} from "../src/model-schema-ref.ts";
+import { ensureModelSchemaRefDatabase } from "../src/model-schema-ref.ts";
 
 /** In-memory Postgres cluster model: database name → set of `schema.table` names. */
 class FakeCluster {
@@ -45,8 +42,7 @@ class FakeCluster {
           this.dbs.set(name, new Set());
           return { rows: [] };
         }
-        const m = text.match(/CREATE TABLE\s+isahl\.([a-zA-Z0-9_]+)/);
-        if (m) {
+        for (const m of text.matchAll(/CREATE TABLE\s+isahl\.([a-zA-Z0-9_]+)/g)) {
           this.executed.push(m[1] as string);
           tables.add(`isahl.${m[1]}`);
         }
@@ -79,23 +75,6 @@ async function tempModelDir(with002 = true): Promise<string> {
   return dir;
 }
 
-describe("splitDdlStatements", () => {
-  it("splits on statement semicolons while preserving semicolons inside strings and comments", () => {
-    const sql =
-      "-- comment with ; semicolon\nSET x = 1;\nCREATE TABLE t (v text DEFAULT 'a;b;''c');\n-- tail ;\n";
-    const parts = splitDdlStatements(sql);
-    expect(parts).toHaveLength(2);
-    expect(parts[1]).toContain("'a;b;''c'");
-  });
-
-  it("keeps dollar-quoted scripts intact", () => {
-    expect(
-      splitDdlStatements(
-        "CREATE FUNCTION f() RETURNS void AS $$ BEGIN; END $$; SELECT 1;",
-      ),
-    ).toHaveLength(1);
-  });
-});
 
 describe("ensureModelSchemaRefDatabase", () => {
   it("reuses a DSN that already carries physical isahl tables without touching DDL", async () => {
