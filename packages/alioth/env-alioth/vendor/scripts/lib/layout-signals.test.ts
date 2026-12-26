@@ -256,4 +256,102 @@ describe('探针表达式（结构性约束）', () => {
     // 反例守卫：不得回退为直接使用原始 getBoundingClientRect 参与重叠判定
     expect(LAYOUT_PROBE).not.toContain('const ra = a.getBoundingClientRect()');
   });
+
+  test('sr-only 无障碍隐藏节点被排除（类名或 1×1 绝对定位 overflow:hidden 形态）', () => {
+    expect(LAYOUT_PROBE).toContain("el.classList.contains('sr-only')");
+    expect(LAYOUT_PROBE).toContain("cs.position === 'absolute' && el.clientWidth <= 1 && el.clientHeight <= 1 && cs.overflow === 'hidden'");
+  });
+});
+
+describe('探针行为（最小 DOM stub 执行 LAYOUT_PROBE）', () => {
+  interface TextNodeStub {
+    tagName: string;
+    id: string;
+    className: string;
+    classList: { contains: (c: string) => boolean };
+    children: unknown[];
+    textContent: string;
+    clientWidth: number;
+    clientHeight: number;
+    scrollWidth: number;
+    parentElement: null;
+    closest: () => null;
+    getBoundingClientRect: () => { left: number; top: number; right: number; bottom: number; width: number; height: number };
+    __cs: Record<string, string>;
+  }
+
+  function textNode(opts: {
+    text: string;
+    className?: string;
+    position?: string;
+    width?: number;
+    height?: number;
+    scrollWidth?: number;
+    overflow?: string;
+  }): TextNodeStub {
+    const width = opts.width ?? 1;
+    const height = opts.height ?? 1;
+    return {
+      tagName: 'SPAN',
+      id: '',
+      className: opts.className ?? '',
+      classList: { contains: (c: string) => c === (opts.className ?? '') },
+      children: [] as unknown[],
+      textContent: opts.text,
+      clientWidth: width,
+      clientHeight: height,
+      scrollWidth: opts.scrollWidth ?? width,
+      parentElement: null,
+      closest: () => null,
+      getBoundingClientRect: () => ({ left: 0, top: 0, right: width, bottom: height, width, height }),
+      __cs: {
+        fontSize: '14px',
+        visibility: 'visible',
+        display: 'inline',
+        opacity: '1',
+        textOverflow: 'clip',
+        whiteSpace: 'nowrap',
+        overflow: opts.overflow ?? 'hidden',
+        overflowX: opts.overflow ?? 'hidden',
+        position: opts.position ?? 'absolute',
+        webkitLineClamp: 'none',
+      },
+    };
+  }
+
+  function runProbe(nodes: TextNodeStub[]) {
+    const doc = {
+      documentElement: { clientWidth: 1440, scrollWidth: 1440 },
+      querySelectorAll: (sel: string) => (sel.includes('span') ? nodes : []),
+      createRange: () => ({
+        selectNodeContents() {},
+        getClientRects: () => [{ top: 10 }],
+        detach() {},
+      }),
+    };
+    const getComputedStyle = (el: { __cs: Record<string, string> }) => el.__cs;
+    const fn = new Function('document', 'getComputedStyle', 'return ' + LAYOUT_PROBE + ';');
+    return fn(doc, getComputedStyle) as { clipped: number; vstack: number };
+  }
+
+  test('sr-only 文本（类名或纯几何形态）不计入 clipped/vstack', () => {
+    const byClass = textNode({ text: '任务队列', className: 'sr-only', scrollWidth: 48 });
+    const byGeom = textNode({ text: '任务队列', scrollWidth: 48 });
+    const res = runProbe([byClass, byGeom]);
+    expect(res.clipped).toBe(0);
+    expect(res.vstack).toBe(0);
+  });
+
+  test('真实非 sr-only 的 overflow:hidden 文本裁切仍计入 clipped', () => {
+    const real = textNode({
+      text: '一段被真实裁切的普通文本内容',
+      position: 'static',
+      width: 120,
+      height: 20,
+      scrollWidth: 200,
+    });
+    const res = runProbe([real]);
+    expect(res.clipped).toBe(1);
+    expect(res.vstack).toBe(0);
+  });
 });

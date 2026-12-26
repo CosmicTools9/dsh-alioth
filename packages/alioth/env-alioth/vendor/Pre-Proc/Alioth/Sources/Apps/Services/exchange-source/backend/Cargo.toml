@@ -1,0 +1,41 @@
+[package]
+name = "alioth-service-exchange-source"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+
+[dependencies]
+actix-web = { workspace = true }
+sqlx = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+chrono = { workspace = true }
+async-trait = { workspace = true }
+calamine = "0.39"
+sha2 = "0.11"
+hex = "0.4"
+csv = "1.3"
+common = { path = "../../../../../../../Framework/backend/common" }
+framework-file-manager = { path = "../../../../../../../Framework/backend/file-manager" }
+ontology-binding = { path = "../../../../../../../Framework/backend/ontology-binding" }
+crud = { path = "../../../../../../../Framework/backend/crud" }
+outbound-client = { path = "../../../../../../../Framework/backend/outbound-client" }
+# 平台密文形态判定单源（`enc_fields` 写侧校验，Task 2）：MUST NOT 自实现加密/解密
+master-key = { path = "../../../../../../../Framework/backend/master-key" }
+# 运行状态机行为验收：从实际 extensions YAML 构造注册表（Task 2）
+runtime-engine = { path = "../../../../../../../Framework/backend/runtime-engine" }
+base64 = { workspace = true }
+
+log = { workspace = true }
+# ext schema 自愈的 OnceCell 守护（change migrate-extraction-store-to-ext-adapter）
+tokio = { workspace = true }
+
+[lib]
+name = "alioth_service_exchange_source"
+path = "src/lib.rs"
+crate-type = ["lib"]
+
+[dev-dependencies]
+tempfile = "3"
+rust_xlsxwriter = "0.105"

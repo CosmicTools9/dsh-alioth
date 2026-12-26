@@ -28,7 +28,7 @@
       {
         "name": "Status",
         "table": "isahl.zc_id_status",
-        "inherits": "zc_id_lifecycle",
+        "inherits": ["zc_ad_scalar", "zc_id_object"],
         "field_mappings": [
           {
             "json_path": "name",
@@ -60,7 +60,63 @@
     ]
   },
   "services": [
-    "identity"
+    "identity",
+    {
+      "endpoint": "GET /service/status/statuses",
+      "purpose": "/service/status/statuses"
+    },
+    {
+      "endpoint": "POST /service/status/statuses",
+      "purpose": "/service/status/statuses"
+    },
+    {
+      "endpoint": "GET /service/status/statuses/{id}",
+      "purpose": "/service/status/statuses/{id}"
+    },
+    {
+      "endpoint": "PUT /service/status/statuses/{id}",
+      "purpose": "/service/status/statuses/{id}"
+    },
+    {
+      "endpoint": "DELETE /service/status/statuses/{id}",
+      "purpose": "/service/status/statuses/{id}"
+    },
+    {
+      "endpoint": "GET /service/status/accidents/{id}",
+      "purpose": "/service/status/accidents/{id}"
+    },
+    {
+      "endpoint": "DELETE /service/status/accidents/{id}",
+      "purpose": "/service/status/accidents/{id}"
+    },
+    {
+      "endpoint": "GET /service/status/accidents",
+      "purpose": "/service/status/accidents"
+    },
+    {
+      "endpoint": "GET /service/status/events/{id}",
+      "purpose": "/service/status/events/{id}"
+    },
+    {
+      "endpoint": "DELETE /service/status/events/{id}",
+      "purpose": "/service/status/events/{id}"
+    },
+    {
+      "endpoint": "GET /service/status/events",
+      "purpose": "/service/status/events"
+    },
+    {
+      "endpoint": "GET /service/status/damages/{id}",
+      "purpose": "/service/status/damages/{id}"
+    },
+    {
+      "endpoint": "DELETE /service/status/damages/{id}",
+      "purpose": "/service/status/damages/{id}"
+    },
+    {
+      "endpoint": "GET /service/status/damages",
+      "purpose": "/service/status/damages"
+    }
   ],
   "aliothVersion": "0.7.0"
 }

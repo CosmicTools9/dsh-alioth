@@ -1,0 +1,373 @@
+{
+  "contractsSha256": "67e83cfc4e6754cb62fab7b36647480f06ea11e60f2f779f3c6fd9641e8c0b96",
+  "declarations": [
+    {
+      "confirmation": null,
+      "endpoint": "POST /service/scenario-operations/assessments",
+      "handler": "create_assessment",
+      "inputContractRef": null,
+      "operationId": "assessment.create",
+      "outputContractRef": "AssessmentRecord"
+    },
+    {
+      "confirmation": null,
+      "endpoint": "GET /service/scenario-operations/attrition-rates",
+      "handler": "list_attrition_rates",
+      "inputContractRef": null,
+      "operationId": "attrition-rate.list",
+      "outputContractRef": "AttritionRate"
+    },
+    {
+      "confirmation": null,
+      "endpoint": "GET /service/scenario-operations/exchanges",
+      "handler": "list_exchanges_typed",
+      "inputContractRef": null,
+      "operationId": "exchange.list",
+      "outputContractRef": "ExchangeRecord"
+    },
+    {
+      "confirmation": null,
+      "endpoint": "GET /service/scenario-operations/exchanges/loop-status",
+      "handler": "exchange_loop_status",
+      "inputContractRef": null,
+      "operationId": "exchange.loop-status",
+      "outputContractRef": "ExchangeRecord"
+    },
+    {
+      "confirmation": null,
+      "endpoint": "GET /service/scenario-operations/intel-products",
+      "handler": "list_intel_products_typed",
+      "inputContractRef": null,
+      "operationId": "intel-product.list",
+      "outputContractRef": "IntelProduct"
+    },
+    {
+      "confirmation": null,
+      "endpoint": "GET /service/scenario-operations/intel-products/{id}/missions",
+      "handler": "get_intel_product_missions",
+      "inputContractRef": null,
+      "operationId": "intel-product.missions",
+      "outputContractRef": "Mission"
+    },
+    {
+      "confirmation": null,
+      "endpoint": "GET /service/scenario-operations/intel-products/{id}/sources",
+      "handler": "get_intel_product_sources",
+      "inputContractRef": null,
+      "operationId": "intel-product.sources",
+      "outputContractRef": "IntelProduct"
+    },
+    {
+      "confirmation": null,
+      "endpoint": "POST /service/scenario-operations/intel-requirements",
+      "handler": "create_intel_requirement",
+      "inputContractRef": null,
+      "operationId": "intel-requirement.create",
+      "outputContractRef": "IntelRequirement"
+    },
+    {
+      "confirmation": null,
+      "endpoint": "GET /service/scenario-operations/intel-requirements/{id}",
+      "handler": "get_intel_requirement",
+      "inputContractRef": null,
+      "operationId": "intel-requirement.get",
+      "outputContractRef": "IntelRequirement"
+    },
+    {
+      "confirmation": null,
+      "endpoint": "GET /service/scenario-operations/intel-requirements",
+      "handler": "list_intel_requirements_typed",
+      "inputContractRef": null,
+      "operationId": "intel-requirement.list",
+      "outputContractRef": "IntelRequirement"
+    },
+    {
+      "confirmation": null,
+      "endpoint": "POST /service/scenario-operations/loop-evaluations",
+      "handler": "create_loop_evaluation",
+      "inputContractRef": null,
+      "operationId": "loop.evaluate",
+      "outputContractRef": "LoopEvaluationRecord"
+    },
+    {
+      "confirmation": null,
+      "endpoint": "GET /service/scenario-operations/missions",
+      "handler": "list_missions_typed",
+      "inputContractRef": null,
+      "operationId": "mission.list",
+      "outputContractRef": "Mission"
+    },
+    {
+      "confirmation": null,
+      "endpoint": "POST /service/scenario-operations/missions/{id}/receipts",
+      "handler": "create_receipt",
+      "inputContractRef": null,
+      "operationId": "mission.receipt.create",
+      "outputContractRef": "Mission"
+    },
+    {
+      "confirmation": null,
+      "endpoint": "POST /service/scenario-operations/mission-receipts",
+      "handler": "create_mission_receipt",
+      "inputContractRef": null,
+      "operationId": "mission.receipt.createForMission",
+      "outputContractRef": "Mission"
+    },
+    {
+      "confirmation": null,
+      "endpoint": "POST /service/scenario-operations/missions/{id}/suggestion-verdicts",
+      "handler": "create_suggestion_verdict",
+      "inputContractRef": null,
+      "operationId": "mission.suggestion-verdict.create",
+      "outputContractRef": "Mission"
+    },
+    {
+      "confirmation": null,
+      "endpoint": "GET /service/scenario-operations/missions/{id}/suggestion-verdicts",
+      "handler": "list_suggestion_verdicts",
+      "inputContractRef": null,
+      "operationId": "mission.suggestion-verdict.list",
+      "outputContractRef": "Mission"
+    },
+    {
+      "confirmation": null,
+      "endpoint": "GET /service/scenario-operations/observations",
+      "handler": "list_observations_typed",
+      "inputContractRef": null,
+      "operationId": "observation.list",
+      "outputContractRef": "Observation"
+    },
+    {
+      "confirmation": null,
+      "endpoint": "GET /service/scenario-operations/recon-reports",
+      "handler": "list_recon_reports",
+      "inputContractRef": null,
+      "operationId": "recon-report.list",
+      "outputContractRef": "ReconReportRecord"
+    },
+    {
+      "confirmation": null,
+      "endpoint": "POST /service/scenario-operations/recon-tasks/{id}/reports",
+      "handler": "create_recon_report",
+      "inputContractRef": null,
+      "operationId": "recon.report.create",
+      "outputContractRef": "ReconTask"
+    },
+    {
+      "confirmation": null,
+      "endpoint": "GET /service/scenario-operations/scenarios/{id}/audit",
+      "handler": "get_scenario_audit",
+      "inputContractRef": null,
+      "operationId": "scenario.audit.list",
+      "outputContractRef": "ScenarioAuditReport"
+    },
+    {
+      "confirmation": null,
+      "endpoint": "GET /service/scenario-operations/scenarios/control",
+      "handler": "get_control",
+      "inputContractRef": null,
+      "operationId": "scenario.control.get",
+      "outputContractRef": "Scenario"
+    },
+    {
+      "confirmation": null,
+      "endpoint": "PUT /service/scenario-operations/scenarios/control",
+      "handler": "update_control",
+      "inputContractRef": null,
+      "operationId": "scenario.control.put",
+      "outputContractRef": "Scenario"
+    },
+    {
+      "confirmation": null,
+      "endpoint": "POST /service/scenario-operations/scenarios",
+      "handler": "create_scenario",
+      "inputContractRef": null,
+      "operationId": "scenario.create",
+      "outputContractRef": "Scenario"
+    },
+    {
+      "confirmation": null,
+      "endpoint": "GET /service/scenario-operations/scenario-events",
+      "handler": "list_scenario_events_typed",
+      "inputContractRef": null,
+      "operationId": "scenario.events.list",
+      "outputContractRef": "ScenarioEvent"
+    },
+    {
+      "confirmation": null,
+      "endpoint": "GET /service/scenario-operations/scenario-events/stream",
+      "handler": "stream",
+      "inputContractRef": null,
+      "operationId": "scenario.events.stream",
+      "outputContractRef": "ScenarioEvent"
+    },
+    {
+      "confirmation": null,
+      "endpoint": "GET /service/scenario-operations/scenarios/{id}/guidance",
+      "handler": "get_guidance",
+      "inputContractRef": null,
+      "operationId": "scenario.guidance.get",
+      "outputContractRef": "Scenario"
+    },
+    {
+      "confirmation": null,
+      "endpoint": "PUT /service/scenario-operations/scenarios/{id}/guidance",
+      "handler": "update_guidance",
+      "inputContractRef": null,
+      "operationId": "scenario.guidance.put",
+      "outputContractRef": "Scenario"
+    },
+    {
+      "confirmation": null,
+      "endpoint": "GET /service/scenario-operations/scenarios",
+      "handler": "crud_list<Scenario>",
+      "inputContractRef": null,
+      "operationId": "scenario.list",
+      "outputContractRef": "Scenario"
+    },
+    {
+      "confirmation": null,
+      "endpoint": "POST /service/scenario-operations/scenarios/{id}/replay-export",
+      "handler": "export_replay",
+      "inputContractRef": null,
+      "operationId": "scenario.replay.export",
+      "outputContractRef": "Scenario"
+    },
+    {
+      "confirmation": null,
+      "endpoint": "GET /service/scenario-operations/replays/{id}",
+      "handler": "get_replay",
+      "inputContractRef": null,
+      "operationId": "scenario.replay.view",
+      "outputContractRef": "ReplayRecord"
+    },
+    {
+      "confirmation": null,
+      "endpoint": "POST /service/scenario-operations/scenarios/{id}/snapshots",
+      "handler": "create_snapshot",
+      "inputContractRef": null,
+      "operationId": "scenario.snapshot.create",
+      "outputContractRef": "Scenario"
+    },
+    {
+      "confirmation": null,
+      "endpoint": "GET /service/scenario-operations/scenarios/{id}/snapshot-diff",
+      "handler": "snapshot_diff",
+      "inputContractRef": null,
+      "operationId": "scenario.snapshot.diff",
+      "outputContractRef": "Scenario"
+    },
+    {
+      "confirmation": null,
+      "endpoint": "POST /service/scenario-operations/targets",
+      "handler": "create_target",
+      "inputContractRef": null,
+      "operationId": "target.create",
+      "outputContractRef": "Target"
+    },
+    {
+      "confirmation": null,
+      "endpoint": "GET /service/scenario-operations/targets/{id}/domains",
+      "handler": "target_domains",
+      "inputContractRef": null,
+      "operationId": "target.domains",
+      "outputContractRef": "Target"
+    },
+    {
+      "confirmation": null,
+      "endpoint": "GET /service/scenario-operations/targets",
+      "handler": "list_targets_typed",
+      "inputContractRef": null,
+      "operationId": "target.list",
+      "outputContractRef": "Target"
+    }
+  ],
+  "schema": 1,
+  "serviceJsonSha256": "eb4bdec4cc6e4de5c79b37955a4b53ef43d726e3e4248e5860649a4f5452e36b",
+  "sources": [
+    {
+      "path": "backend/src/annotations.rs",
+      "sha256": "bb0d320061248c344ffaa744a376013d3d2530e2f19fe1e3515a0d7836d8dc0e"
+    },
+    {
+      "path": "backend/src/domains.rs",
+      "sha256": "ae7aaf5a16e7e5b4712b4d134a5b4cf2112b07659e2def86d81556354519a8f2"
+    },
+    {
+      "path": "backend/src/events.rs",
+      "sha256": "ea2d4fc8f624e3b693bbb15c039e43dc6c377136954a031ab344bc769c219035"
+    },
+    {
+      "path": "backend/src/fusion.rs",
+      "sha256": "e79bf56d59a79b93b372574f11e8eae8815a6c0ae5097043d1f723c3dbf0cc0e"
+    },
+    {
+      "path": "backend/src/governance.rs",
+      "sha256": "6d23d4cb2fcaaf9e6bfb458743e325667ea4f25db6c2d0436668262d83d74145"
+    },
+    {
+      "path": "backend/src/guidance.rs",
+      "sha256": "c952a5a53bd5ff299dfc0a72d687341bf836865d14eb57a041015a011c17f545"
+    },
+    {
+      "path": "backend/src/handlers/extra.rs",
+      "sha256": "fad035302a2dbb8fe435fb4ff5c7e5c20f0af6cdfef41989fa658daca4be8869"
+    },
+    {
+      "path": "backend/src/handlers/mod.rs",
+      "sha256": "5ac112536048e10e03b7fb541e87dffaf802dc8c4b678d3547d5314f3758eda2"
+    },
+    {
+      "path": "backend/src/handlers/scenario_audit.rs",
+      "sha256": "7323b4aae438406572edb07074ed0c0d16fa2daebec978b390b848b3e63ab5f5"
+    },
+    {
+      "path": "backend/src/handlers/scenario_control.rs",
+      "sha256": "9bdd8c92caa43aac40eea781728d218828bf3a8219065b55fe0cf1a308dc2c35"
+    },
+    {
+      "path": "backend/src/handlers/scenario_guidance.rs",
+      "sha256": "dd48fcfd898ca45b631b36a500fa1dd40c54958f58afdf11c2aee748e873a0dc"
+    },
+    {
+      "path": "backend/src/intel.rs",
+      "sha256": "5a9b7cea4e61205decf967fca29ff4255aa678cc43a8020fcb8b08eff35ff12c"
+    },
+    {
+      "path": "backend/src/lib.rs",
+      "sha256": "d73e2d938fd47be3b1cb8912c66650de503ed5b9df96fb82c7a87b2965b44efa"
+    },
+    {
+      "path": "backend/src/loop_eval.rs",
+      "sha256": "3c76924e2d441ece3a88e358f4d51b007261f2c09f0a77a6e22a72fbfd088935"
+    },
+    {
+      "path": "backend/src/military.rs",
+      "sha256": "c37edea6348bd70e1283f6f4f031cd2baca6d59acbbc2bc6d63d15440af26960"
+    },
+    {
+      "path": "backend/src/models.rs",
+      "sha256": "425ce01aab9bfd97a37b5db61aadc0c9c8d11ea71509fd69e15855c044c1bd90"
+    },
+    {
+      "path": "backend/src/quantity.rs",
+      "sha256": "0681b0a3aadfd3726d1452ce11e081c882ee27441c91b37347839c96de07e8d0"
+    },
+    {
+      "path": "backend/src/replay.rs",
+      "sha256": "6094436beb8043a2c64a6493ec9bed47949ca0609e63edc0201a06174b7898d0"
+    },
+    {
+      "path": "backend/src/replay_export.rs",
+      "sha256": "9e71ee863fb6b52ad5b4f0a228ba68331066c0c606ca325f5ebda6addec5deeb"
+    },
+    {
+      "path": "backend/src/repositories.rs",
+      "sha256": "02a10812a887a1d213e83246f390ca2f8cc5e47b8c3d6fa7bc77f38a3c388752"
+    },
+    {
+      "path": "backend/src/suggestions.rs",
+      "sha256": "6e55b0a49023ba50ba56bf6234c0988aa4d696b2b52dd74e6e17725669e63b51"
+    }
+  ]
+}

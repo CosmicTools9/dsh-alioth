@@ -440,6 +440,20 @@ export function dubheCommandDefine(assembly) {
   );
 }
 
+/**
+ * 生产前端同源构建（DC-9.1）的资源与环境 define 标志。
+ * 生产组件直接引用位图/短视频（`.webp?inline`、`.mp4` 等）与 `import.meta.env`（`.DEV` / `.PROD` / `.VITE_*`）：
+ * - 媒体走 dataurl loader 内联进 bundle，维持单文件自包含（`file://` 离线不破）。
+ * - esbuild IIFE 下 `import.meta` 退化为 `{}`，`import.meta.env.DEV` 或
+ *   `import.meta.env.VITE_API_BASE_URL` 会读 `undefined.*` 抛 TypeError ⇒
+ *   编译期把 `import.meta.env` 整对象内联为 `{DEV:false,PROD:true}`（未列键回退 undefined），
+ *   兼容 `.DEV` / `.PROD` 以及所有 `VITE_*` 读取。不得再单独传 DEV/PROD 前缀 define（同路径冲突）。
+ */
+export const PROTOTYPE_ESBUILD_PRODUCTION_ASSET_FLAGS =
+  ' --define:import.meta.env=\'{"DEV":false,"PROD":true}\'' +
+  ' --loader:.webp=dataurl --loader:.png=dataurl --loader:.jpg=dataurl --loader:.jpeg=dataurl' +
+  ' --loader:.gif=dataurl --loader:.mp4=dataurl --loader:.webm=dataurl --loader:.svg=dataurl';
+
 export function designMetadataComment(metadata) {
   return (
     DESIGN_METADATA_MARKER +
@@ -1453,6 +1467,7 @@ async function buildBlock(blockDir, blockId, ns, ver) {
     // 缺省 esbuild 对未知扩展报 "No loader is configured"，Block/Module/App 构建
     // 全部失败（2026-08-22 实测 AppAgent Block gate 5 次重试耗尽）
     ' --loader:.woff2=file --loader:.woff=file --loader:.ttf=file --loader:.otf=file' +
+    PROTOTYPE_ESBUILD_PRODUCTION_ASSET_FLAGS +
     ' --asset-names=assets/[name]-[hash]' +
     ' --outfile=' +
     JSON.stringify(bundlePath);
@@ -1608,6 +1623,7 @@ function refreshSharedShell() {
     ' --bundle --format=iife --global-name=AliothGatewayShell' +
     ' --jsx=automatic --external:react --external:react-dom --external:react-dom/client --external:react/jsx-runtime' +
     ' --loader:.woff2=file --loader:.woff=file --loader:.ttf=file --loader:.otf=file' +
+    PROTOTYPE_ESBUILD_PRODUCTION_ASSET_FLAGS +
     ' --asset-names=assets/[name]-[hash]';
   withBuildLock(lockPath, 120000, function () {
     try {
@@ -1664,6 +1680,7 @@ async function buildModule(moduleDir, moduleName, ns, sceneRefs) {
     // 缺省 esbuild 对未知扩展报 "No loader is configured"，Block/Module/App 构建
     // 全部失败（2026-08-22 实测 AppAgent Block gate 5 次重试耗尽）
     ' --loader:.woff2=file --loader:.woff=file --loader:.ttf=file --loader:.otf=file' +
+    PROTOTYPE_ESBUILD_PRODUCTION_ASSET_FLAGS +
     ' --asset-names=assets/[name]-[hash]' +
     ' --outfile=' +
     JSON.stringify(bundlePath);
@@ -1784,6 +1801,7 @@ async function buildApp(appDir, appCode, ns, moduleRefs) {
     // 缺省 esbuild 对未知扩展报 "No loader is configured"，Block/Module/App 构建
     // 全部失败（2026-08-22 实测 AppAgent Block gate 5 次重试耗尽）
     ' --loader:.woff2=file --loader:.woff=file --loader:.ttf=file --loader:.otf=file' +
+    PROTOTYPE_ESBUILD_PRODUCTION_ASSET_FLAGS +
     ' --asset-names=assets/[name]-[hash]' +
     ' --outfile=' +
     JSON.stringify(bundlePath);

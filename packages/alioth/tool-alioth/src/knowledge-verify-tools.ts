@@ -115,6 +115,8 @@ function tail(text: string, limit = 1500): string {
 export interface VisualVerifyInput {
   readonly prototypePath: string;
   readonly metaRoot?: string;
+  /** Provisioned contentRoot fallback when no Meta checkout ancestor contains scripts/visual-verify.ts. */
+  readonly fallbackRoot?: string;
   readonly reportDir?: string;
   readonly timeoutSecs?: number;
 }
@@ -207,7 +209,12 @@ export async function runVisualVerify(
     );
   }
 
-  // Precheck 2: Meta scripts/visual-verify.ts available (explicit metaRoot or ancestor walk).
+  // Precheck 2: Meta scripts/visual-verify.ts available (explicit metaRoot, ancestor walk, or provisioned contentRoot).
+  const fallback =
+    input.fallbackRoot !== undefined &&
+    deps.fileExists(path.join(path.resolve(input.fallbackRoot), "scripts", "visual-verify.ts"))
+      ? path.resolve(input.fallbackRoot)
+      : null;
   const metaRoot =
     input.metaRoot !== undefined && input.metaRoot.trim() !== ""
       ? path.resolve(input.metaRoot)
@@ -215,7 +222,7 @@ export async function runVisualVerify(
           path.dirname(prototypeAbs),
           path.join("scripts", "visual-verify.ts"),
           deps.fileExists,
-        );
+        ) ?? fallback;
   if (
     metaRoot === null ||
     !deps.fileExists(path.join(metaRoot, "scripts", "visual-verify.ts"))
@@ -544,8 +551,9 @@ export function registerKnowledgeVerifyTools(
       async execute(args) {
         return runVisualVerify(
           {
-            prototypePath: args.prototypePath,
-            ...(args.metaRoot === undefined ? {} : { metaRoot: args.metaRoot }),
+        prototypePath: args.prototypePath,
+        ...(args.metaRoot === undefined ? {} : { metaRoot: args.metaRoot }),
+        fallbackRoot: workspaceRoot,
             ...(args.reportDir === undefined
               ? {}
               : { reportDir: args.reportDir }),

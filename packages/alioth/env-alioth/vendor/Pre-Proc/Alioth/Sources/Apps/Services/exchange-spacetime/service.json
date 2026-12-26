@@ -1,0 +1,309 @@
+{
+  "id": "exchange-spacetime",
+  "namespace": "Alioth",
+  "version": "0.1.0",
+  "domain": "交换认知",
+  "layer": 2,
+  "hasBackend": true,
+  "hasFrontend": false,
+  "factors": [],
+  "dtoDependencies": [
+    "exchange-ingest"
+  ],
+  "dtoExposes": {
+    "queries": [
+      "list",
+      "detail"
+    ],
+    "refs": [
+      "ExchangeEvent",
+      "ExchangePlace"
+    ]
+  },
+  "publishes": [
+    "exchange.spacetime.located",
+    "exchange.spacetime.unlocated"
+  ],
+  "subscribes": [
+    "exchange.ingest.completed",
+    "exchange.archive.restored"
+  ],
+  "ontology": {
+    "entities": [
+      {
+        "name": "ExchangeEvent",
+        "table": "isahl.zc_id_event",
+        "inherits": "zc_id_proc-context",
+        "coordinates": {
+          "scene": {
+            "code": "TX"
+          },
+          "factor": {
+            "code": "FHC"
+          },
+          "function": {
+            "code": "↓_EP"
+          }
+        },
+        "notes": "实现-事件：交换事件；时间锚 qk_date/timeline，空间锚 fk_place。",
+        "field_mappings": [
+          {
+            "json_path": "id",
+            "column": "id",
+            "data_type": "bigint",
+            "nullable": false,
+            "semantic_type": "bigint",
+            "category": "auto"
+          },
+          {
+            "json_path": "code",
+            "column": "code",
+            "data_type": "text",
+            "nullable": true,
+            "semantic_type": "text",
+            "category": "scalar"
+          },
+          {
+            "json_path": "name",
+            "column": "notice",
+            "data_type": "text",
+            "nullable": true,
+            "semantic_type": "text",
+            "category": "scalar"
+          },
+          {
+            "json_path": "date",
+            "column": "qk_date",
+            "data_type": "bigint",
+            "nullable": true,
+            "semantic_type": "bigint",
+            "category": "auto"
+          },
+          {
+            "json_path": "timeline",
+            "column": "timeline",
+            "data_type": "jsonb",
+            "nullable": true,
+            "semantic_type": "jsonb",
+            "category": "scalar"
+          },
+          {
+            "json_path": "placeId",
+            "column": "fk_place",
+            "data_type": "bigint",
+            "nullable": true,
+            "semantic_type": "bigint",
+            "category": "auto"
+          },
+          {
+            "json_path": "subjectId",
+            "column": "fk_subject",
+            "data_type": "bigint",
+            "nullable": true,
+            "semantic_type": "bigint",
+            "category": "auto"
+          },
+          {
+            "json_path": "source",
+            "column": "ak_source",
+            "data_type": "ARRAY",
+            "nullable": true,
+            "semantic_type": "array",
+            "category": "scalar"
+          }
+        ],
+        "relationships": []
+      },
+      {
+        "name": "ExchangePlace",
+        "table": "isahl.zc_id_place",
+        "inherits": "zc_id_lifecycle",
+        "coordinates": {
+          "scene": {
+            "code": "TX"
+          },
+          "factor": {
+            "code": "PFB"
+          },
+          "function": {
+            "code": "↓_FH"
+          }
+        },
+        "notes": "实现-场所：交换发生地（上级场所、时区、围栏）。",
+        "field_mappings": [
+          {
+            "json_path": "id",
+            "column": "id",
+            "data_type": "bigint",
+            "nullable": false,
+            "semantic_type": "bigint",
+            "category": "auto"
+          },
+          {
+            "json_path": "code",
+            "column": "code",
+            "data_type": "text",
+            "nullable": true,
+            "semantic_type": "text",
+            "category": "scalar"
+          },
+          {
+            "json_path": "name",
+            "column": "notice",
+            "data_type": "text",
+            "nullable": true,
+            "semantic_type": "text",
+            "category": "scalar"
+          },
+          {
+            "json_path": "parentId",
+            "column": "fk_parent",
+            "data_type": "bigint",
+            "nullable": true,
+            "semantic_type": "bigint",
+            "category": "auto"
+          },
+          {
+            "json_path": "timezoneId",
+            "column": "ck_timezone",
+            "data_type": "bigint",
+            "nullable": true,
+            "semantic_type": "bigint",
+            "category": "auto"
+          }
+        ],
+        "relationships": []
+      }
+    ]
+  },
+  "entities": {
+    "dto": {
+      "ExchangeEvent": {
+        "list": {
+          "id": {
+            "column": "id",
+            "type": "i64"
+          },
+          "code": {
+            "column": "code",
+            "type": "String"
+          },
+          "name": {
+            "column": "notice",
+            "type": "String"
+          },
+          "date": {
+            "column": "qk_date",
+            "type": "i64"
+          },
+          "place_id": {
+            "column": "fk_place",
+            "type": "i64"
+          },
+          "subject_id": {
+            "column": "fk_subject",
+            "type": "i64"
+          }
+        },
+        "detail": {
+          "id": {
+            "column": "id",
+            "type": "i64"
+          },
+          "code": {
+            "column": "code",
+            "type": "String"
+          },
+          "name": {
+            "column": "notice",
+            "type": "String"
+          },
+          "date": {
+            "column": "qk_date",
+            "type": "i64"
+          },
+          "timeline": {
+            "column": "timeline",
+            "type": "Value"
+          },
+          "place_id": {
+            "column": "fk_place",
+            "type": "i64"
+          }
+        }
+      },
+      "ExchangePlace": {
+        "list": {
+          "id": {
+            "column": "id",
+            "type": "i64"
+          },
+          "code": {
+            "column": "code",
+            "type": "String"
+          },
+          "name": {
+            "column": "notice",
+            "type": "String"
+          },
+          "parent_id": {
+            "column": "fk_parent",
+            "type": "i64"
+          },
+          "timezone_id": {
+            "column": "ck_timezone",
+            "type": "i64"
+          }
+        }
+      }
+    }
+  },
+  "aliothVersion": "10.0.0",
+  "backendCrate": "alioth-service-exchange-spacetime",
+  "services": [
+    {
+      "endpoint": "GET /exchange-events",
+      "purpose": "清单 ExchangeEvent（交换事件时空锚点）（crud_routes 工厂展开；框架 ListQuery 分页）"
+    },
+    {
+      "endpoint": "GET /exchange-places",
+      "purpose": "清单 ExchangePlace（交换发生地）（crud_routes 工厂展开；框架 ListQuery 分页）"
+    },
+    {
+      "endpoint": "GET /service/exchange-spacetime/exchange-events",
+      "purpose": "/service/exchange-spacetime/exchange-events"
+    },
+    {
+      "endpoint": "GET /service/exchange-spacetime/exchange-events/{id}",
+      "purpose": "/service/exchange-spacetime/exchange-events/{id}"
+    },
+    {
+      "endpoint": "GET /service/exchange-spacetime/exchange-places",
+      "purpose": "/service/exchange-spacetime/exchange-places"
+    },
+    {
+      "endpoint": "GET /service/exchange-spacetime/exchange-places/{id}",
+      "purpose": "/service/exchange-spacetime/exchange-places/{id}"
+    },
+    {
+      "endpoint": "GET /service/exchange-spacetime/exchange-events/timeline",
+      "purpose": "/service/exchange-spacetime/exchange-events/timeline"
+    },
+    {
+      "endpoint": "GET /service/exchange-spacetime/exchange-events/transaction-chain",
+      "purpose": "只读交易链装配（Task 5）：caseId 案件守卫 + canonical/RLS 两段交集；边类型严格 fact|candidate|confirmed；gaps 缺口（输入不完整）；provenance 来源回跳（SourceArtifact→ContentFragment→ExtractionRun→MappingDecision→ExchangeFact）+ 修正失效读面（basis-changed/replacementId）"
+    },
+    {
+      "endpoint": "POST /service/exchange-spacetime/exchange-events/location-backfills",
+      "purpose": "批量补定位（EPI-P1-04）：缺场所 canonical 事件按来源策略（subject-nearest/place-frequency）计算候选，逐行记录来源与置信度，只补空场所；预演不回写；运行落 zc_id_oper-action_prj（LB- 码）"
+    },
+    {
+      "endpoint": "GET /service/exchange-spacetime/exchange-events/location-backfills/{id}",
+      "purpose": "读取批量补定位批次与逐行结果（创建者或 location_backfills 可见集；不可见/不存在统一 404）"
+    },
+    {
+      "endpoint": "POST /service/exchange-spacetime/exchange-events/location-backfills/{id}/review",
+      "purpose": "批量补定位待复核行批准/驳回：批准只补空场所（并发已补记 conflict），驳回记 rejected 并追加批次审计"
+    }
+  ]
+}

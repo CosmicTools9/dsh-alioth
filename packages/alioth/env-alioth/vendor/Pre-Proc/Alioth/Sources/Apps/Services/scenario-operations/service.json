@@ -1,0 +1,755 @@
+{
+  "id": "scenario-operations",
+  "namespace": "Alioth",
+  "version": "0.1.0",
+  "domain": "想定作战（C4KISR 闭环）",
+  "layer": 1,
+  "hasBackend": true,
+  "hasFrontend": false,
+  "factors": [],
+  "dtoDependencies": [
+    {
+      "service": "investigation-case",
+      "refs": [
+        "RiskFinding"
+      ]
+    },
+    {
+      "service": "measurement",
+      "refs": [
+        "MeasurementUnit"
+      ]
+    }
+  ],
+  "dtoExposes": {
+    "queries": [
+      "list",
+      "detail"
+    ],
+    "refs": [
+      "Scenario",
+      "ScenarioSnapshot",
+      "Target",
+      "ScenarioEvent",
+      "ReconTask",
+      "IntelProduct",
+      "IntelRequirement",
+      "IntelSource",
+      "Mission",
+      "MissionReceipt",
+      "Exchange",
+      "Observation",
+      "Assessment",
+      "LoopEvaluation",
+      "ScenarioReplay",
+      "AttritionRate",
+      "ScenarioAuditReport"
+    ]
+  },
+  "publishes": [
+    "Alioth.scenario-operations.scenario.created",
+    "Alioth.scenario-operations.scenario.guidance-updated",
+    "Alioth.scenario-operations.target.created",
+    "Alioth.scenario-operations.scenario-event.created",
+    "Alioth.scenario-operations.recon-task.created",
+    "Alioth.scenario-operations.recon-report.created",
+    "Alioth.scenario-operations.intel-product.created",
+    "Alioth.scenario-operations.intel-requirement.created",
+    "Alioth.scenario-operations.mission.created",
+    "Alioth.scenario-operations.mission-receipt.created",
+    "Alioth.scenario-operations.suggestion-verdict.created",
+    "Alioth.scenario-operations.exchange.created",
+    "Alioth.scenario-operations.exchange.evaluated",
+    "Alioth.scenario-operations.observation.created",
+    "Alioth.scenario-operations.assessment.created",
+    "Alioth.scenario-operations.scenario-snapshot.created",
+    "Alioth.scenario-operations.scenario-replay.exported"
+  ],
+  "subscribes": [],
+  "services": [
+    {
+      "operationId": "scenario.list",
+      "endpoint": "GET /service/scenario-operations/scenarios",
+      "handler": "crud_list<Scenario>",
+      "input": "ListQuery",
+      "output": "PaginatedResponse<Scenario>",
+      "outputContractRef": "Scenario"
+    },
+    {
+      "operationId": "scenario.create",
+      "endpoint": "POST /service/scenario-operations/scenarios",
+      "handler": "create_scenario",
+      "input": "CreateScenarioRequest",
+      "output": "Scenario",
+      "outputContractRef": "Scenario"
+    },
+    {
+      "operationId": "scenario.guidance.get",
+      "endpoint": "GET /service/scenario-operations/scenarios/{id}/guidance",
+      "handler": "get_guidance",
+      "input": "scenarioId",
+      "output": "ScenarioGuidance",
+      "outputContractRef": "Scenario"
+    },
+    {
+      "operationId": "scenario.guidance.put",
+      "endpoint": "PUT /service/scenario-operations/scenarios/{id}/guidance",
+      "handler": "update_guidance",
+      "input": "GuidanceInput",
+      "output": "ScenarioGuidance",
+      "outputContractRef": "Scenario"
+    },
+    {
+      "operationId": "scenario.control.get",
+      "endpoint": "GET /service/scenario-operations/scenarios/control",
+      "handler": "get_control",
+      "input": "none",
+      "output": "ScenarioControlEnvelope",
+      "outputContractRef": "Scenario"
+    },
+    {
+      "operationId": "scenario.control.put",
+      "endpoint": "PUT /service/scenario-operations/scenarios/control",
+      "handler": "update_control",
+      "input": "ScenarioControlInput",
+      "output": "ScenarioControlEnvelope",
+      "outputContractRef": "Scenario"
+    },
+    {
+      "operationId": "target.create",
+      "endpoint": "POST /service/scenario-operations/targets",
+      "handler": "create_target",
+      "input": "CreateTargetRequest",
+      "output": "Target",
+      "outputContractRef": "Target"
+    },
+    {
+      "operationId": "target.domains",
+      "endpoint": "GET /service/scenario-operations/targets/{id}/domains",
+      "handler": "target_domains",
+      "input": "targetId",
+      "output": "DomainResolution",
+      "outputContractRef": "Target"
+    },
+    {
+      "operationId": "mission.receipt.create",
+      "endpoint": "POST /service/scenario-operations/missions/{id}/receipts",
+      "handler": "create_receipt",
+      "input": "ReceiptBody",
+      "output": "MissionReceipt",
+      "outputContractRef": "Mission"
+    },
+    {
+      "operationId": "mission.receipt.createForMission",
+      "endpoint": "POST /service/scenario-operations/mission-receipts",
+      "handler": "create_mission_receipt",
+      "input": "CreateMissionReceiptBody",
+      "output": "MissionReceipt",
+      "outputContractRef": "Mission"
+    },
+    {
+      "operationId": "mission.suggestion-verdict.list",
+      "endpoint": "GET /service/scenario-operations/missions/{id}/suggestion-verdicts",
+      "handler": "list_suggestion_verdicts",
+      "input": "missionId",
+      "output": "SuggestionVerdict[]",
+      "outputContractRef": "Mission"
+    },
+    {
+      "operationId": "mission.suggestion-verdict.create",
+      "endpoint": "POST /service/scenario-operations/missions/{id}/suggestion-verdicts",
+      "handler": "create_suggestion_verdict",
+      "input": "SuggestionVerdictInput",
+      "output": "SuggestionVerdict",
+      "outputContractRef": "Mission"
+    },
+    {
+      "operationId": "recon.report.create",
+      "endpoint": "POST /service/scenario-operations/recon-tasks/{id}/reports",
+      "handler": "create_recon_report",
+      "input": "ReportBody",
+      "output": "ReconReport",
+      "outputContractRef": "ReconTask"
+    },
+    {
+      "operationId": "assessment.create",
+      "endpoint": "POST /service/scenario-operations/assessments",
+      "handler": "create_assessment",
+      "input": "AssessmentBody",
+      "output": "Assessment",
+      "outputContractRef": "AssessmentRecord"
+    },
+    {
+      "operationId": "loop.evaluate",
+      "endpoint": "POST /service/scenario-operations/loop-evaluations",
+      "handler": "create_loop_evaluation",
+      "input": "LoopEvalBody",
+      "output": "LoopEvaluation",
+      "outputContractRef": "LoopEvaluationRecord"
+    },
+    {
+      "operationId": "scenario.snapshot.create",
+      "endpoint": "POST /service/scenario-operations/scenarios/{id}/snapshots",
+      "handler": "create_snapshot",
+      "input": "scenarioId",
+      "output": "ScenarioSnapshot",
+      "outputContractRef": "Scenario"
+    },
+    {
+      "operationId": "scenario.snapshot.diff",
+      "endpoint": "GET /service/scenario-operations/scenarios/{id}/snapshot-diff",
+      "handler": "snapshot_diff",
+      "input": "from,to",
+      "output": "SnapshotDiff",
+      "outputContractRef": "Scenario"
+    },
+    {
+      "operationId": "scenario.replay.export",
+      "endpoint": "POST /service/scenario-operations/scenarios/{id}/replay-export",
+      "handler": "export_replay",
+      "input": "scenarioId",
+      "output": "ReplayPackage",
+      "outputContractRef": "Scenario"
+    },
+    {
+      "operationId": "scenario.replay.view",
+      "endpoint": "GET /service/scenario-operations/replays/{id}",
+      "handler": "get_replay",
+      "input": "replayId",
+      "output": "ReplayView",
+      "outputContractRef": "ReplayRecord"
+    },
+    {
+      "operationId": "scenario.audit.list",
+      "endpoint": "GET /service/scenario-operations/scenarios/{id}/audit",
+      "handler": "get_scenario_audit",
+      "input": "ScenarioAuditQuery",
+      "output": "ScenarioAuditReport",
+      "outputContractRef": "ScenarioAuditReport"
+    },
+    {
+      "operationId": "scenario.events.stream",
+      "endpoint": "GET /service/scenario-operations/scenario-events/stream",
+      "handler": "stream",
+      "input": "after",
+      "output": "text/event-stream",
+      "outputContractRef": "ScenarioEvent"
+    },
+    {
+      "operationId": "exchange.loop-status",
+      "endpoint": "GET /service/scenario-operations/exchanges/loop-status",
+      "handler": "exchange_loop_status",
+      "input": "ids",
+      "output": "LoopStatusBatch",
+      "outputContractRef": "ExchangeRecord"
+    },
+    {
+      "operationId": "intel-product.sources",
+      "endpoint": "GET /service/scenario-operations/intel-products/{id}/sources",
+      "handler": "get_intel_product_sources",
+      "input": "productId",
+      "output": "IntelSourceSummaries",
+      "outputContractRef": "IntelProduct"
+    },
+    {
+      "operationId": "intel-product.missions",
+      "endpoint": "GET /service/scenario-operations/intel-products/{id}/missions",
+      "handler": "get_intel_product_missions",
+      "input": "productId",
+      "output": "IntelLinkedMissions",
+      "outputContractRef": "Mission"
+    },
+    {
+      "operationId": "scenario.events.list",
+      "endpoint": "GET /service/scenario-operations/scenario-events",
+      "handler": "list_scenario_events_typed",
+      "input": "scenarioId,page,pageSize,search",
+      "output": "PaginatedResponse<ScenarioEvent> occurredAt desc",
+      "outputContractRef": "ScenarioEvent"
+    },
+    {
+      "operationId": "target.list",
+      "endpoint": "GET /service/scenario-operations/targets",
+      "handler": "list_targets_typed",
+      "input": "scenarioId,status,page,pageSize,search",
+      "output": "PaginatedResponse<Target> occurredAt desc",
+      "outputContractRef": "Target"
+    },
+    {
+      "operationId": "mission.list",
+      "endpoint": "GET /service/scenario-operations/missions",
+      "handler": "list_missions_typed",
+      "input": "scenarioId,page,pageSize,search",
+      "output": "PaginatedResponse<Mission> occurredAt desc",
+      "outputContractRef": "Mission"
+    },
+    {
+      "operationId": "intel-product.list",
+      "endpoint": "GET /service/scenario-operations/intel-products",
+      "handler": "list_intel_products_typed",
+      "input": "scenarioId,page,pageSize,search",
+      "output": "PaginatedResponse<IntelProduct> occurredAt desc",
+      "outputContractRef": "IntelProduct"
+    },
+    {
+      "operationId": "exchange.list",
+      "endpoint": "GET /service/scenario-operations/exchanges",
+      "handler": "list_exchanges_typed",
+      "input": "scenarioId,page,pageSize,search",
+      "output": "PaginatedResponse<Exchange> occurredAt desc",
+      "outputContractRef": "ExchangeRecord"
+    },
+    {
+      "operationId": "observation.list",
+      "endpoint": "GET /service/scenario-operations/observations",
+      "handler": "list_observations_typed",
+      "input": "scenarioId,exchangeId,targetId,page,pageSize,search",
+      "output": "PaginatedResponse<Observation> observedAt desc",
+      "outputContractRef": "Observation"
+    },
+    {
+      "operationId": "attrition-rate.list",
+      "endpoint": "GET /service/scenario-operations/attrition-rates",
+      "handler": "list_attrition_rates",
+      "input": "none",
+      "output": "AttritionRate[]",
+      "outputContractRef": "AttritionRate"
+    },
+    {
+      "operationId": "recon-report.list",
+      "endpoint": "GET /service/scenario-operations/recon-reports",
+      "handler": "list_recon_reports",
+      "input": "scenarioId,page,pageSize,search",
+      "output": "PaginatedResponse<ReconReportRecord> occurredAt desc",
+      "outputContractRef": "ReconReportRecord"
+    },
+    {
+      "operationId": "intel-requirement.list",
+      "endpoint": "GET /service/scenario-operations/intel-requirements",
+      "handler": "list_intel_requirements_typed",
+      "input": "scenarioId,page,pageSize,search",
+      "output": "PaginatedResponse<IntelRequirement> created_at desc",
+      "outputContractRef": "IntelRequirement"
+    },
+    {
+      "operationId": "intel-requirement.create",
+      "endpoint": "POST /service/scenario-operations/intel-requirements",
+      "handler": "create_intel_requirement",
+      "input": "CreateIntelRequirementRequest",
+      "output": "IntelRequirement",
+      "outputContractRef": "IntelRequirement"
+    },
+    {
+      "operationId": "intel-requirement.get",
+      "endpoint": "GET /service/scenario-operations/intel-requirements/{id}",
+      "handler": "get_intel_requirement",
+      "input": "requirementId",
+      "output": "IntelRequirement (taskIds/productIds)",
+      "outputContractRef": "IntelRequirement"
+    },
+    {
+      "endpoint": "GET /service/scenario-operations/recon-tasks",
+      "purpose": "侦察任务列表（想定隔离）"
+    },
+    {
+      "endpoint": "POST /service/scenario-operations/recon-tasks",
+      "purpose": "创建侦察任务"
+    },
+    {
+      "endpoint": "GET /service/scenario-operations/recon-tasks/{id}",
+      "purpose": "侦察任务详情"
+    },
+    {
+      "endpoint": "PUT /service/scenario-operations/recon-tasks/{id}",
+      "purpose": "更新侦察任务"
+    },
+    {
+      "endpoint": "GET /service/scenario-operations/military/overview",
+      "purpose": "军事概览（想定聚合）"
+    },
+    {
+      "endpoint": "PUT /service/scenario-operations/missions/{id}/annotations",
+      "purpose": "更新任务标注"
+    },
+    {
+      "endpoint": "PUT /service/scenario-operations/observations/{id}/voice/transcript",
+      "purpose": "更新观测语音转写"
+    },
+    {
+      "endpoint": "GET /service/scenario-operations/observations/{id}/voice",
+      "purpose": "读取观测语音"
+    },
+    {
+      "endpoint": "POST /service/scenario-operations/observations/fusion/decisions",
+      "purpose": "记录观测融合决策"
+    },
+    {
+      "endpoint": "GET /service/scenario-operations/observations/fusion",
+      "purpose": "读取观测融合结果"
+    },
+    {
+      "endpoint": "GET /service/scenario-operations/scenario-snapshots/{id}",
+      "purpose": "想定快照详情"
+    }
+  ],
+  "ontology": {
+    "coordinates": {
+      "scene": {
+        "code": "CA"
+      },
+      "factor": {
+        "code": "FBD"
+      },
+      "function": {
+        "code": "↓_EX"
+      }
+    },
+    "entities": [
+      {
+        "name": "Scenario",
+        "table": "isahl.zc_id_plan",
+        "inherits": "isahl.zc_id_version",
+        "coordinates": {
+          "scene": {
+            "code": "CA",
+            "id": "24275623599846579"
+          },
+          "factor": {
+            "code": "FBD",
+            "id": "23818041116715608"
+          },
+          "function": {
+            "code": "↓_EX",
+            "id": "24001565892686375"
+          }
+        },
+        "partition": "code LIKE 'C4D-SCN%'",
+        "notes": "想定边界；五域上级链与直接值落 exclude.c4d。"
+      },
+      {
+        "name": "ScenarioSnapshot",
+        "table": "isahl.zc_id_stor-plc-url",
+        "inherits": [
+          "isahl.zc_id_stor-data",
+          "isahl.zc_id_stor-place"
+        ],
+        "coordinates": {
+          "scene": {
+            "code": "CA",
+            "id": "24275623599846579"
+          },
+          "factor": {
+            "code": "FBD",
+            "id": "23818041116715608"
+          },
+          "function": {
+            "code": "↓_EX",
+            "id": "24001565892686375"
+          }
+        },
+        "partition": "code LIKE 'C4D-SNP%'",
+        "notes": "快照 JSON 载荷落 zc_id_even-log 的 C4D-SNPP 行（timeline.c4d）；快照行 url 指向载荷行 id，ak_attachment 保持 bigint[] 文件引用。"
+      },
+      {
+        "name": "Target",
+        "table": "isahl.zc_id_prod-material-made",
+        "inherits": "isahl.zc_id_prod-made",
+        "coordinates": {
+          "scene": {
+            "code": "CA",
+            "id": "24275623599846579"
+          },
+          "factor": {
+            "code": "FBD",
+            "id": "23818041116715608"
+          },
+          "function": {
+            "code": "↓_EX",
+            "id": "24001565892686375"
+          }
+        },
+        "partition": "code LIKE 'C4D-TGT%'",
+        "notes": "场景/父目标/五域/阶段落 timeline.c4d。"
+      },
+      {
+        "name": "ScenarioEvent",
+        "table": "isahl.zc_id_even-log",
+        "inherits": "isahl.zc_id_event",
+        "coordinates": {
+          "scene": {
+            "code": "CA",
+            "id": "24275623599846579"
+          },
+          "factor": {
+            "code": "FBD",
+            "id": "23818041116715608"
+          },
+          "function": {
+            "code": "↓_EX",
+            "id": "24001565892686375"
+          }
+        },
+        "partition": "code LIKE 'C4D-EVT%'",
+        "notes": "时间锚 occurredAt 在 timeline.c4d；避开 canonical TX/FHC/↓_EP。"
+      },
+      {
+        "name": "ReconTask",
+        "table": "isahl.zc_id_task-commission",
+        "inherits": "isahl.zc_id_task",
+        "coordinates": {
+          "scene": {
+            "code": "CA",
+            "id": "24275623599846579"
+          },
+          "factor": {
+            "code": "FBD",
+            "id": "23818041116715608"
+          },
+          "function": {
+            "code": "↓_EX",
+            "id": "24001565892686375"
+          }
+        },
+        "partition": "code LIKE 'C4D-RCN%'",
+        "notes": "侦察申请/授权/执行/回报。"
+      },
+      {
+        "name": "IntelProduct",
+        "table": "isahl.zc_id_prod-conclusion",
+        "inherits": [
+          "isahl.zc_id_prod-combine",
+          "isahl.zc_id_prod-data"
+        ],
+        "coordinates": {
+          "scene": {
+            "code": "CA",
+            "id": "24275623599846579"
+          },
+          "factor": {
+            "code": "FBD",
+            "id": "23818041116715608"
+          },
+          "function": {
+            "code": "↓_EX",
+            "id": "24001565892686375"
+          }
+        },
+        "partition": "code LIKE 'C4D-INT%'",
+        "notes": "整编结论；来源数由 C4D-SRC 桥派生。"
+      },
+      {
+        "name": "IntelRequirement",
+        "table": "isahl.zc_id_mili-observation",
+        "inherits": [
+          "isahl.zc_id_military",
+          "isahl.zc_id_event"
+        ],
+        "coordinates": {
+          "scene": {
+            "code": "CI",
+            "id": "26177105954910448"
+          },
+          "factor": {
+            "code": "FBI",
+            "id": "25614156001489137"
+          },
+          "function": {
+            "code": "↑_IQ",
+            "id": "25895630978199795"
+          }
+        },
+        "partition": "code LIKE 'C4D-REQ%'",
+        "notes": "PIR/IR 行投影；类目 ck_category、结构化子域 timeline.c4d，_f_/_t_ 由 dk_function 派生。"
+      },
+      {
+        "name": "IntelSource",
+        "table": "isahl.zc_id_event_rr_prod-obj",
+        "inherits": "isahl.zc_id_event_rr_matter",
+        "coordinates": {
+          "scene": {
+            "code": "CA",
+            "id": "24275623599846579"
+          },
+          "factor": {
+            "code": "FBD",
+            "id": "23818041116715608"
+          },
+          "function": {
+            "code": "↓_EX",
+            "id": "24001565892686375"
+          }
+        },
+        "partition": "code LIKE 'C4D-SRC%'",
+        "notes": "left=产品，right=来源事件。"
+      },
+      {
+        "name": "Mission",
+        "table": "isahl.zc_id_oper-action_prj",
+        "inherits": "isahl.zc_id_operation",
+        "coordinates": {
+          "scene": {
+            "code": "CA",
+            "id": "24275623599846579"
+          },
+          "factor": {
+            "code": "FBD",
+            "id": "23818041116715608"
+          },
+          "function": {
+            "code": "↓_EX",
+            "id": "24001565892686375"
+          }
+        },
+        "partition": "code LIKE 'C4D-MSN%'",
+        "notes": "状态/引用/校验输入落 meta.c4d。"
+      },
+      {
+        "name": "MissionReceipt",
+        "table": "isahl.zc_id_even-log",
+        "inherits": "isahl.zc_id_event",
+        "coordinates": {
+          "scene": {
+            "code": "CA",
+            "id": "24275623599846579"
+          },
+          "factor": {
+            "code": "FBD",
+            "id": "23818041116715608"
+          },
+          "function": {
+            "code": "↓_EX",
+            "id": "24001565892686375"
+          }
+        },
+        "partition": "code = 'C4D-RCPT'",
+        "notes": "回执事件行 + zc_id_operation_rr_event 桥。"
+      },
+      {
+        "name": "Exchange",
+        "table": "isahl.zc_id_even-log",
+        "inherits": "isahl.zc_id_event",
+        "coordinates": {
+          "scene": {
+            "code": "CA",
+            "id": "24275623599846579"
+          },
+          "factor": {
+            "code": "FBD",
+            "id": "23818041116715608"
+          },
+          "function": {
+            "code": "↓_EX",
+            "id": "24001565892686375"
+          }
+        },
+        "partition": "code LIKE 'C4D-EXC%'",
+        "notes": "行动/预期量落 timeline.c4d；回环状态服务端派生。"
+      },
+      {
+        "name": "Observation",
+        "table": "isahl.zc_id_oper-observe_prj",
+        "inherits": "isahl.zc_id_operation",
+        "coordinates": {
+          "scene": {
+            "code": "CA",
+            "id": "24275623599846579"
+          },
+          "factor": {
+            "code": "FBD",
+            "id": "23818041116715608"
+          },
+          "function": {
+            "code": "↓_EX",
+            "id": "24001565892686375"
+          }
+        },
+        "partition": "code LIKE 'C4D-OBS%'",
+        "notes": "实际回传量/来源/质量落 meta.c4d。"
+      },
+      {
+        "name": "ReconReport",
+        "table": "isahl.zc_id_even-log",
+        "inherits": "isahl.zc_id_event",
+        "coordinates": {
+          "scene": {
+            "code": "CA",
+            "id": "24275623599846579"
+          },
+          "factor": {
+            "code": "FBD",
+            "id": "23818041116715608"
+          },
+          "function": {
+            "code": "↓_EX",
+            "id": "24001565892686375"
+          }
+        },
+        "partition": "code LIKE 'C4D-RPT%'",
+        "notes": "原始回报行；与整编结论分离。"
+      },
+      {
+        "name": "Assessment",
+        "table": "isahl.zc_id_even-log",
+        "inherits": "isahl.zc_id_event",
+        "coordinates": {
+          "scene": {
+            "code": "CA",
+            "id": "24275623599846579"
+          },
+          "factor": {
+            "code": "FBD",
+            "id": "23818041116715608"
+          },
+          "function": {
+            "code": "↓_EX",
+            "id": "24001565892686375"
+          }
+        },
+        "partition": "code = 'C4D-DEC'",
+        "notes": "决策行（闭环/补正/重新筹划）。效果标量叶在 alioth_test 缺失 ⇒ 带 effects 的评估 fail-closed。"
+      },
+      {
+        "name": "LoopEvaluation",
+        "table": "isahl.zc_id_even-log",
+        "inherits": "isahl.zc_id_event",
+        "coordinates": {
+          "scene": {
+            "code": "CA",
+            "id": "24275623599846579"
+          },
+          "factor": {
+            "code": "FBD",
+            "id": "23818041116715608"
+          },
+          "function": {
+            "code": "↓_EX",
+            "id": "24001565892686375"
+          }
+        },
+        "partition": "code = 'C4D-LPE'",
+        "notes": "服务端重校验结果行。"
+      },
+      {
+        "name": "ScenarioReplay",
+        "table": "isahl.zc_id_even-log",
+        "inherits": "isahl.zc_id_event",
+        "coordinates": {
+          "scene": {
+            "code": "CA",
+            "id": "24275623599846579"
+          },
+          "factor": {
+            "code": "FBD",
+            "id": "23818041116715608"
+          },
+          "function": {
+            "code": "↓_EX",
+            "id": "24001565892686375"
+          }
+        },
+        "partition": "code = 'C4D-RPL'",
+        "notes": "全链 JSON 回放包（只读视图）。"
+      }
+    ]
+  }
+}

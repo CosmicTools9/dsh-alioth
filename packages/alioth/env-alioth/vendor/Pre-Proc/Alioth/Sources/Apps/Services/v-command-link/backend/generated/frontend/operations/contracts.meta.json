@@ -1,0 +1,85 @@
+{
+  "contractsSha256": "5ab5c22578ca9fd08ff44999e81f88031732d9b9595edf759d42c818b6e58381",
+  "declarations": [
+    {
+      "confirmation": null,
+      "endpoint": "GET /service/v-command-link/discovery",
+      "handler": "discovery",
+      "inputContractRef": null,
+      "operationId": "v-command-link.discovery",
+      "outputContractRef": "DiscoveryInfo"
+    },
+    {
+      "confirmation": null,
+      "endpoint": "GET /service/v-command-link/events",
+      "handler": "events",
+      "inputContractRef": null,
+      "operationId": "v-command-link.events",
+      "outputContractRef": "LinkEventList"
+    },
+    {
+      "confirmation": null,
+      "endpoint": "GET /service/v-command-link/seats",
+      "handler": "seats",
+      "inputContractRef": null,
+      "operationId": "v-command-link.seats",
+      "outputContractRef": "SeatPresenceList"
+    },
+    {
+      "confirmation": null,
+      "endpoint": "POST /service/v-command-link/seats/presence",
+      "handler": "report_presence",
+      "inputContractRef": null,
+      "operationId": "v-command-link.seats.presence",
+      "outputContractRef": "SeatPresence"
+    },
+    {
+      "confirmation": null,
+      "endpoint": "GET /service/v-command-link/status",
+      "handler": "status",
+      "inputContractRef": null,
+      "operationId": "v-command-link.status",
+      "outputContractRef": "LinkStatus"
+    },
+    {
+      "confirmation": null,
+      "endpoint": "GET /service/v-command-link/stream",
+      "handler": "stream",
+      "inputContractRef": null,
+      "operationId": "v-command-link.stream",
+      "outputContractRef": "SseStream"
+    }
+  ],
+  "schema": 1,
+  "serviceJsonSha256": "d9873414fb77b7e78510f221baf07e3a5eb8e532e8e035d31b5366ab4786679d",
+  "sources": [
+    {
+      "path": "backend/src/config.rs",
+      "sha256": "1ddb5304e92447d4114648d102c18d662cefcbdd9549cbd1488f355e677c82d0"
+    },
+    {
+      "path": "backend/src/discovery.rs",
+      "sha256": "f22ca61009de73c1e5fc57d91fc949ab4b11dc005f161bb41863144c4b76b149"
+    },
+    {
+      "path": "backend/src/handlers/mod.rs",
+      "sha256": "99d48c724cb6fd728b104f1f50a798b8859d5df162b8dd0dac7d91a51a97a76e"
+    },
+    {
+      "path": "backend/src/lib.rs",
+      "sha256": "8bd995783f4bbf3f65550ff84874e84c7a7b46db34eee5c87e4e72632a14c9fe"
+    },
+    {
+      "path": "backend/src/mqtt.rs",
+      "sha256": "f46d7591ad78d83235add1c44d39e04a0094bd7bdf9930258078209deadc4904"
+    },
+    {
+      "path": "backend/src/mqtt_codec.rs",
+      "sha256": "015652c018ebc815514dc1ff4b5d29efbd8bd45ab311b7020e8f952095b90657"
+    },
+    {
+      "path": "backend/src/state.rs",
+      "sha256": "103f2712a5fb43567ee82c24adeeaacf0ebeb1cab032a1d93f51950a3f4c91fa"
+    }
+  ]
+}

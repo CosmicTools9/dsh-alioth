@@ -1,0 +1,113 @@
+{
+  "id": "terminal-management",
+  "namespace": "Alioth",
+  "version": "0.1.0",
+  "domain": "席位终端台账与 R-Chess 运维",
+  "layer": 2,
+  "hasBackend": true,
+  "hasFrontend": false,
+  "backendCrate": "alioth-service-terminal-management",
+  "factors": [],
+  "dtoDependencies": [],
+  "dtoExposes": {
+    "queries": [],
+    "refs": []
+  },
+  "publishes": [],
+  "subscribes": [],
+  "services": [
+    {
+      "operationId": "terminal.list",
+      "endpoint": "GET /service/terminal-management/terminals",
+      "handler": "list_terminals",
+      "outputContractRef": "TerminalListResponse",
+      "input": null,
+      "output": "TerminalListResponse",
+      "purpose": "席位终端台账列表（只读 zc_id_device，含叶表账号/证书摘要）"
+    },
+    {
+      "operationId": "terminal.create",
+      "endpoint": "POST /service/terminal-management/terminals",
+      "handler": "create_terminal",
+      "inputContractRef": "CreateTerminalRequest",
+      "outputContractRef": "TerminalResponse",
+      "input": "CreateTerminalRequest",
+      "output": "TerminalResponse",
+      "purpose": "终端注册唯一入口：写 zc_id_devi-chess 叶表 + 同步 isahl_auth.auth_users（同一事务）"
+    },
+    {
+      "operationId": "terminal.get",
+      "endpoint": "GET /service/terminal-management/terminals/{id}",
+      "handler": "get_terminal",
+      "outputContractRef": "TerminalResponse",
+      "input": null,
+      "output": "TerminalResponse",
+      "purpose": "单终端详情（凭据脱敏）"
+    },
+    {
+      "operationId": "terminal.update",
+      "endpoint": "PATCH /service/terminal-management/terminals/{id}",
+      "handler": "update_terminal",
+      "inputContractRef": "UpdateTerminalRequest",
+      "outputContractRef": "TerminalResponse",
+      "input": "UpdateTerminalRequest",
+      "output": "TerminalResponse",
+      "purpose": "更新终端（基表/叶表分面写回，记录 updated_by_id）"
+    },
+    {
+      "operationId": "terminal.delete",
+      "endpoint": "DELETE /service/terminal-management/terminals/{id}",
+      "handler": "soft_delete_terminal",
+      "outputContractRef": "TerminalDeleteResponse",
+      "input": null,
+      "output": "TerminalDeleteResponse",
+      "purpose": "软删终端（基表 deleted_at/deleted_by_id，不物理删叶行）"
+    },
+    {
+      "operationId": "terminal.health",
+      "endpoint": "GET /service/terminal-management/health",
+      "handler": "service_health",
+      "outputContractRef": "HealthResponse",
+      "input": null,
+      "output": "HealthResponse",
+      "purpose": "链路 + R-Chess health/ready 代理"
+    },
+    {
+      "operationId": "terminal.topology",
+      "endpoint": "GET /service/terminal-management/topology",
+      "handler": "service_topology",
+      "outputContractRef": "TopologyResponse",
+      "input": null,
+      "output": "TopologyResponse",
+      "purpose": "R-Chess raft（需 token）+ 链路节点拓扑代理"
+    },
+    {
+      "operationId": "terminal.cluster.read",
+      "endpoint": "GET /service/terminal-management/cluster",
+      "handler": "service_cluster",
+      "outputContractRef": "ClusterResponse",
+      "input": null,
+      "output": "ClusterResponse",
+      "purpose": "R-Chess 集群/Raft 结构化视图（服务端 token 代理；无 token 显式降级）"
+    },
+    {
+      "operationId": "terminal.cluster.members",
+      "endpoint": "POST /service/terminal-management/cluster/members",
+      "handler": "cluster_member_op",
+      "inputContractRef": "MemberOpRequest",
+      "outputContractRef": "MemberOpResponse",
+      "input": "MemberOpRequest",
+      "output": "MemberOpResponse",
+      "purpose": "集群成员增删（登录主体 + 审计；broker leader-only/可达性错误透传）"
+    },
+    {
+      "operationId": "terminal.links",
+      "endpoint": "GET /service/terminal-management/links",
+      "handler": "service_links",
+      "outputContractRef": "LinksResponse",
+      "input": null,
+      "output": "LinksResponse",
+      "purpose": "v-command-link 实时席位节点"
+    }
+  ]
+}

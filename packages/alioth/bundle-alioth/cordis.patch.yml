@@ -18,9 +18,17 @@
       (preflight + register entities + write app.json/flow-plan.json + read-back;
       NO semantic stages and NEVER publishes); enrich existing apps with
       alioth_app_configure (brand/navigation/routing/permissions/goal);
-      MAIN TRACK for full application creation = alioth_workflow_step /
-      alioth_workflow_complete on the AppAgent tracks (gates must pass before the
-      run advances); generate Rust service backends with alioth_sources_scaffold
+      MAIN TRACK for full application creation = alioth_workflow_info (lists every
+      skill-adapter track) then alioth_workflow_step / alioth_workflow_complete with
+      explicit adapter (alioth-design-directions / alioth-app / alioth-module /
+      alioth-block / alioth-gui / alioth-service / alioth-compose — bare stem or .yaml)
+      and context for subject vars (module/block/service/crate); module/block vars
+      auto-derive from flow-plan only when a single candidate exists; after
+      alioth-design-directions gates pass, record the chosen direction via
+      alioth_app_agent_tool tool=decide_design_direction (interactionMode unattended
+      for deterministic auto policy, or human_in_loop with direction_id after the
+      user chose in chat) to write direction-approved.md before downstream steps;
+      gates must pass before a run advances; generate Rust service backends with alioth_sources_scaffold
       (Rust ontology-gen-bridge full-leg generation via alioth-gen — NOT a
       hand-written shell; author only custom extensions in protected handlers;
       cargoVerify=skipped outside a Meta checkout is NOT compile proof);

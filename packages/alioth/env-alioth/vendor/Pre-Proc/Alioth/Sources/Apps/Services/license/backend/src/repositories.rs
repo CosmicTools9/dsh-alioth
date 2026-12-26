@@ -316,7 +316,7 @@ impl
 
         // 坐标三元组（§6.12 声明即必须）：值经 ontology_binding 解析 code→ZUID，禁硬编码 ZUID
         let (dk_scene, dk_factor, dk_function) =
-            ontology_binding::resolve_conn(&mut *tx, ("JC", "GID", "↑_DA"))
+            ontology_binding::resolve_conn(&mut tx, ("JC", "GID", "↑_DA"))
                 .await
                 .map_err(AliothError::from)?;
         let license_id: i64 = sqlx::query_scalar(
@@ -342,7 +342,7 @@ impl
         if let Some(date_id) = date_id {
             // 坐标三元组（§6.12 声明即必须）：值经 ontology_binding 解析 code→ZUID，禁硬编码 ZUID
             let (dk_scene, dk_factor, dk_function) =
-                ontology_binding::resolve_conn(&mut *tx, ("TX", "FJA", "↓_GG"))
+                ontology_binding::resolve_conn(&mut tx, ("TX", "FJA", "↓_GG"))
                     .await
                     .map_err(AliothError::from)?;
             sqlx::query(
@@ -362,21 +362,8 @@ impl
         }
 
         if let Some(status_id) = req.status {
-            sqlx::query(
-                r#"INSERT INTO isahl."zc_id_lifecycle_r_primary-status"
-                       (ref_left, ref_right, created_by_id)
-                   VALUES ($1, $2, $3)
-                   ON CONFLICT (ref_left) DO UPDATE
-                     SET ref_right = EXCLUDED.ref_right,
-                         deleted_at = NULL, deleted_by_id = NULL,
-                         updated_by_id = EXCLUDED.created_by_id, updated_at = NOW()"#,
-            )
-            .bind(license_id)
-            .bind(status_id)
-            .bind(user_id)
-            .execute(&mut *tx)
-            .await
-            .map_err(AliothError::from)?;
+            // 主状态桥写径（唯一通道 = common::status::upsert_status_tx；按 ref_left 原地复活/更新）
+            common::status::upsert_status_tx(&mut tx, license_id, status_id, user_id).await?;
         }
 
         tx.commit().await.map_err(AliothError::from)?;
@@ -438,7 +425,7 @@ impl
             .map_err(AliothError::from)?;
             // 坐标三元组（§6.12 声明即必须）：值经 ontology_binding 解析 code→ZUID，禁硬编码 ZUID
             let (dk_scene, dk_factor, dk_function) =
-                ontology_binding::resolve_conn(&mut *tx, ("TX", "FJA", "↓_GG"))
+                ontology_binding::resolve_conn(&mut tx, ("TX", "FJA", "↓_GG"))
                     .await
                     .map_err(AliothError::from)?;
             sqlx::query(
@@ -483,23 +470,8 @@ impl
         .map_err(AliothError::from)?;
 
         if let Some(status_id) = req.status {
-            // 一行一状态：唯一索引 ref_left 无软删谓词（软删行仍占键）——就地 upsert，
-            // 形态同 AVIC airworthiness 先例（ON CONFLICT (ref_left) DO UPDATE）
-            sqlx::query(
-                r#"INSERT INTO isahl."zc_id_lifecycle_r_primary-status"
-                       (ref_left, ref_right, created_by_id)
-                   VALUES ($1, $2, $3)
-                   ON CONFLICT (ref_left) DO UPDATE
-                     SET ref_right = EXCLUDED.ref_right,
-                         deleted_at = NULL, deleted_by_id = NULL,
-                         updated_by_id = EXCLUDED.created_by_id, updated_at = NOW()"#,
-            )
-            .bind(id)
-            .bind(status_id)
-            .bind(user_id)
-            .execute(&mut *tx)
-            .await
-            .map_err(AliothError::from)?;
+            // 主状态桥写径（唯一通道 = common::status::upsert_status_tx；按 ref_left 原地复活/更新）
+            common::status::upsert_status_tx(&mut tx, id, status_id, user_id).await?;
         }
 
         tx.commit().await.map_err(AliothError::from)?;

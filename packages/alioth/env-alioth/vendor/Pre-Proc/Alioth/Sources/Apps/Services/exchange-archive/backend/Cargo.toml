@@ -1,0 +1,43 @@
+[package]
+name = "alioth-service-exchange-archive"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+
+[dependencies]
+actix-web = { workspace = true }
+sqlx = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+chrono = { workspace = true }
+async-trait = { workspace = true }
+common = { path = "../../../../../../../Framework/backend/common" }
+# canonical 类别/谓词/形状判据的唯一来源（Task 1 Wave B2：真实 path 依赖，禁文本副本）
+alioth-service-exchange-ingest = { path = "../../exchange-ingest/backend" }
+# ext_cta_source 夹具自愈（change migrate-extraction-store-to-ext-adapter）
+alioth-service-exchange-source = { path = "../../exchange-source/backend" }
+ontology-binding = { path = "../../../../../../../Framework/backend/ontology-binding" }
+crud = { path = "../../../../../../../Framework/backend/crud" }
+# 证据包封存记录：审计项目叶写径 + 同事务 outbox（Task 9）
+audit-writer = { path = "../../../../../../../Framework/backend/audit-writer" }
+# 原件/附件字节唯一存储链（manifest/回执/spec 附件；不自建 blob 存储）
+framework-file-manager = { path = "../../../../../../../Framework/backend/file-manager" }
+# 独立证据包核验：标准 ZIP 解析与双哈希（与 exchange-ingest 同版本面）
+sha2 = "0.11"
+hex = "0.4"
+zip = "9"
+
+log = { workspace = true }
+
+[lib]
+name = "alioth_service_exchange_archive"
+path = "src/lib.rs"
+crate-type = ["lib"]
+
+[[bin]]
+name = "verify-evidence-package"
+path = "src/bin/verify_evidence_package.rs"
+
+[dev-dependencies]
+tokio = { workspace = true }

@@ -8,45 +8,41 @@ use crud::AliothRepository;
 /// 清场 zc_id_lifecycle：动态收集全部入向外键的引用集（wz_fssc.bill_check_ext /
 /// carrier_bill_audit 等扩展表随业务演进持续新增——硬编码清单必腐），只删未被引用行。
 async fn clean_lifecycle(pool: &sqlx::PgPool) {
-    sqlx::query(
-        r#"DO $$
-DECLARE
-    r record;
-BEGIN
-    CREATE TEMP TABLE IF NOT EXISTS _keep_lifecycle_ids(id bigint PRIMARY KEY);
-    TRUNCATE _keep_lifecycle_ids;
-    FOR r IN
-        SELECT c.conrelid::regclass::text AS tbl, a.attname AS col
-        FROM pg_constraint c
-        JOIN pg_attribute a ON a.attrelid = c.conrelid AND a.attnum = ANY (c.conkey)
-        WHERE c.contype = 'f' AND c.confrelid IN (
-            SELECT t.oid FROM pg_class t
-            WHERE t.oid = 'isahl.zc_id_lifecycle'::regclass
-               OR t.oid IN (
-                   WITH RECURSIVE inh AS (
-                       SELECT inhrelid FROM pg_inherits
-                       WHERE inhparent = 'isahl.zc_id_lifecycle'::regclass
-                       UNION ALL
-                       SELECT i.inhrelid FROM pg_inherits i JOIN inh ON i.inhparent = inh.inhrelid
-                   )
-                   SELECT inhrelid FROM inh
+    ::common::testing::cleanup_exec!(pool, r#"DO $$
+    DECLARE
+        r record;
+    BEGIN
+        CREATE TEMP TABLE IF NOT EXISTS _keep_lifecycle_ids(id bigint PRIMARY KEY);
+        TRUNCATE _keep_lifecycle_ids;
+        FOR r IN
+    SELECT c.conrelid::regclass::text AS tbl, a.attname AS col
+    FROM pg_constraint c
+    JOIN pg_attribute a ON a.attrelid = c.conrelid AND a.attnum = ANY (c.conkey)
+    WHERE c.contype = 'f' AND c.confrelid IN (
+        SELECT t.oid FROM pg_class t
+        WHERE t.oid = 'isahl.zc_id_lifecycle'::regclass
+           OR t.oid IN (
+               WITH RECURSIVE inh AS (
+                   SELECT inhrelid FROM pg_inherits
+                   WHERE inhparent = 'isahl.zc_id_lifecycle'::regclass
+                   UNION ALL
+                   SELECT i.inhrelid FROM pg_inherits i JOIN inh ON i.inhparent = inh.inhrelid
                )
-        )
-    LOOP
-        EXECUTE format(
-            'INSERT INTO _keep_lifecycle_ids SELECT DISTINCT s.%I FROM %s s WHERE s.%I IS NOT NULL ON CONFLICT DO NOTHING',
-            r.col, r.tbl, r.col
-        );
-    END LOOP;
-    -- 叶表定向：本测试族自持 zc_id_orga-non-banking-legal（身份叶表）——
-    -- 从族根（zc_id_lifecycle）删会连坐整族后代（law/stan-*/unit 等千表），MUST NOT。
-    DELETE FROM isahl."zc_id_orga-non-banking-legal" t
-     WHERE NOT EXISTS (SELECT 1 FROM _keep_lifecycle_ids k WHERE k.id = t.id);
-    DROP TABLE _keep_lifecycle_ids;
-END $$"#,
+               SELECT inhrelid FROM inh
+           )
     )
-    .execute(pool)
-    .await
+        LOOP
+    EXECUTE format(
+        'INSERT INTO _keep_lifecycle_ids SELECT DISTINCT s.%I FROM %s s WHERE s.%I IS NOT NULL ON CONFLICT DO NOTHING',
+        r.col, r.tbl, r.col
+    );
+        END LOOP;
+        -- 叶表定向：本测试族自持 zc_id_orga-non-banking-legal（身份叶表）——
+        -- 从族根（zc_id_lifecycle）删会连坐整族后代（law/stan-*/unit 等千表），MUST NOT。
+        DELETE FROM isahl."zc_id_orga-non-banking-legal" t
+         WHERE NOT EXISTS (SELECT 1 FROM _keep_lifecycle_ids k WHERE k.id = t.id);
+        DROP TABLE _keep_lifecycle_ids;
+    END $$"#)
     .expect("clean lifecycle");
 }
 
@@ -66,12 +62,16 @@ async fn identity_list_with_rls() {
 
     let query = common::data::ListQuery {
         page: 1,
-        page_size: 10,
+        // 共享库 350+ 行且维度字典行 id（2e18 段）恒大于新插 zuid 行 ⇒ 排序 trick 无效，
+        // 全量取一页定位（总行数 < 400）
+        page_size: 400,
         filter_field: None,
         filter_op: None,
         filter_value: None,
-        sort_field: None,
-        sort_order: None,
+        // 共享库 350+ 行：默认排序下新插种子不在第 1 页 ⇒ 按 id 倒序取最新行
+        sort_field: Some("id".to_string()),
+        sort_order: Some("desc".to_string()),
+        search: None,
     };
 
     let all = repo.list_with_rls(&query, None, None).await.unwrap();
@@ -123,12 +123,14 @@ async fn identity_list_with_null_notice_record() {
     let repo = identity_org::repository::IdentityRepository::from(pool.clone());
     let query = common::data::ListQuery {
         page: 1,
-        page_size: 10,
+        // 维度字典行 id（2e18 段）恒大于新插 zuid 行 ⇒ 排序 trick 无效，全量取一页定位
+        page_size: 400,
         filter_field: None,
         filter_op: None,
         filter_value: None,
         sort_field: None,
         sort_order: None,
+        search: None,
     };
 
     let all = repo.list_with_rls(&query, None, None).await.unwrap();

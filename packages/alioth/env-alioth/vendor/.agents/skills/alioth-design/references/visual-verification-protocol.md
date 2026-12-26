@@ -1,25 +1,41 @@
 # Visual Verification Protocol — 结构化截图评分框架
 
-> 本协议为 AliothStudio 所有 Track 2 前端校准提供统一的截图评分标准。
+> 本协议为 AliothStudio **原型设计报告（`evidence_kind=design`，设计侧）** 提供统一的截图评分标准；前端实现回归证据（真实前端运行面操作断言 + 必要 API/状态交叉核对）与确认路由见 §0 及 `.omp/rules/frontend-visual-verify.md`。
 > 各技能（alioth-design / alioth-block）按上下文适配参考源、评分权重和截图清单。
 >
 > **平台前提**：截图链路 = `scripts/visual-verify.ts` → `ego-browser`。两条 host 线（macOS app runtime / Linux 上游 ego-lite rootless host）**同引擎**（ego 自带 Chromium + CDP；非 ego 引擎被门禁 `check-browser-tool-unification.ts` 全仓禁止），消费方统一经适配层 `scripts/lib/ego-cli.{ts,sh}` + `egoCompatPrelude()` ⇒ 两线均可执行本协议。例外 = 社区 fork `iagogfe/ego-lite-linux` v0.2.0（备选线、已非活体）：无 flat helpers ⇒ 探活失败、只落 `*-report.degraded.json`，该线 MUST 指向 macOS 侧 ego。判据与配方 = `.agents/skills/ego-browser/SKILL.md` §平台差异：Linux。
 
-## 1. 核心工作流
+## 0. 证据分层与适用面（MUST）
+
+契约正本 = `docs/specs/DESIGN_CONTRACT_SPEC.md` DC-6 / DC-9。本协议消费方的硬边界：
+
+| 证据 | 生成/获取 | 能证明 | 不能替代 |
+| --- | --- | --- | --- |
+| **原型设计报告**（`a-/m-/b-v{N}-report.json`，`evidence_kind=design`） | `visual-verify.ts verify <proto>` + `check-visual-verify.ts <proto>` | 原型产物本身的三档渲染、布局信号与原型内交互 | 前端实现已存在/已对齐/功能已完成；真实后端/DB 持久化 |
+| **实现证据**（`evidence_kind=implementation`，路径含 `implementation`） | 真实前端运行面（dev server 含 `/@vite/client` 或 `Deploy/{ns}/frontend`；禁止共享 `Gateway/frontend/dist` preview / vite preview `/assets/index-*.js`）的浏览器操作断言 + 截图/console + 必要的 API/状态交叉核对 | 实装页面在真实数据/路由/权限/写读径下的呈现与业务流程 | 未测维度；真实后端/DB 状态（需另附 API/状态核对） |
+
+- **设计报告 freshness 只对原型源/构建指纹负责，不对 `frontend/src` mtime 负责**；只有原型源变更并重建后才允许刷新设计报告。改完 `frontend/src` 后仅对旧原型重跑 `visual-verify.ts verify` 得到 100 分，不得表述为「业务功能已实现/已对齐」，也不得作为实现证据。
+- `visual-verify.ts verify` 的 smoke-test 分数是原型渲染冒烟（`evaluation_method='smoke-test'`），不是真实视觉评估；未测维度（Color/Interactive/Content 为 `null`）记 `Not verified`，由人工/浏览器证据承担。
+- 确认**设计稿**打开最新重建并校验的原型；确认**实施结果/代码改动** MUST 打开实装面（dev/发布应用），原型仅作补充参考；禁止把旧原型当实施结果交付确认。
+- `check-prototype-drift.ts` 的 `comparable:false` 与 `audit-field-coverage.ts` 的 `skipped` 只能记 `Not verified / N/A(不可比)`，不得写成通过或已对齐。
+
+## 1. 核心工作流（设计报告口径）
+
+> 下列工作流针对**原型设计报告**；实现回归证据不走「对旧原型跑 verify」——见 §0 与 `.omp/rules/frontend-visual-verify.md` 执行流程。
 
 ```
-0. 生成截图计划: scripts/visual-verify.ts → 截图清单
-1. 截取原型 baseline + 实现截图（按场景帧清单）
-2. 像素叠加对比: scripts/visual-verify.ts --regions → 区域加权评分
-3. CSS 变量对比: scripts/visual-verify.ts → 变量值一致性检查
-4. 按 6 维度评分（0-100）+ 人工修正
+0. 原型源变更 → bun scripts/prototype-tool.js build <llm-tsx entry> 重建新版本产物
+1. 截取原型 baseline（按场景帧清单；设计报告绑定当前原型源/构建指纹）
+2. 像素叠加对比: scripts/visual-verify.ts --regions → 区域加权评分（目标形态，见 §10 现状说明）
+3. CSS 变量对比: scripts/visual-verify.ts → 变量值一致性检查（目标形态，见 §10 现状说明）
+4. 按 6 维度评分（0-100）+ 人工修正；null 维度记未测
 5. 加权总分 → PASS(98+) / REVISE(60-97) / FAIL(<60)　（门禁线常量 = `VISUAL_PASS_SCORE`，单一来源见 §4）
 6. REVISE/FAIL: 输出具体 mismatch + 区域/变量修复建议
-7. 修复 → 重新截图评分 → 重复直到 PASS（最多 5 轮）
-8. PASS: Track 2 完成
+7. 修复原型源 → 重建 → 重新截图评分 → 重复直到 PASS（最多 5 轮）
+8. PASS: 原型设计报告完成（不等于前端实现完成）
 ```
 
-**证据面前提（MUST）**：截图对象 MUST 是 dev server（首页含 `/@vite/client`）或 `Deploy/{ns}/frontend` 发布面；`vite preview`（首页返回 `/assets/index-*.js`）与平台共享 `Gateway/frontend/dist` MUST NOT 作为 ns 证据。判据正本 = `.omp/rules/frontend-visual-verify.md` 执行流程第 0 步。
+**实现证据面前提（MUST）**：截图/操作对象 MUST 是 dev server（首页含 `/@vite/client`）或 `Deploy/{ns}/frontend` 发布面；`vite preview`（首页返回 `/assets/index-*.js`）与平台共享 `Gateway/frontend/dist` MUST NOT 作为 ns 证据。判据正本 = `.omp/rules/frontend-visual-verify.md` 执行流程第 0 步。
 
 ## 2. 评分维度与权重
 
@@ -45,7 +61,7 @@ total = layout * 0.25 + typography * 0.15 + color * 0.15
 
 | 口径 | 触发 | 维度分来源 | 含义 |
 | --- | --- | --- | --- |
-| `smoke-test` | `bun scripts/visual-verify.ts verify <proto.html>`（自动冒烟） | 机械信号派生（`scripts/lib/layout-signals.ts` 的 `dimensionsFrom`） | 只证明「无控制台硬错误 + 无窄屏劣化」，工具自标 `Info: 非真实视觉评估` |
+| `smoke-test` | `bun scripts/visual-verify.ts verify <proto.html>`（自动冒烟） | 机械信号派生（`scripts/lib/layout-signals.ts` 的 `dimensionsFrom`） | 只证明「无控制台硬错误 + 无窄屏劣化」，工具自标 `Info: 非真实视觉评估`；**不得表述为业务功能已实现/已对齐**，也不得作为前端实现交付的唯一视觉证据 |
 | `manual` | 上表 6 维人工打分（`verify --score N` 写入该分） | 本协议 §3 细则逐维打分 | 真实视觉评估 |
 
 `smoke-test` 的维度分口径（MUST NOT 再用固定值编造）：
@@ -342,7 +358,7 @@ bun scripts/visual-verify.ts capture <url> --out <dir> --close
 > 实际旗标 = `--auto-verify --crop --ego-server-name --expect-gone --help --name --ns --out --path --profile --run-pid --score --screenshots --state --type --version`。
 > 因此本节 §10.2 / §10.3 / §10.4 描述的三项能力（`--regions`；`--extract-only` + `--impl-url`；`extract` + `compare` + `--selectors`）
 > **尚未实装**（源码零命中）⇒ 读作**目标形态**，MUST NOT 当可执行入口。
-> **当前可用形态**：原型侧 = `verify`（ego 真实采集 + 自动评分，产 `*-report.json`）；**实现侧** = `capture <impl-url> --out <dir>` 三视口截图 + 人工并排（判据未实装）。
+> **当前可用形态**：原型侧 = `verify`（ego 真实采集 + 自动评分，产 `*-report.json`，`evidence_kind=design`）；**实现侧** = `capture <impl-url> --out <dir>` 三视口截图 + 真实操作断言 + 必要 API/状态交叉核对（判据未实装自动化聚合实现报告）。实现证据独立保存（路径含 `implementation`，`evidence_kind=implementation`），MUST NOT 覆盖原型设计报告（DC-6 / DC-9.4）。
 
 ### 10.1 场景驱动截图计划（scripts/visual-verify.ts）
 

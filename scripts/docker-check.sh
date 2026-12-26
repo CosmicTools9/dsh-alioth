@@ -38,6 +38,18 @@ case "${BRIDGE_HELP}" in
   *pipeline_catalog*) echo "bridge binary OK: ${BRIDGE_BIN}" ;;
   *) echo "FAIL: bridge --help lacks pipeline_catalog contract: ${BRIDGE_HELP}"; exit 1 ;;
 esac
+ONTOLOGY_MAPPING_BIN="${ALIOTH_ONTOLOGY_MAPPING_BIN:-/opt/alioth-tools/ontology-mapping}"
+if [ ! -x "${ONTOLOGY_MAPPING_BIN}" ]; then
+  echo "FAIL: ontology-mapping gate binary is not executable at ${ONTOLOGY_MAPPING_BIN}";
+  exit 1
+fi
+echo "ontology-mapping gate binary OK: ${ONTOLOGY_MAPPING_BIN}"
+GEN_BRIDGE_BIN="${ALIOTH_GEN_BRIDGE_BIN:-/opt/alioth-bridge/ontology-gen-bridge}"
+if [ ! -x "${GEN_BRIDGE_BIN}" ]; then
+  echo "FAIL: ontology-gen-bridge binary is not executable at ${GEN_BRIDGE_BIN}";
+  exit 1
+fi
+echo "ontology-gen-bridge binary OK: ${GEN_BRIDGE_BIN}"
 echo "--- doctor (assembled fixture model source, environment PostgreSQL) ---"
 # `builtin` is retired and a container self-check must stay keyless: assemble a fixture source
 # (vendored kit + a tiny registry seed) for the check itself. A real deployment passes its own

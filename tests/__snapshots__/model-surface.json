@@ -29,7 +29,11 @@
         },
         "llmResponseFile": {
           "type": "string",
-          "description": "可选离线规划 LLM 应答文本 JSON 文件（测试/确定性回放用；缺省离线桥不调用外部 LLM，会如实报 LLM 调用失败）"
+          "description": "可选离线规划 LLM 应答文本 JSON 文件路径（与 llmResponse 互斥；缺省离线桥不调用外部 LLM，会如实报 LLM 调用失败）"
+        },
+        "llmResponse": {
+          "type": "string",
+          "description": "可选内联本体规划 LLM 应答 JSON 文本（模型直接给出 OntologyPlanning 契约 JSON；工具代写临时文件并清理，无需模型管理临时路径）"
         },
         "skipProgramGates": {
           "type": "boolean",
@@ -45,7 +49,7 @@
   },
   {
     "name": "alioth_app_agent_tool",
-    "description": "AppAgent 通用流水线工具桥（渐近披露）。action=list/describe 经 pipeline_catalog 返回白名单工具的 JSON schema；action=call 经 pipeline 调用白名单内单个工具（显式排除 publish/rollback/refresh_manifest/exec_sql/ask_user）。ok=true 仅当桥真实执行且 success=true 且未降级。",
+    "description": "AppAgent 通用流水线工具桥（渐近披露）。action=list/describe 经 pipeline_catalog 返回白名单工具的 JSON schema；action=call 经 pipeline 调用白名单内单个工具（显式排除 publish/rollback/refresh_manifest/exec_sql/ask_user）。DB 类工具经桥 --database-url 连接部署库（默认 ALIOTH_DATABASE_URL）；load_skill 由本地完整性校验知识包直接应答（离线/沙箱均可用）；decide_design_direction 支持 interactionMode（默认 direction_id 非空→human_in_loop 并绑定本会话真实最近 user/message 锚点，否则→unattended 自动策略；模型自报 user_message_id 一律剥离）。ok=true 仅当真实执行成功且未降级。",
     "parameters": {
       "type": "object",
       "properties": {
@@ -78,6 +82,14 @@
         "app": {
           "type": "string",
           "description": "可选 app code（默认 app）"
+        },
+        "interactionMode": {
+          "type": "string",
+          "description": "可选交互模式覆盖（仅 tool=decide_design_direction 消费；不在 params 内）：unattended 走确定性自动策略；human_in_loop 绑定会话真实用户消息锚点",
+          "enum": [
+            "human_in_loop",
+            "unattended"
+          ]
         }
       },
       "required": [
@@ -1568,7 +1580,7 @@
   },
   {
     "name": "alioth_workflow_complete",
-    "description": "Run the current workflow step's gates for an app (adapter alioth-app.yaml): artifact globs are checked on disk, program gates execute through the deployment runner. All gates must pass; the state machine then advances and the next step is returned. On gate failure nothing advances and every failed gate is listed.",
+    "description": "Run the current workflow step's gates for a run (default adapter alioth-app.yaml; pass the same adapter + context used for alioth_workflow_step): artifact globs are checked on disk, program gates execute through the deployment runner. All gates must pass; the state machine then advances and the next step is returned. On gate failure nothing advances and every failed gate is listed.",
     "parameters": {
       "type": "object",
       "properties": {
@@ -1579,6 +1591,15 @@
         "app": {
           "type": "string",
           "description": "App code (directory under Apps/)."
+        },
+        "adapter": {
+          "type": "string",
+          "description": "可选 skill-adapter（文件名 alioth-module.yaml 或短名 alioth-module）；省略用部署默认 adapter。全部可用 adapter 见 alioth_workflow_info。"
+        },
+        "context": {
+          "type": "object",
+          "description": "可选模板变量字典（string→string），对应 AppAgent run_skill 的 context：如 {\"module\": \"<模块id>\"} / {\"block\": \"<blockId>\"} / {\"service\": \"<服务id>\"} / {\"crate\": \"<crate 包名>\"}。未提供时 module/block 仅在 flow-plan.json 候选恰为 1 个时自动派生，否则 fail-fast 并列出候选。",
+          "additionalProperties": true
         }
       },
       "required": [
@@ -1589,15 +1610,20 @@
   },
   {
     "name": "alioth_workflow_info",
-    "description": "Introspect the AppAgent workflow definition for this deployment (adapter alioth-app.yaml): every track with its steps — instruction, allowed tools, gates — plus the runtime program allowlist. This is the sanctioned way to view the flow: NEVER read adapter or vendor files with filesystem tools. Drive the flow step by step with alioth_workflow_step / alioth_workflow_complete.",
+    "description": "Introspect AppAgent workflow definitions in this deployment: by default the configured adapter (alioth-app.yaml) plus availableAdapters listing every skill-adapters/*.yaml track; pass adapter to introspect a specific adapter (e.g. alioth-design-directions.yaml, alioth-module.yaml). Also returns the runtime program allowlist. This is the sanctioned way to view the flow: NEVER read adapter or vendor files with filesystem tools. Drive tracks step by step with alioth_workflow_step / alioth_workflow_complete.",
     "parameters": {
       "type": "object",
-      "properties": {}
+      "properties": {
+        "adapter": {
+          "type": "string",
+          "description": "可选 skill-adapter（文件名 alioth-module.yaml 或短名 alioth-module）；省略用部署默认 adapter。全部可用 adapter 见 alioth_workflow_info。"
+        }
+      }
     }
   },
   {
     "name": "alioth_workflow_step",
-    "description": "Show the current AppAgent workflow step for an app (adapter alioth-app.yaml): the step's instruction, allowed tools, and gates. Call this at the start of each step and after alioth_workflow_complete advances. A finished run returns finished=true. PROGRAMMATIC-FIRST: the instruction is context — artifact content is generated by programmatic tools (alioth_app_write / alioth_app_configure / alioth_entity_write); write_file is NOT available for artifacts. Supply structured parameters, never raw JSON.",
+    "description": "Show the current AppAgent workflow step for a run (default adapter alioth-app.yaml; pass adapter + context to drive module/block/service/gui/design-directions tracks): instruction, allowed tools, and gates. Call this at the start of each step and after alioth_workflow_complete advances. A finished run returns finished=true. PROGRAMMATIC-FIRST: artifact content is generated by programmatic tools (alioth_app_write / alioth_app_configure / alioth_entity_write / alioth_sources_scaffold); write_file is NOT available for artifacts. Supply structured parameters, never raw JSON.",
     "parameters": {
       "type": "object",
       "properties": {
@@ -1608,6 +1634,15 @@
         "app": {
           "type": "string",
           "description": "App code (directory under Apps/)."
+        },
+        "adapter": {
+          "type": "string",
+          "description": "可选 skill-adapter（文件名 alioth-module.yaml 或短名 alioth-module）；省略用部署默认 adapter。全部可用 adapter 见 alioth_workflow_info。"
+        },
+        "context": {
+          "type": "object",
+          "description": "可选模板变量字典（string→string），对应 AppAgent run_skill 的 context：如 {\"module\": \"<模块id>\"} / {\"block\": \"<blockId>\"} / {\"service\": \"<服务id>\"} / {\"crate\": \"<crate 包名>\"}。未提供时 module/block 仅在 flow-plan.json 候选恰为 1 个时自动派生，否则 fail-fast 并列出候选。",
+          "additionalProperties": true
         }
       },
       "required": [

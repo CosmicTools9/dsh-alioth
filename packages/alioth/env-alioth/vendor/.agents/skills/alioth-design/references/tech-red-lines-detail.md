@@ -1,146 +1,72 @@
 # 技术红线详细说明（参考）
 
-### 1. `const styles = {...}` 必须唯一命名
+> 适用面：**新做或本轮迭代**的 Web 原型（`llm-tsx/*.tsx` + `prototype-tool.js build`）。完整契约正本 =
+> `docs/specs/DESIGN_CONTRACT_SPEC.md` DC-9 与 `docs/specs/HTML_DESIGN_SPEC.md` §1。
 
-多个 `const styles = {...}` 在不同内联 `<script>` 块中会覆盖。每个文件用唯一前缀：
+## 1. 唯一手改面是 ESM TSX 源
 
-```jsx
-// terminal.jsx
-const terminalStyles = { screen: {...}, line: {...} };
+原型源码 = `Pre-Proc/{ns}/Prototypes/{...}/llm-tsx/<entry>.tsx`，使用 **React 19 + TypeScript + ESM**：
 
-// sidebar.jsx
-const sidebarStyles = { container: {...}, item: {...} };
-```
+- 直接 `import { useState, useEffect, ... } from 'react'`；JSX 由 esbuild `--jsx=automatic` 构建期编译。
+- `bun scripts/prototype-tool.js build <llm-tsx entry>` 产出 `a-/m-/b-v{N}.html` + `.bundle.js`（esbuild IIFE bundle，`--external:react --external:react-dom`）。
+- 生成 HTML 中的本地 React 19 UMD（`react.umd.js` / `react-dom.umd.js` / `react-dom-client.umd.js` / `react-bridge.js`）+ require shim
+  只是**运行时宿主桥接**（承载 esbuild bundle 的 `__require('react')` / `react/jsx-runtime`），不是源技术栈。
+- **禁止手改产物 HTML/bundle**；禁止新增 in-browser Babel、`<script type="text/babel">`、
+  `const { createElement: h } = React` / `e()` 构造器、业务代码 `window` 全局注册或跨 `<script>` 全局共享、CDN 回退。
+- 历史 Babel/内联 `<script>` 原型仅存量保留，不在本轮规则内“新增”；若本轮触及该原型，必须先迁到 ESM 源。
 
-或用 inline styles（小组件推荐）。
+## 2. 样式与组件同源
 
-### 2. 跨 `<script>` 组件共享
+- 使用 `theme-base.css` token / `prototype-base.css` 工具类 / Tailwind token；禁止为同一业务页面另起一套手写内联 HTML 仿制组件。
+- 组件优先使用 `@alioth/components` / `@alioth/composables` / `lucide-react` 与 Host Profile 指定的生产同源适配器（`host-profiles.json`）。
+- 业务展示组件与状态逻辑优先直接复用 `frontend/src` 可共享模块，或抽为两侧共同 import 的单一源模块/包；
+  确因壳/数据边界无法直接 import 时必须走显式适配层（壳 props / transport 注入）并在交付报告列差异清单。
+  平行维护整套业务 UI 副本（如 `_shared/<module>/<x>.tsx` 镜像 `frontend/src`）不得称为「共享单源」。
 
-每个内联 `<script>` 块独立编译（构建期），scope 不通。在定义文件末尾显式 export：
+## 3. 共享命名与布局
 
-```jsx
-Object.assign(window, { MyComponent, helperFn });
-```
+- `const styles = {...}` / 样式对象在共享模块内保持唯一命名，避免多文件同名覆盖。
+- 禁止 `scrollIntoView`：会破坏容器滚动。改用：
+  ```tsx
+  container.scrollTop = target.offsetTop;
+  container.scrollTo({ top: target.offsetTop - 100, behavior: 'smooth' });
+  ```
+- 页面根容器占满宽度 / 防止 flex 项被压扁：页根 `width: 100%`；`.card-list`/`.card` `width: 100%` + `min-width: 0`；
+  `.page-header` 左侧标题区 `min-width: 0`、右侧 actions `flex-shrink: 0`。
+- Block/Module 内容根必须满足全宽与高度链（通常 `.page` 或等价 wrapper）。**不无条件禁止 `Fragment`**：
+  只要布局/滚动契约（`DATA_SURFACE_SPEC` / `SHELL_LAYOUT_SPEC` R-6/R-7）成立，Fragment 与单根元素都可接受；
+  需要使用 JSX，不再有 `e('div', ...)` 构造器规约。
 
-### 3. 禁止 `scrollIntoView`
+## 4. JSX 与 React 规则（仍有效）
 
-会破坏容器滚动。改用：
+- 图标 + 文字组合不得在同一元素上同时使用 `dangerouslySetInnerHTML` 与 text children；图标放子 `<span>`。
+- 渲染关联字段（belongsTo/hasMany）必须使用 `_refs` 解析后的值，禁止直接显示 raw ID。
+- 组件挂载与错误捕获由共享壳模板 `shells/shell-shared.ts` 的 `mountScript()` / `bootSkeletonHTML()` 构建期注入；
+  源码 MUST NOT 手写 `ReactDOM.createRoot` / `root.render` / boot-skeleton（`audit-block-integration.ts` check 4 约束）。
+- `#boot-skeleton` 淡出与 `console` 错误捕获由壳模板负责；源码仅保证首帧可渲染。
 
-```jsx
-container.scrollTop = target.offsetTop;
-container.scrollTo({ top: target.offsetTop - 100, behavior: 'smooth' });
-```
+## 5. 离线自持与数据边界
 
-### 4. 全局别名禁止局部遮蔽
+- 原型产物 MUST 自包含、`file://` 可独立打开；资源只能用本地 `references/` 共享资产 / inline；**禁止 CDN 回退**
+  （jsDelivr / unpkg / Google Fonts / Typekit 等）。本地 vendor 缺失 = 构建环境故障，修复环境而不是引 CDN。
+- 机械门禁：`scripts/check/check-prototype-offline.ts` 检查 `src`/`href` 外链、CSS `@import`/`url(http)`、境外字体 CDN；
+  它**不判 `fetch`/`XMLHttpRequest` 字面量**（见脚本注释）。
+- 过程约束（机器不可检）：原型源码不得发起真实外网或后端网络请求。数据面必须经**离线 transport/mock adapter**
+  实现与实装同一 typed client / hooks 契约：异步 Promise、loading/empty/error/validation/pending-submit、写后读回、
+  必要时 localStorage 持久化模拟服务端状态、失败不伪造成功、审计/派生指标同步。禁止纯本地 `useState` 假成功
+  （点击批准只改局部文案、刷新即丢却显示已保存）。离线 mock 只证明前端交互与状态呈现链路，**不冒充真实后端/DB 证据**。
+- `file://` 安全起源：避免 `iframe` / `fetch("file://...")` / `window.open("file://...")` / 运行时外链；需要 HTTP server
+  才能渲染通常说明存在未拦截的外链/真实请求，退回修源。验证入口见 `HTML_DESIGN_SPEC.md` §1.3。
 
-全局声明 `const h = React.createElement;` 后，禁止在函数内再声明 `const h = ...` 遮蔽。SVG/Canvas 尺寸优先用 `svgW`/`svgH`、`chartW`/`chartH`。
+## 6. Console 消息分类
 
-### 5. 页面根容器占满宽度 / 防止 flex 项被压扁
+| 消息 | 判定 | 处理 |
+| --- | --- | --- |
+| `You are using the in-browser Babel transformer...` | 🔴 违规 | 新做/本轮迭代原型禁止 in-browser Babel；改 ESM TSX + esbuild build |
+| `Failed to load resource: net::ERR_CONNECTION_TIMED_OUT`（fonts.googleapis/gstatic） | 🔴 违规 | 禁止境外字体 CDN；改用 `references/vendor/fonts/{inter,jetbrains-mono}.css` |
+| `Failed to load resource: net::ERR_FAILED`（jsDelivr/unpkg） | 🔴 违规 | 禁止 CDN 回退；修复本地 vendor 环境 |
+| `Uncaught SyntaxError: Unexpected token '<'` | 🔴 违规 | 通常是外链回退返回 HTML/代理页；改用本地 vendor 并重建 |
+| `Unsafe attempt to load URL file://... from frame with URL file://...` | 🔴 违规（应消除） | 删除 `file://` iframe/window.open 等不安全起源用法；不得“忽略为已知限制” |
 
-`.page` 必须 `width: 100%`；`.card-list`/`.card` 必须 `width: 100%` 且 `min-width: 0`；`.page-header` 用 `align-items: flex-start`，左侧标题区 `min-width: 0`，右侧 actions `flex-shrink: 0`。避免页面内容被挤压到左侧一小条。
-
-### 6. Block 顶层必须 `.page` 包裹（组装上下文）
-
-组装原型（`v{N}.html`）中，每个 scene 页面组件的顶层 return **禁止使用 `Fragment`**，必须包裹 `e('div', { className: 'page' }, ...)`。
-
-```jsx
-// ✅ 正确
-function PayablePage() {
-  return e('div', { className: 'page' },
-    e('div', { className: 'page-header' }, ...),
-    e('div', { className: 'kpi-row' }, ...),
-    ...
-  );
-}
-
-// ❌ 错误 — 无 padding，内容紧贴 Sidebar
-function PayablePage() {
-  return e(Fragment, null,
-    e('div', { className: 'page-header' }, ...),
-    ...
-  );
-}
-```
-
-`.page` 的 `padding: 20px 24px` 是 Sidebar + 内容区的标准间距，各 scene 一致使用。
-在独立 Scene 原型（`Pre-Proc/{ns}/Prototypes/Blocks/*/v{N}.html`）中每个 Scene 已有自己的 `.page` 包裹，但组装时独立 Scene 不再直接渲染——scene 组件作为嵌入单元需要保持 `.page` 间距。
-
-### 6. React 固定版本（优先本地 vendor）
-
-原型使用本地 vendor 文件（`.agents/skills/alioth-design/references/vendor/` 共享目录），见项目约束 §7。引用方式：
-
-```html
-<!-- 同层模块引用（例如 Pre-Proc/{ns}/Prototypes/Modules/{name}/v{N}.html） -->
-<script src="../../vendor/react.umd.js"></script>
-<script src="../../vendor/react-dom.umd.js"></script>
-<script src="../../vendor/react-dom-client.umd.js"></script>
-<script src="../../vendor/react-bridge.js"></script>
-```
-
-**CDN 回退**（本地 vendor 不可用时）：
-
-```html
-<!-- 默认：jsDelivr（中国大陆推荐，国内有 CDN 节点） -->
-<script src="https://cdn.jsdelivr.net/npm/react-umd@19.2.7/dist/react.umd.js"></script>
-<script src="https://cdn.jsdelivr.net/npm/react-umd@19.2.7/dist/react-dom.umd.js"></script>
-<script src="https://cdn.jsdelivr.net/npm/react-umd@19.2.7/dist/react-dom-client.umd.js"></script>
-<script src="../../vendor/react-bridge.js"></script>
-
-> React 19 移除了官方 UMD 构建，故使用 `react-umd` 包装包。CDN 回退也使用 `react-umd` 而非官方
-`react/umd/` 路径。 > **CDN 选择依据**：团队主要在中国大陆开发时，默认使用 jsDelivr（国内 CDN
-节点）。海外开发或 jsDelivr 不可达时回退到 unpkg。
-```
-
-### 7. React 版本
-
-用 `production.min.js`（原型不调试，追求渲染速度）。`development.js` 仅用于早期调试。
-
-### 8. `file://` 安全起源限制与验证方法
-
-`ontology-mapping prototype-check` 已拦住所有违规。通过后 `file://` 协议完全可用。需要 HTTP server 说明有未拦截请求——退回修复，见「禁止项」完整清单。
-
-**验证方法**：在原型 HTML 中搜索以下关键词确认无出现：
-
-```bash
-grep -n 'iframe\|fetch(\|XMLHttpRequest\|srcdoc\|document.write\|file://\|window\.open' Pre-Proc/{ns}/Prototypes/Modules/{name}/v{version}.html
-```
-
-> 若出现在原型的内联 JS（`<script>`）内，必须删除。
-
-Chrome 将 `file://` 视为唯一安全起源。以下在 `file://` 下触发安全错误但仍通过 grep（跨域载入被执行前被 CSP 拦截）：
-
-- ❌ `<iframe src="...">` 加载本地 `file://` 资源
-- ❌ `fetch("file:///...")` 或 `XMLHttpRequest` 请求本地文件
-- ❌ `window.open("file:///...")`
-
----
-
-### 7. 已知 Console 消息（无害 vs 需修复）
-
-原型在浏览器 Console 面板中可能出现以下消息。**不是所有 console 输出都代表问题。**
-
-| 消息                                                                       | 来源                     | 判定                         | 处理                                                                                                                                                                                                                                                                    |
-| -------------------------------------------------------------------------- | ------------------------ | ---------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `You are using the in-browser Babel transformer. Be sure to precompile...` | Babel standalone         | ✅ 无害                      | Babel 的预期行为，仅出现在开发原型中                                                                                                                                                                                                                                    |
-| `Unsafe attempt to load URL file://... from frame with URL file://...`     | Chrome 安全策略          | ✅ 无害                      | 仅出现在 `file://` 直接打开时；若页面渲染正常（React 组件可见），忽略                                                                                                                                                                                                   |
-| `Failed to load resource: net::ERR_CONNECTION_TIMED_OUT` (css2:1)          | Google Fonts CDN 超时    | 🔴 视为违规                  | 自 2026-06-14 起，原型禁止引用 Google Fonts（详见 `MODULE_SPEC §10.0.1`）。所有原型必须使用 `.agents/skills/alioth-design/references/vendor/fonts/inter.css` + `.agents/skills/alioth-design/references/vendor/fonts/jetbrains-mono.css` 本地引用。审计脚本会报 error。 |
-| `Failed to load resource: net::ERR_FAILED` (jsDelivr/unpkg CDN)            | React/Babel CDN 回退超时 | 🔴 仅在 CDN 回退路径时需修复 | 本地 vendor 文件不受影响。若用了 CDN 回退且失败，检查网络或切换 CDN 源                                                                                                                                                                                                  |
-| `Uncaught SyntaxError: Unexpected token '<'`                               | CDN 回退脚本返回了 HTML  | 🔴 仅在 CDN 回退路径时需修复 | 网络代理返回了登录页面。改用本地 vendor 即可绕过                                                                                                                                                                                                                        |
-
-**预检方法** — 打开原型前先验证本地 vendor 文件存在：
-
-```bash
-# 检查本地 vendor 文件完整性（所有原型必须引用这些文件）
-ls -l .agents/skills/alioth-design/references/vendor/{react.umd.js,react-dom.umd.js,react-dom-client.umd.js,react-bridge.js}
-```
-
-如在原型中使用 CDN 回退路径，则需检查 CDN 可达性：
-
-```bash
-# 仅 CDN 回退时检查
-curl -sI --connect-timeout 5 https://cdn.jsdelivr.net/npm/react-umd@19.2.7/dist/react.umd.js 2>&1 | head -1
-curl -sI --connect-timeout 5 "https://cdn.jsdelivr.net/npm/@fontsource/plus-jakarta-sans@5.2.5/index.css" 2>&1 | head -1
-```
-
-- 本地 vendor 缺失 → 执行 `curl` 下载或临时切 CDN 回退
-- Google Fonts 不可达 → 已知限制，忽略（系统字体 fallback）
+**预检**：本地 vendor 文件必须存在（`ls -l .agents/skills/alioth-design/references/vendor/{react.umd.js,react-dom.umd.js,react-dom-client.umd.js,react-bridge.js}`）；
+缺失时修复构建环境或运行 `prototype-tool.js build`（共享壳 bundle 自动重出），**禁止切 CDN**。

@@ -1,0 +1,724 @@
+{
+  "id": "investigation-case",
+  "namespace": "Alioth",
+  "version": "0.1.0",
+  "domain": "案件主档",
+  "layer": 1,
+  "hasBackend": true,
+  "hasFrontend": false,
+  "factors": [],
+  "dtoDependencies": [],
+  "dtoExposes": {
+    "queries": [
+      "list",
+      "detail"
+    ],
+    "refs": [
+      "InvestigationCase",
+      "RiskRule",
+      "RiskFinding",
+      "DispositionTask",
+      "Lead",
+      "EvidenceSelection"
+    ]
+  },
+  "publishes": [],
+  "subscribes": [],
+  "ontology": {
+    "entities": [
+      {
+        "name": "InvestigationCase",
+        "table": "isahl.zc_id_prjt-inte_ctrl-case",
+        "inherits": "isahl.zc_id_project",
+        "coordinates": {
+          "scene": {
+            "code": "WW"
+          },
+          "factor": {
+            "code": "FBC"
+          },
+          "function": {
+            "code": "↓_EY"
+          }
+        },
+        "notes": "项目-内控案件：专用可写案件叶（编号、名称、摘要、负责人、办案组、类别、进度、健康度、优先级、金额、父案件、时间线、附件）。无状态列。",
+        "field_mappings": [
+          {
+            "json_path": "id",
+            "column": "id",
+            "data_type": "bigint",
+            "nullable": false,
+            "semantic_type": "bigint",
+            "category": "auto"
+          },
+          {
+            "json_path": "code",
+            "column": "code",
+            "data_type": "text",
+            "nullable": true,
+            "semantic_type": "text",
+            "category": "scalar"
+          },
+          {
+            "json_path": "name",
+            "column": "notice",
+            "data_type": "text",
+            "nullable": true,
+            "semantic_type": "text",
+            "category": "scalar"
+          },
+          {
+            "json_path": "summary",
+            "column": "comments",
+            "data_type": "text",
+            "nullable": true,
+            "semantic_type": "text",
+            "category": "scalar"
+          },
+          {
+            "json_path": "launcher",
+            "column": "fk_launcher",
+            "data_type": "bigint",
+            "nullable": true,
+            "semantic_type": "bigint",
+            "category": "scalar"
+          },
+          {
+            "json_path": "group",
+            "column": "fk_group",
+            "data_type": "bigint",
+            "nullable": true,
+            "semantic_type": "bigint",
+            "category": "scalar"
+          },
+          {
+            "json_path": "category",
+            "column": "ck_category",
+            "data_type": "bigint",
+            "nullable": true,
+            "semantic_type": "bigint",
+            "category": "scalar"
+          },
+          {
+            "json_path": "progress",
+            "column": "qk_progress",
+            "data_type": "bigint",
+            "nullable": true,
+            "semantic_type": "bigint",
+            "category": "scalar"
+          },
+          {
+            "json_path": "health",
+            "column": "lk_health",
+            "data_type": "bigint",
+            "nullable": true,
+            "semantic_type": "bigint",
+            "category": "scalar"
+          },
+          {
+            "json_path": "priority",
+            "column": "lk_priority",
+            "data_type": "bigint",
+            "nullable": true,
+            "semantic_type": "bigint",
+            "category": "scalar"
+          },
+          {
+            "json_path": "amount",
+            "column": "qk_amount",
+            "data_type": "bigint",
+            "nullable": true,
+            "semantic_type": "bigint",
+            "category": "scalar"
+          },
+          {
+            "json_path": "parent",
+            "column": "fk_parent",
+            "data_type": "bigint",
+            "nullable": true,
+            "semantic_type": "bigint",
+            "category": "scalar"
+          },
+          {
+            "json_path": "timeline",
+            "column": "timeline",
+            "data_type": "jsonb",
+            "nullable": true,
+            "semantic_type": "jsonb",
+            "category": "scalar"
+          },
+          {
+            "json_path": "attachments",
+            "column": "ak_attachment",
+            "data_type": "ARRAY",
+            "nullable": true,
+            "semantic_type": "array",
+            "category": "scalar"
+          },
+          {
+            "json_path": "operated_by",
+            "column": "operated_by_id",
+            "data_type": "bigint",
+            "nullable": true,
+            "semantic_type": "bigint",
+            "category": "scalar"
+          },
+          {
+            "json_path": "created_at",
+            "column": "created_at",
+            "data_type": "timestamp with time zone",
+            "nullable": false,
+            "semantic_type": "timestamptz",
+            "category": "auto"
+          },
+          {
+            "json_path": "updated_at",
+            "column": "updated_at",
+            "data_type": "timestamp with time zone",
+            "nullable": false,
+            "semantic_type": "timestamptz",
+            "category": "auto"
+          }
+        ],
+        "relationships": []
+      },
+      {
+        "name": "RiskRule",
+        "table": "isahl.zc_id_form-mapping",
+        "inherits": ["isahl.zc_id_eval-calculable", "isahl.zc_id_formula"],
+        "notes": "风险规则配置（Task 6，RR- 码前缀 ROW_FILTER 分区——本 change 专用载体（zc_id_form-mapping 此前零占用，表无 dk_* 列））：结构化 typed 参数 + 版本落 context JSONB（deny_unknown_fields 锁形，任意脚本首版拒绝），active 启停，版本历史不覆盖。与 causal derive-rules（常量目录）完全分离。gateway-host risk_rules 资源注册同码前缀 filter（>= 'RR-' 且 < 'RS'）。",
+        "field_mappings": [
+          {
+            "json_path": "id",
+            "column": "id",
+            "data_type": "bigint",
+            "nullable": false,
+            "semantic_type": "bigint",
+            "category": "auto"
+          },
+          {
+            "json_path": "code",
+            "column": "code",
+            "data_type": "text",
+            "nullable": true,
+            "semantic_type": "text",
+            "category": "scalar"
+          },
+          {
+            "json_path": "name",
+            "column": "notice",
+            "data_type": "text",
+            "nullable": true,
+            "semantic_type": "text",
+            "category": "scalar"
+          },
+          {
+            "json_path": "context",
+            "column": "context",
+            "data_type": "jsonb",
+            "nullable": true,
+            "semantic_type": "jsonb",
+            "category": "scalar"
+          },
+          {
+            "json_path": "active",
+            "column": "active",
+            "data_type": "boolean",
+            "nullable": true,
+            "semantic_type": "boolean",
+            "category": "scalar"
+          },
+          {
+            "json_path": "valid_at",
+            "column": "valid_at",
+            "data_type": "timestamp with time zone",
+            "nullable": true,
+            "semantic_type": "timestamptz",
+            "category": "scalar"
+          }
+        ],
+        "relationships": []
+      },
+      {
+        "name": "RiskFinding",
+        "table": "isahl.zc_id_even-issue",
+        "inherits": "isahl.zc_id_event",
+        "coordinates": {
+          "scene": {
+            "code": "TX"
+          },
+          "factor": {
+            "code": "FHC"
+          },
+          "function": {
+            "code": "↓_FF"
+          }
+        },
+        "notes": "风险发现（Task 6，RF- 码前缀 + TX/FHC/↓_FF 静态坐标分区；timeline 为对象形态——canonical 交易判据要求数组 ⇒ 风险行永不满足 canonical 谓词，绝不进入交易读径/causal derive）：严重度 lk_severity→zc_id_leve-severity、类别 ck_category→zc_id_cate-issue（字典行由幂等种子供给，缺失 ⇒ NULL+降级披露）、规则版本/参数/输入事实/片段/窗口写 timeline、comments 只存人读理由；状态走主状态桥（zc_id_stus-event 族，Task 6 只落初始态 risk-new）；置信度/证据强度为派生 DTO。",
+        "field_mappings": [
+          {
+            "json_path": "id",
+            "column": "id",
+            "data_type": "bigint",
+            "nullable": false,
+            "semantic_type": "bigint",
+            "category": "auto"
+          },
+          {
+            "json_path": "code",
+            "column": "code",
+            "data_type": "text",
+            "nullable": true,
+            "semantic_type": "text",
+            "category": "scalar"
+          },
+          {
+            "json_path": "name",
+            "column": "notice",
+            "data_type": "text",
+            "nullable": true,
+            "semantic_type": "text",
+            "category": "scalar"
+          },
+          {
+            "json_path": "comments",
+            "column": "comments",
+            "data_type": "text",
+            "nullable": true,
+            "semantic_type": "text",
+            "category": "scalar"
+          },
+          {
+            "json_path": "timeline",
+            "column": "timeline",
+            "data_type": "jsonb",
+            "nullable": true,
+            "semantic_type": "jsonb",
+            "category": "scalar"
+          },
+          {
+            "json_path": "lk_severity",
+            "column": "lk_severity",
+            "data_type": "bigint",
+            "nullable": true,
+            "semantic_type": "bigint",
+            "category": "scalar"
+          },
+          {
+            "json_path": "ck_category",
+            "column": "ck_category",
+            "data_type": "bigint",
+            "nullable": true,
+            "semantic_type": "bigint",
+            "category": "scalar"
+          },
+          {
+            "json_path": "created_at",
+            "column": "created_at",
+            "data_type": "timestamp with time zone",
+            "nullable": false,
+            "semantic_type": "timestamptz",
+            "category": "auto"
+          }
+        ],
+        "relationships": []
+      },
+      {
+        "name": "DispositionTask",
+        "table": "isahl.zc_id_task-commission",
+        "inherits": "isahl.zc_id_task",
+        "coordinates": {
+          "scene": {
+            "code": "TX"
+          },
+          "factor": {
+            "code": "FHB"
+          },
+          "function": {
+            "code": "↓_FH"
+          }
+        },
+        "notes": "处置任务（Task 7，DT- 码前缀 + TX/FHB/↓_FH 静态坐标分区）：措施 notice、责任人 fk_subject、期限 qk_period（zc_id_scal-date 标量引用）、上游风险 fk_parent、优先级 lk_priority；措施明细/期限原文/复查/结果写 timeline；任务状态走 zc_id_stus-task 族主状态桥（行由模型级种子供给）。站内处置，无外部执行调用。",
+        "field_mappings": []
+      },
+      {
+        "name": "Lead",
+        "table": "isahl.zc_id_even-issue",
+        "inherits": "isahl.zc_id_event",
+        "coordinates": {
+          "scene": {
+            "code": "TX"
+          },
+          "factor": {
+            "code": "FHA"
+          },
+          "function": {
+            "code": "↓_FA"
+          }
+        },
+        "notes": "线索（Task 7，LD- 码前缀 + TX/FHA/↓_FA 独立分区，与 RF- 风险行隔离）：来源（案件/风险/事实/原件/片段）写 timeline.sources 并逐项可见性求交；状态码写 timeline.status（zc_id_stus-event 线索码由模型级种子供给）；不生成违法/犯罪结论。",
+        "field_mappings": []
+      },
+      {
+        "name": "EvidenceSelection",
+        "table": "isahl.zc_id_prod-investigation",
+        "inherits": "isahl.zc_id_production",
+        "coordinates": {
+          "scene": {
+            "code": "TX"
+          },
+          "factor": {
+            "code": "FJA"
+          },
+          "function": {
+            "code": "↓_FA"
+          }
+        },
+        "notes": "证据选材（`ES-` 码 + 静态坐标分区）：仅选材头（案件、目的、采用理由摘要、草稿状态）落产品-调查溯源载体——写径落叶 zc_id_prod-survey-request，读径经 zc_id_prod-investigation 按 `ES-` 码分区；meta.selection 只存草稿元数据。选材项是 CTA-MODEL-002 缺失的专用关系 ⇒ 项写入与正式封存 fail-closed；不借因果证据桥/数组/评论字段绕过。",
+        "field_mappings": []
+      }
+    ]
+  },
+  "entities": {
+    "dto": {
+      "InvestigationCase": {
+        "list": {
+          "id": {
+            "column": "id",
+            "type": "i64"
+          },
+          "code": {
+            "column": "code",
+            "type": "String"
+          },
+          "name": {
+            "column": "notice",
+            "type": "String"
+          },
+          "summary": {
+            "column": "comments",
+            "type": "String"
+          },
+          "category": {
+            "column": "ck_category",
+            "type": "i64"
+          },
+          "progress": {
+            "column": "qk_progress",
+            "type": "i64"
+          },
+          "health": {
+            "column": "lk_health",
+            "type": "i64"
+          },
+          "priority": {
+            "column": "lk_priority",
+            "type": "i64"
+          },
+          "amount": {
+            "column": "qk_amount",
+            "type": "i64"
+          },
+          "parent": {
+            "column": "fk_parent",
+            "type": "i64"
+          },
+          "created_at": {
+            "column": "created_at",
+            "type": "DateTime"
+          }
+        },
+        "detail": {
+          "id": {
+            "column": "id",
+            "type": "i64"
+          },
+          "code": {
+            "column": "code",
+            "type": "String"
+          },
+          "name": {
+            "column": "notice",
+            "type": "String"
+          },
+          "summary": {
+            "column": "comments",
+            "type": "String"
+          },
+          "launcher": {
+            "column": "fk_launcher",
+            "type": "i64"
+          },
+          "group": {
+            "column": "fk_group",
+            "type": "i64"
+          },
+          "category": {
+            "column": "ck_category",
+            "type": "i64"
+          },
+          "progress": {
+            "column": "qk_progress",
+            "type": "i64"
+          },
+          "health": {
+            "column": "lk_health",
+            "type": "i64"
+          },
+          "priority": {
+            "column": "lk_priority",
+            "type": "i64"
+          },
+          "amount": {
+            "column": "qk_amount",
+            "type": "i64"
+          },
+          "parent": {
+            "column": "fk_parent",
+            "type": "i64"
+          },
+          "timeline": {
+            "column": "timeline",
+            "type": "Value"
+          },
+          "attachments": {
+            "column": "ak_attachment",
+            "type": "Value"
+          },
+          "operated_by": {
+            "column": "operated_by_id",
+            "type": "i64"
+          },
+          "created_at": {
+            "column": "created_at",
+            "type": "DateTime"
+          },
+          "updated_at": {
+            "column": "updated_at",
+            "type": "DateTime"
+          }
+        },
+        "create": {
+          "code": {
+            "column": "code",
+            "type": "String"
+          },
+          "name": {
+            "column": "notice",
+            "type": "String"
+          },
+          "summary": {
+            "column": "comments",
+            "type": "String"
+          },
+          "launcher": {
+            "column": "fk_launcher",
+            "type": "i64"
+          },
+          "group": {
+            "column": "fk_group",
+            "type": "i64"
+          },
+          "category": {
+            "column": "ck_category",
+            "type": "i64"
+          },
+          "progress": {
+            "column": "qk_progress",
+            "type": "i64"
+          },
+          "health": {
+            "column": "lk_health",
+            "type": "i64"
+          },
+          "priority": {
+            "column": "lk_priority",
+            "type": "i64"
+          },
+          "amount": {
+            "column": "qk_amount",
+            "type": "i64"
+          },
+          "parent": {
+            "column": "fk_parent",
+            "type": "i64"
+          },
+          "timeline": {
+            "column": "timeline",
+            "type": "Value"
+          },
+          "attachments": {
+            "column": "ak_attachment",
+            "type": "Value"
+          },
+          "operated_by": {
+            "column": "operated_by_id",
+            "type": "i64"
+          }
+        },
+        "update": {
+          "id": {
+            "column": "id",
+            "type": "i64"
+          },
+          "code": {
+            "column": "code",
+            "type": "String"
+          },
+          "name": {
+            "column": "notice",
+            "type": "String"
+          },
+          "summary": {
+            "column": "comments",
+            "type": "String"
+          },
+          "launcher": {
+            "column": "fk_launcher",
+            "type": "i64"
+          },
+          "group": {
+            "column": "fk_group",
+            "type": "i64"
+          },
+          "category": {
+            "column": "ck_category",
+            "type": "i64"
+          },
+          "progress": {
+            "column": "qk_progress",
+            "type": "i64"
+          },
+          "health": {
+            "column": "lk_health",
+            "type": "i64"
+          },
+          "priority": {
+            "column": "lk_priority",
+            "type": "i64"
+          },
+          "amount": {
+            "column": "qk_amount",
+            "type": "i64"
+          },
+          "parent": {
+            "column": "fk_parent",
+            "type": "i64"
+          },
+          "timeline": {
+            "column": "timeline",
+            "type": "Value"
+          },
+          "attachments": {
+            "column": "ak_attachment",
+            "type": "Value"
+          },
+          "operated_by": {
+            "column": "operated_by_id",
+            "type": "i64"
+          }
+        }
+      }
+    }
+  },
+  "aliothVersion": "10.0.0",
+  "backendCrate": "alioth-service-investigation-case",
+  "services": [
+    {
+      "endpoint": "GET /investigation-cases",
+      "purpose": "清单 InvestigationCase（案件主档）（crud_routes 工厂展开；框架 ListQuery 分页/过滤）"
+    },
+    {
+      "endpoint": "POST /investigation-cases",
+      "purpose": "新建 InvestigationCase（案件主档）（crud_routes 工厂展开）"
+    },
+    {
+      "endpoint": "GET /service/investigation-case/risk-rules",
+      "purpose": "风险规则目录（四类内建确定性规则 + 当前配置版本；与 causal derive-rules 完全分离）"
+    },
+    {
+      "endpoint": "POST /service/investigation-case/risk-rules",
+      "purpose": "创建风险规则结构化配置新版本（typed params；任意脚本字段 400）"
+    },
+    {
+      "endpoint": "POST /service/investigation-case/risk-rules/{id}/evaluate",
+      "purpose": "按配置版本确定性评估（可见性先行；输入不完整 ⇒ incomplete）"
+    },
+    {
+      "endpoint": "GET /service/investigation-case/risk-findings",
+      "purpose": "风险发现列表（severity/confidence/evidenceStrength 派生 DTO；可见性先行）"
+    },
+    {
+      "endpoint": "GET /service/investigation-case/investigation-cases",
+      "purpose": "/service/investigation-case/investigation-cases"
+    },
+    {
+      "endpoint": "POST /service/investigation-case/investigation-cases",
+      "purpose": "/service/investigation-case/investigation-cases"
+    },
+    {
+      "endpoint": "GET /service/investigation-case/investigation-cases/{id}",
+      "purpose": "/service/investigation-case/investigation-cases/{id}"
+    },
+    {
+      "endpoint": "PUT /service/investigation-case/investigation-cases/{id}",
+      "purpose": "/service/investigation-case/investigation-cases/{id}"
+    },
+    {
+      "endpoint": "DELETE /service/investigation-case/investigation-cases/{id}",
+      "purpose": "/service/investigation-case/investigation-cases/{id}"
+    },
+    {
+      "endpoint": "GET /service/investigation-case/investigation-cases/{id}/observation",
+      "purpose": "/service/investigation-case/investigation-cases/{id}/observation"
+    },
+    {
+      "endpoint": "DELETE /service/investigation-case/investigation-cases/batch",
+      "purpose": "/service/investigation-case/investigation-cases/batch"
+    },
+    {
+      "endpoint": "POST /service/investigation-case/risk-findings/{id}/transitions",
+      "purpose": "风险生命周期迁移（声明状态机 + 理由强制 + 主状态桥；失控/升级给线索与选材草稿入口）"
+    },
+    {
+      "endpoint": "POST /service/investigation-case/risk-findings/{id}/dispositions",
+      "purpose": "建站内处置任务（措施/责任人/期限/复查；已确认风险同事务进处置中；无外部执行）"
+    },
+    {
+      "endpoint": "GET /service/investigation-case/risk-findings/{id}/dispositions",
+      "purpose": "处置任务列表（可见集 + 任务状态族解析披露）"
+    },
+    {
+      "endpoint": "POST /service/investigation-case/leads",
+      "purpose": "建线索（来源逐项可见性求交；不生成法律结论）"
+    },
+    {
+      "endpoint": "GET /service/investigation-case/leads",
+      "purpose": "线索列表（可见集；可选 caseId 过滤）"
+    },
+    {
+      "endpoint": "POST /service/investigation-case/evidence-selections",
+      "purpose": "建证据选材草稿（CTA-MODEL-002 未就绪时只允许草稿）"
+    },
+    {
+      "endpoint": "GET /service/investigation-case/evidence-selections",
+      "purpose": "选材草稿列表 + 显式 itemsAvailable/sealAvailable/unavailable"
+    },
+    {
+      "endpoint": "GET /service/investigation-case/evidence-selections/{id}",
+      "purpose": "单条选材草稿 + 显式可用性"
+    },
+    {
+      "endpoint": "POST /service/investigation-case/evidence-selections/{id}/items",
+      "purpose": "选材项写入（模型闸门未开 ⇒ 503 显式停止，不返回假成功）"
+    },
+    {
+      "endpoint": "POST /service/investigation-case/evidence-selections/{id}/seal",
+      "purpose": "正式封存（选材/保管模型未就绪 ⇒ 503 显式停止）"
+    },
+    {
+      "endpoint": "POST /service/investigation-case/basis-invalidation",
+      "purpose": "依据失效（调查案件依据变更）"
+    }
+  ]
+}

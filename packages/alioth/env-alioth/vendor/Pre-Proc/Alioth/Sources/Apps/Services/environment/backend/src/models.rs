@@ -46,6 +46,8 @@ impl AliothDbEntity for Environment {
          settings->>'uptime' AS uptime, comments, \
          settings, created_at, updated_at, deleted_at";
     const ENTITY_NAME: &'static str = "environment";
+    /// 联训想定模拟行（`C4D-` code 前缀）隔离（Task 2.8；读径 SQL 与活动作用域同口径）。
+    const ROW_FILTER: &'static str = r#"(code IS NULL OR code NOT LIKE 'C4D-%')"#;
     const SOFT_DELETE: bool = true;
     const HAS_AUDIT: bool = false;
 }

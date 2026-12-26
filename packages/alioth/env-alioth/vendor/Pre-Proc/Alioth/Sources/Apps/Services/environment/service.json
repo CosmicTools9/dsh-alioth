@@ -1,12 +1,19 @@
 {
   "id": "environment",
   "namespace": "Alioth",
-  "domain": "\u57fa\u7840\u8bbe\u65bd",
+  "domain": "基础设施",
   "layer": 0,
-  "dtoDependencies": ["isahl-db"],
+  "dtoDependencies": [
+    "isahl-db"
+  ],
   "dtoExposes": {
-    "refs": ["environment"],
-    "queries": ["list_refs", "get_refs"]
+    "refs": [
+      "environment"
+    ],
+    "queries": [
+      "list_refs",
+      "get_refs"
+    ]
   },
   "backendCrate": "alioth-service-environment",
   "hasBackend": true,
@@ -24,10 +31,10 @@
       {
         "name": "Environment",
         "table": "isahl.zc_id_prot-env_config",
-        "inherits": "zc_id_lifecycle",
+        "inherits": "zc_id_protocol",
         "coordinates": {
           "factor": "GEC",
-          "function": "\u2191_DA",
+          "function": "↑_DA",
           "scene": "JE"
         },
         "field_mappings": [
@@ -61,10 +68,10 @@
             "target": "Category",
             "type": "belongsToMany",
             "via": "zc_id_lifecycle_r_category",
-            "notes": "\u73af\u5883\u7c7b\u578b: \u5f00\u53d1/\u6d4b\u8bd5/\u9884\u53d1\u5e03/\u751f\u4ea7"
+            "notes": "环境类型: 开发/测试/预发布/生产"
           }
         ],
-        "notes": "\u8fd0\u884c\u65f6\u73af\u5883\u5b9e\u4f8b\uff0c\u9644\u5e26\u5065\u5eb7\u72b6\u6001\u68c0\u6d4b\uff1bservices/uptime/status \u6682\u5b58 settings JSONB"
+        "notes": "运行时环境实例，附带健康状态检测；services/uptime/status 暂存 settings JSONB"
       }
     ]
   },
@@ -79,19 +86,47 @@
     },
     {
       "endpoint": "GET /environments/{id}",
-      "purpose": "environments 单条查询（crud_routes 工厂展开）"
+      "purpose": "/environments 资源详情（crud_routes 工厂展开）"
     },
     {
       "endpoint": "PUT /environments/{id}",
-      "purpose": "environments 更新（crud_routes 工厂展开）"
+      "purpose": "/environments 资源更新（crud_routes 工厂展开）"
     },
     {
       "endpoint": "DELETE /environments/{id}",
-      "purpose": "environments 删除（crud_routes 工厂展开）"
+      "purpose": "/environments 资源软删（crud_routes 工厂展开）"
     },
     {
       "endpoint": "DELETE /environments/batch",
-      "purpose": "environments 批量删除（crud_routes 工厂展开）"
+      "purpose": "/environments 资源批量软删（crud_routes 工厂展开）"
+    },
+    {
+      "endpoint": "GET /service/environment/environments",
+      "purpose": "/service/environment/environments"
+    },
+    {
+      "endpoint": "POST /service/environment/environments",
+      "purpose": "/service/environment/environments"
+    },
+    {
+      "endpoint": "GET /service/environment/environments/{id}",
+      "purpose": "/service/environment/environments/{id}"
+    },
+    {
+      "endpoint": "PUT /service/environment/environments/{id}",
+      "purpose": "/service/environment/environments/{id}"
+    },
+    {
+      "endpoint": "DELETE /service/environment/environments/{id}",
+      "purpose": "/service/environment/environments/{id}"
+    },
+    {
+      "endpoint": "DELETE /service/environment/environments/batch",
+      "purpose": "/service/environment/environments/batch"
+    },
+    {
+      "endpoint": "GET /service/environment/environments/stats",
+      "purpose": "/service/environment/environments/stats"
     }
   ],
   "aliothVersion": "0.7.0"

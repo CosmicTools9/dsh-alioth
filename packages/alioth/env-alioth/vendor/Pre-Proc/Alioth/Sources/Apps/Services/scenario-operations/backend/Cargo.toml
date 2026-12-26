@@ -1,0 +1,31 @@
+[package]
+name = "alioth-service-scenario-operations"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+
+[dependencies]
+actix-web.workspace = true
+sqlx.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+chrono.workspace = true
+rust_decimal.workspace = true
+async-trait.workspace = true
+log.workspace = true
+tokio.workspace = true
+alioth-service-measurement = { path = "../../measurement/backend" }
+common = { path = "../../../../../../../Framework/backend/common" }
+ontology-binding = { path = "../../../../../../../Framework/backend/ontology-binding" }
+llm = { path = "../../../../../../../Framework/backend/llm" }
+crud = { path = "../../../../../../../Framework/backend/crud" }
+trigger-registry = { path = "../../../../../../../Framework/backend/trigger-registry" }
+
+[lib]
+name = "alioth_service_scenario_operations"
+path = "src/lib.rs"
+crate-type = ["lib"]
+
+[dev-dependencies]
+tokio.workspace = true

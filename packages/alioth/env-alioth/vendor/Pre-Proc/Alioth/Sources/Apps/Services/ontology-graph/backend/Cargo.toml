@@ -1,0 +1,20 @@
+[package]
+name = "alioth-service-ontology-graph"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+
+[dependencies]
+actix-web = { workspace = true }
+sqlx = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+common = { path = "../../../../../../../Framework/backend/common" }
+
+[lib]
+name = "alioth_service_ontology_graph"
+path = "src/lib.rs"
+crate-type = ["lib"]
+
+[dev-dependencies]

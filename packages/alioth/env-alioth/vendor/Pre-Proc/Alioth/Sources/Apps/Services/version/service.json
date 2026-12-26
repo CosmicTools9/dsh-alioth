@@ -78,7 +78,27 @@
     "version.rolled_back"
   ],
   "services": [
-    "identity"
+    "identity",
+    {
+      "endpoint": "GET /service/version/versions/{id}",
+      "purpose": "/service/version/versions/{id}"
+    },
+    {
+      "endpoint": "PUT /service/version/versions/{id}",
+      "purpose": "/service/version/versions/{id}"
+    },
+    {
+      "endpoint": "DELETE /service/version/versions/{id}",
+      "purpose": "/service/version/versions/{id}"
+    },
+    {
+      "endpoint": "GET /service/version/versions",
+      "purpose": "/service/version/versions"
+    },
+    {
+      "endpoint": "POST /service/version/versions",
+      "purpose": "/service/version/versions"
+    }
   ],
   "subscribes": [],
   "version": "0.1.0"

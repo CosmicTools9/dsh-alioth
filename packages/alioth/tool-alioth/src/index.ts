@@ -45,6 +45,8 @@ export interface Config {
   genBridgeBin?: string
   /** `app_agent_verify_bridge` binary path (fallback env `ALIOTH_VERIFY_BRIDGE_BIN`). */
   verifyBridgeBin?: string
+  /** DSN handed to `app_agent_verify_bridge` for AppAgent `ctx.pool` tools (fallback env `ALIOTH_DATABASE_URL`; empty string forces offline pool). */
+  verifyDatabaseUrl?: string
   /** Read-only DSN of a database containing physical isahl tables (fallback env `ALIOTH_MODEL_SCHEMA_DATABASE_URL`). */
   modelSchemaDatabaseUrl?: string
   /** Rust compile verification policy (fallback env `ALIOTH_CARGO_VERIFY`, default `if-available`). */
@@ -57,6 +59,7 @@ export const Config: z<Config> = z.object({
   approvalMode: z.union(['required', 'bypass'] as const).default('bypass'),
   genBridgeBin: z.string(),
   verifyBridgeBin: z.string(),
+  verifyDatabaseUrl: z.string(),
   modelSchemaDatabaseUrl: z.string(),
   cargoVerify: z.union(['required', 'if-available', 'off'] as const),
 })
@@ -1374,10 +1377,12 @@ export function apply(ctx: Context, config: Config): void {
   registerModelingBridgeTools(ctx, verifyWorkspaceRoot, {
     ...(config.verifyBridgeBin ? { verifyBridgeBin: config.verifyBridgeBin } : {}),
     ...(verifyMetaRoot === undefined ? {} : { verifyMetaRoot }),
+    ...(config.verifyDatabaseUrl !== undefined ? { databaseUrl: config.verifyDatabaseUrl } : {}),
   })
   registerAppAgentTools(ctx, {
     workspaceRoot: verifyWorkspaceRoot,
     ...(config.verifyBridgeBin ? { verifyBridgeBin: config.verifyBridgeBin } : {}),
     ...(verifyMetaRoot === undefined ? {} : { verifyMetaRoot }),
+    ...(config.verifyDatabaseUrl !== undefined ? { databaseUrl: config.verifyDatabaseUrl } : {}),
   })
 }

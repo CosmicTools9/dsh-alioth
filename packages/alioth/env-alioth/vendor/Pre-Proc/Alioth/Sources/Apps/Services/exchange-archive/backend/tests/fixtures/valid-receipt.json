@@ -1,0 +1,12 @@
+{
+  "format": "cta-evidence-package/v1",
+  "packageId": "1001",
+  "version": 1,
+  "contentDigest": "49f1e60a3214dafc68908268a0f2afcd84617e8c8309a470d700273c47b542a0",
+  "packageDigest": "0802e8d9886a755347bd34a77c78fe966ad73ed2983674434d55f502beaa9e68",
+  "generatorVersion": "cta-evidence-package/v1+generator-1",
+  "sealedAt": "2026-01-01T00:00:00Z",
+  "sealedBy": "4001",
+  "classification": "confidential",
+  "sharePolicy": "case-members-only"
+}

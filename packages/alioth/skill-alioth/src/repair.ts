@@ -44,6 +44,7 @@ export type FailureKind =
   | 'write-outside-sandbox'
   | 'plan-write-outside-scope'
   | 'step-input-missing'
+  | 'unresolved-template-var'
   | 'unknown'
 
 /** 一次失败的结构化修复契约。 */
@@ -77,6 +78,7 @@ export const REGISTERED_RULE_IDS: readonly string[] = [
   'tool-write-outside-sandbox',
   'plan-phase-write-outside-scope',
   'step-input-missing',
+  'gate-unresolved-template-var',
   'unknown-failure',
 ]
 
@@ -136,6 +138,15 @@ function classify(failure: FailureKind, source: string): RepairRule {
         message: source === ''
           ? () => '步骤声明的上游输入缺失（未启动）'
           : id => `步骤 ${id} 声明的上游输入缺失（未启动）`,
+      }
+    case 'unresolved-template-var':
+      return {
+        ruleId: 'gate-unresolved-template-var',
+        class: 'fixable',
+        suggestedAction: '把缺失模板变量经 context 参数显式传入（候选见证据），或先产出对应 flow-plan/骨架后重试',
+        message: source === ''
+          ? () => '适配器模板变量未解析（未启动）'
+          : name => `适配器模板变量未解析（${name}，未启动）`,
       }
     case 'gate-output-missing':
       return {

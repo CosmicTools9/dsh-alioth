@@ -10,6 +10,7 @@ mod advanced_runtime;
 mod balance;
 mod cross_namespace;
 mod domain;
+mod end_to_end;
 mod field;
 mod materialization;
 mod observed_refresh;
@@ -26,6 +27,7 @@ pub use cross_namespace::{
     CrossNamespaceRow,
 };
 pub use domain::{DomainCoverageCertificate, ExchangeDomain};
+pub use end_to_end::EndToEndRefinementCertificate;
 pub use field::{FieldBinding, FieldBindingCertificate};
 pub use materialization::{
     try_materialize_reference, try_recompute_reference, MaterializationCertificate,

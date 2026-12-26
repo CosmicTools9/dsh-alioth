@@ -4,6 +4,9 @@
  * Rust `app_agent_verify_bridge` binary — zero logic duplication, honest `ok`.
  */
 
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
 import type { Context } from "@deepseek-ai/cordis";
 import { defineTool } from "@deepseek-ai/dsh-tools";
 import { runVerifyBridge, type RunVerifyToolInput } from "./verify-bridge.ts";
@@ -47,11 +50,14 @@ export function registerModelingBridgeTools(
   options: {
     readonly verifyBridgeBin?: string | undefined;
     readonly verifyMetaRoot?: string | undefined;
+    readonly databaseUrl?: string | undefined;
   },
 ): void {
+  const bridgeDatabaseUrl = options.databaseUrl ?? process.env.ALIOTH_DATABASE_URL;
   const runOpts = {
     ...(options.verifyBridgeBin ? { binPath: options.verifyBridgeBin } : {}),
     ...(options.verifyMetaRoot ? { metaRoot: options.verifyMetaRoot } : {}),
+    ...(bridgeDatabaseUrl !== undefined ? { databaseUrl: bridgeDatabaseUrl } : {}),
   };
 
   const invoke = async (
@@ -103,7 +109,12 @@ export function registerModelingBridgeTools(
         llmResponseFile: {
           type: "string",
           description:
-            "可选离线规划 LLM 应答文本 JSON 文件（测试/确定性回放用；缺省离线桥不调用外部 LLM，会如实报 LLM 调用失败）",
+            "可选离线规划 LLM 应答文本 JSON 文件路径（与 llmResponse 互斥；缺省离线桥不调用外部 LLM，会如实报 LLM 调用失败）",
+        },
+        llmResponse: {
+          type: "string",
+          description:
+            "可选内联本体规划 LLM 应答 JSON 文本（模型直接给出 OntologyPlanning 契约 JSON；工具代写临时文件并清理，无需模型管理临时路径）",
         },
         skipProgramGates: {
           type: "boolean",
@@ -120,24 +131,61 @@ export function registerModelingBridgeTools(
         ],
       },
       async execute(args) {
-        return invoke("analyze_ontology", {
-          namespace: args.namespace,
-          app: args.app,
-          userDescription: args.userDescription,
-          ...(args.goal === undefined ? {} : { goal: args.goal }),
-          ...(args.seedRequirement === undefined
-            ? {}
-            : { seedRequirement: args.seedRequirement }),
-          ...(args.catalogJson === undefined
-            ? {}
-            : { catalogJson: args.catalogJson }),
-          ...(args.llmResponseFile === undefined
-            ? {}
-            : { llmResponseFile: args.llmResponseFile }),
-          ...(args.skipProgramGates === undefined
-            ? {}
-            : { skipProgramGates: args.skipProgramGates }),
-        });
+        const inline = args.llmResponse?.trim() ?? "";
+        if (inline !== "" && (args.llmResponseFile?.trim() ?? "") !== "") {
+          return {
+            ok: false,
+            success: false,
+            tool: "analyze_ontology",
+            status: "bad_request",
+            degraded: false,
+            summary: "llmResponse 与 llmResponseFile 互斥，只传一个",
+            raw: {},
+          };
+        }
+        if (inline === "") {
+          return invoke("analyze_ontology", {
+            namespace: args.namespace,
+            app: args.app,
+            userDescription: args.userDescription,
+            ...(args.goal === undefined ? {} : { goal: args.goal }),
+            ...(args.seedRequirement === undefined
+              ? {}
+              : { seedRequirement: args.seedRequirement }),
+            ...(args.catalogJson === undefined
+              ? {}
+              : { catalogJson: args.catalogJson }),
+            ...(args.llmResponseFile === undefined
+              ? {}
+              : { llmResponseFile: args.llmResponseFile }),
+            ...(args.skipProgramGates === undefined
+              ? {}
+              : { skipProgramGates: args.skipProgramGates }),
+          });
+        }
+        const dir = await mkdtemp(path.join(os.tmpdir(), "alioth-ontology-llm-"));
+        try {
+          const file = path.join(dir, "response.txt");
+          await writeFile(file, args.llmResponse ?? "", "utf8");
+          return await invoke("analyze_ontology", {
+            namespace: args.namespace,
+            app: args.app,
+            userDescription: args.userDescription,
+            llmResponseFile: file,
+            ...(args.goal === undefined ? {} : { goal: args.goal }),
+            ...(args.seedRequirement === undefined
+              ? {}
+              : { seedRequirement: args.seedRequirement }),
+            ...(args.catalogJson === undefined
+              ? {}
+              : { catalogJson: args.catalogJson }),
+            ...(args.skipProgramGates === undefined
+              ? {}
+              : { skipProgramGates: args.skipProgramGates }),
+          });
+        } finally {
+          await rm(dir, { recursive: true, force: true });
+        }
       },
       presentCall: present("AnalyzeOntology"),
     }),

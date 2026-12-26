@@ -1,0 +1,28 @@
+[package]
+name = "alioth-service-v-command-link"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+
+[dependencies]
+actix-web.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+chrono.workspace = true
+async-trait.workspace = true
+log.workspace = true
+common = { path = "../../../../../../../Framework/backend/common" }
+vcommand-codec = { path = "../../../../../Shared/vcommand-codec" }
+rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "std", "tls12"] }
+rustls-pemfile = "2"
+tokio-rustls = "0.26"
+x509-parser = "0.18"
+
+[lib]
+name = "alioth_service_v_command_link"
+path = "src/lib.rs"
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }

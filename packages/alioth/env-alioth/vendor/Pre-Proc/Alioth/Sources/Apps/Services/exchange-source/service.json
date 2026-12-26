@@ -1,0 +1,524 @@
+{
+  "id": "exchange-source",
+  "namespace": "Alioth",
+  "version": "0.1.0",
+  "domain": "交换采集",
+  "layer": 2,
+  "hasBackend": true,
+  "hasFrontend": false,
+  "factors": [],
+  "dtoDependencies": [],
+  "dtoExposes": {
+    "queries": [
+      "list",
+      "detail"
+    ],
+    "refs": [
+      "ExternalSystem",
+      "ConnectionEndpoint"
+    ]
+  },
+  "publishes": [
+    "exchange.source.discovered",
+    "exchange.source.connected"
+  ],
+  "subscribes": [],
+  "ontology": {
+    "entities": [
+      {
+        "name": "ExternalSystem",
+        "table": "isahl.zc_id_protocol",
+        "inherits": "zc_id_lifecycle",
+        "coordinates": {
+          "scene": {
+            "code": "JB"
+          },
+          "factor": {
+            "code": "GEA"
+          },
+          "function": {
+            "code": "↑_HF"
+          }
+        },
+        "notes": "实现-协议：外部系统登记（编码、名称、连接设置）。",
+        "field_mappings": [
+          {
+            "json_path": "id",
+            "column": "id",
+            "data_type": "bigint",
+            "nullable": false,
+            "semantic_type": "bigint",
+            "category": "auto"
+          },
+          {
+            "json_path": "code",
+            "column": "code",
+            "data_type": "text",
+            "nullable": true,
+            "semantic_type": "text",
+            "category": "scalar"
+          },
+          {
+            "json_path": "name",
+            "column": "notice",
+            "data_type": "text",
+            "nullable": true,
+            "semantic_type": "text",
+            "category": "scalar"
+          },
+          {
+            "json_path": "comments",
+            "column": "comments",
+            "data_type": "text",
+            "nullable": true,
+            "semantic_type": "text",
+            "category": "scalar"
+          },
+          {
+            "json_path": "settings",
+            "column": "settings",
+            "data_type": "jsonb",
+            "nullable": true,
+            "semantic_type": "jsonb",
+            "category": "scalar"
+          },
+          {
+            "json_path": "enc_fields",
+            "column": "enc_fields",
+            "data_type": "jsonb",
+            "nullable": true,
+            "semantic_type": "jsonb",
+            "category": "scalar"
+          },
+          {
+            "json_path": "createdAt",
+            "column": "created_at",
+            "data_type": "timestamp with time zone",
+            "nullable": false,
+            "semantic_type": "timestamptz",
+            "category": "auto"
+          }
+        ],
+        "relationships": []
+      },
+      {
+        "name": "DiscoveryRun",
+        "table": "isahl.zc_id_oper-observe_prj",
+        "inherits": "isahl.zc_id_operation",
+        "coordinates": {
+          "scene": {
+            "code": "JB"
+          },
+          "factor": {
+            "code": "FRA"
+          },
+          "function": {
+            "code": "↑_HF"
+          }
+        },
+        "notes": "操作-项目调研：一次自动发现扫描的观测记录。",
+        "field_mappings": [
+          {
+            "json_path": "id",
+            "column": "id",
+            "data_type": "bigint",
+            "nullable": false,
+            "semantic_type": "bigint",
+            "category": "auto"
+          },
+          {
+            "json_path": "code",
+            "column": "code",
+            "data_type": "text",
+            "nullable": true,
+            "semantic_type": "text",
+            "category": "scalar"
+          },
+          {
+            "json_path": "name",
+            "column": "notice",
+            "data_type": "text",
+            "nullable": true,
+            "semantic_type": "text",
+            "category": "scalar"
+          },
+          {
+            "json_path": "period",
+            "column": "qk_period",
+            "data_type": "bigint",
+            "nullable": true,
+            "semantic_type": "bigint",
+            "category": "auto"
+          },
+          {
+            "json_path": "subjectId",
+            "column": "fk_subject",
+            "data_type": "bigint",
+            "nullable": true,
+            "semantic_type": "bigint",
+            "category": "auto"
+          },
+          {
+            "json_path": "operatorId",
+            "column": "fk_operator",
+            "data_type": "bigint",
+            "nullable": true,
+            "semantic_type": "bigint",
+            "category": "auto"
+          },
+          {
+            "json_path": "meta",
+            "column": "meta",
+            "data_type": "jsonb",
+            "nullable": true,
+            "semantic_type": "jsonb",
+            "category": "scalar"
+          }
+        ],
+        "relationships": []
+      },
+      {
+        "name": "ConnectionEndpoint",
+        "table": "isahl.zc_id_prot-openapi_config",
+        "inherits": "isahl.zc_id_protocol",
+        "coordinates": {
+          "scene": {
+            "code": "JB"
+          },
+          "factor": {
+            "code": "GEA"
+          },
+          "function": {
+            "code": "↓_HF"
+          }
+        },
+        "notes": "协议-开放接口配置：端点路径、认证方式与校验状态。",
+        "field_mappings": [
+          {
+            "json_path": "id",
+            "column": "id",
+            "data_type": "bigint",
+            "nullable": false,
+            "semantic_type": "bigint",
+            "category": "auto"
+          },
+          {
+            "json_path": "code",
+            "column": "code",
+            "data_type": "text",
+            "nullable": true,
+            "semantic_type": "text",
+            "category": "scalar"
+          },
+          {
+            "json_path": "name",
+            "column": "notice",
+            "data_type": "text",
+            "nullable": true,
+            "semantic_type": "text",
+            "category": "scalar"
+          },
+          {
+            "json_path": "settings",
+            "column": "settings",
+            "data_type": "jsonb",
+            "nullable": true,
+            "semantic_type": "jsonb",
+            "category": "scalar"
+          },
+          {
+            "json_path": "enc_fields",
+            "column": "enc_fields",
+            "data_type": "jsonb",
+            "nullable": true,
+            "semantic_type": "jsonb",
+            "category": "scalar"
+          }
+        ],
+        "relationships": []
+      }
+    ]
+  },
+  "entities": {
+    "dto": {
+      "ExternalSystem": {
+        "list": {
+          "id": {
+            "column": "id",
+            "type": "i64"
+          },
+          "code": {
+            "column": "code",
+            "type": "String"
+          },
+          "name": {
+            "column": "notice",
+            "type": "String"
+          },
+          "comments": {
+            "column": "comments",
+            "type": "String"
+          },
+          "created_at": {
+            "column": "created_at",
+            "type": "DateTime"
+          }
+        },
+        "detail": {
+          "id": {
+            "column": "id",
+            "type": "i64"
+          },
+          "code": {
+            "column": "code",
+            "type": "String"
+          },
+          "name": {
+            "column": "notice",
+            "type": "String"
+          },
+          "comments": {
+            "column": "comments",
+            "type": "String"
+          },
+          "settings": {
+            "column": "settings",
+            "type": "Value"
+          },
+          "enc_fields": {
+            "column": "enc_fields",
+            "type": "Value"
+          },
+          "created_at": {
+            "column": "created_at",
+            "type": "DateTime"
+          },
+          "updated_at": {
+            "column": "updated_at",
+            "type": "DateTime"
+          }
+        },
+        "create": {
+          "code": {
+            "column": "code",
+            "type": "String"
+          },
+          "name": {
+            "column": "notice",
+            "type": "String"
+          },
+          "comments": {
+            "column": "comments",
+            "type": "String"
+          },
+          "settings": {
+            "column": "settings",
+            "type": "Value"
+          }
+        },
+        "update": {
+          "id": {
+            "column": "id",
+            "type": "i64"
+          },
+          "code": {
+            "column": "code",
+            "type": "String"
+          },
+          "name": {
+            "column": "notice",
+            "type": "String"
+          },
+          "comments": {
+            "column": "comments",
+            "type": "String"
+          },
+          "settings": {
+            "column": "settings",
+            "type": "Value"
+          }
+        }
+      },
+      "DiscoveryRun": {
+        "list": {
+          "id": {
+            "column": "id",
+            "type": "i64"
+          },
+          "code": {
+            "column": "code",
+            "type": "String"
+          },
+          "name": {
+            "column": "notice",
+            "type": "String"
+          },
+          "period": {
+            "column": "qk_period",
+            "type": "i64"
+          },
+          "meta": {
+            "column": "meta",
+            "type": "Value"
+          }
+        }
+      },
+      "ConnectionEndpoint": {
+        "list": {
+          "id": {
+            "column": "id",
+            "type": "i64"
+          },
+          "code": {
+            "column": "code",
+            "type": "String"
+          },
+          "name": {
+            "column": "notice",
+            "type": "String"
+          },
+          "settings": {
+            "column": "settings",
+            "type": "Value"
+          }
+        }
+      }
+    }
+  },
+  "aliothVersion": "10.0.0",
+  "backendCrate": "alioth-service-exchange-source",
+  "services": [
+    {
+      "endpoint": "GET /external-systems",
+      "purpose": "清单 ExternalSystem（外部系统登记，protocol 分区）（crud_routes 工厂展开；框架 ListQuery 分页）"
+    },
+    {
+      "endpoint": "GET /discovery-runs",
+      "purpose": "清单 DiscoveryRun（自动发现扫描观测）（crud_routes 工厂展开；框架 ListQuery 分页）"
+    },
+    {
+      "endpoint": "POST /discovery-runs",
+      "purpose": "清单 DiscoveryRun（自动发现扫描观测）（crud_routes 工厂展开）"
+    },
+    {
+      "endpoint": "GET /connection-endpoints",
+      "purpose": "清单 ConnectionEndpoint（开放接口端点配置）（crud_routes 工厂展开；框架 ListQuery 分页）"
+    },
+    {
+      "endpoint": "POST /connection-endpoints",
+      "purpose": "清单 ConnectionEndpoint（开放接口端点配置）（crud_routes 工厂展开）"
+    },
+    {
+      "endpoint": "GET /connection-endpoints/{id}",
+      "purpose": "/connection-endpoints 资源详情（crud_routes 工厂展开）"
+    },
+    {
+      "endpoint": "PUT /connection-endpoints/{id}",
+      "purpose": "/connection-endpoints 资源更新（crud_routes 工厂展开）"
+    },
+    {
+      "endpoint": "DELETE /connection-endpoints/{id}",
+      "purpose": "/connection-endpoints 资源软删（crud_routes 工厂展开）"
+    },
+    {
+      "endpoint": "DELETE /connection-endpoints/batch",
+      "purpose": "/connection-endpoints 资源批量软删（crud_routes 工厂展开）"
+    },
+    {
+      "endpoint": "GET /source-artifacts",
+      "purpose": "原件接收回执列表（仅可见文件的回执；source_artifacts 行 OA 判定）"
+    },
+    {
+      "endpoint": "POST /source-artifacts",
+      "purpose": "登记原件接收回执（file-document 文件 + even-log 回执；不含 case_id；三授权列全空拒绝）"
+    },
+    {
+      "endpoint": "GET /service/exchange-source/external-systems",
+      "purpose": "/service/exchange-source/external-systems"
+    },
+    {
+      "endpoint": "GET /service/exchange-source/external-systems/{id}",
+      "purpose": "/service/exchange-source/external-systems/{id}"
+    },
+    {
+      "endpoint": "GET /service/exchange-source/discovery-runs",
+      "purpose": "/service/exchange-source/discovery-runs"
+    },
+    {
+      "endpoint": "POST /service/exchange-source/discovery-runs",
+      "purpose": "/service/exchange-source/discovery-runs"
+    },
+    {
+      "endpoint": "GET /service/exchange-source/discovery-runs/{id}",
+      "purpose": "/service/exchange-source/discovery-runs/{id}"
+    },
+    {
+      "endpoint": "PUT /service/exchange-source/discovery-runs/{id}",
+      "purpose": "/service/exchange-source/discovery-runs/{id}"
+    },
+    {
+      "endpoint": "DELETE /service/exchange-source/discovery-runs/{id}",
+      "purpose": "/service/exchange-source/discovery-runs/{id}"
+    },
+    {
+      "endpoint": "GET /service/exchange-source/connection-endpoints",
+      "purpose": "/service/exchange-source/connection-endpoints"
+    },
+    {
+      "endpoint": "POST /service/exchange-source/connection-endpoints",
+      "purpose": "/service/exchange-source/connection-endpoints"
+    },
+    {
+      "endpoint": "GET /service/exchange-source/connection-endpoints/{id}",
+      "purpose": "/service/exchange-source/connection-endpoints/{id}"
+    },
+    {
+      "endpoint": "PUT /service/exchange-source/connection-endpoints/{id}",
+      "purpose": "/service/exchange-source/connection-endpoints/{id}"
+    },
+    {
+      "endpoint": "DELETE /service/exchange-source/connection-endpoints/{id}",
+      "purpose": "/service/exchange-source/connection-endpoints/{id}"
+    },
+    {
+      "endpoint": "POST /service/exchange-source/discovery-runs/{id}/execute",
+      "purpose": "/service/exchange-source/discovery-runs/{id}/execute"
+    },
+    {
+      "endpoint": "DELETE /service/exchange-source/discovery-runs/batch",
+      "purpose": "/service/exchange-source/discovery-runs/batch"
+    },
+    {
+      "endpoint": "GET /service/exchange-source/source-artifacts",
+      "purpose": "/service/exchange-source/source-artifacts"
+    },
+    {
+      "endpoint": "POST /service/exchange-source/source-artifacts",
+      "purpose": "/service/exchange-source/source-artifacts"
+    },
+    {
+      "endpoint": "GET /service/exchange-source/source-artifacts/{id}",
+      "purpose": "/service/exchange-source/source-artifacts/{id}"
+    },
+    {
+      "endpoint": "POST /service/exchange-source/source-artifacts/{id}/seal",
+      "purpose": "/service/exchange-source/source-artifacts/{id}/seal"
+    },
+    {
+      "endpoint": "GET /service/exchange-source/source-artifacts/{id}/content",
+      "purpose": "/service/exchange-source/source-artifacts/{id}/content"
+    },
+    {
+      "endpoint": "POST /service/exchange-source/file-sources/detect",
+      "purpose": "/service/exchange-source/file-sources/detect"
+    },
+    {
+      "endpoint": "POST /service/exchange-source/file-sources/anchor",
+      "purpose": "/service/exchange-source/file-sources/anchor"
+    },
+    {
+      "endpoint": "DELETE /service/exchange-source/connection-endpoints/batch",
+      "purpose": "/service/exchange-source/connection-endpoints/batch"
+    }
+  ]
+}

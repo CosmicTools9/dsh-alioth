@@ -1,0 +1,68 @@
+{
+  "format": "cta-evidence-package-tamper-cases/v1",
+  "cases": [
+    {
+      "name": "member-content-tampered",
+      "mutation": "flip-content",
+      "target": "originals/5001/statement.txt",
+      "expectedIssue": "member.digest-mismatch"
+    },
+    {
+      "name": "derived-member-removed",
+      "mutation": "drop-member",
+      "target": "derived/5001/canonical.json",
+      "expectedIssue": "member.missing"
+    },
+    {
+      "name": "unlisted-extra-member",
+      "mutation": "add-extra",
+      "target": "originals/9999/injected.txt",
+      "expectedIssue": "member.unlisted"
+    },
+    {
+      "name": "duplicate-member-name",
+      "mutation": "duplicate-name",
+      "target": "derived/5001/canonical.json",
+      "expectedIssue": "member.duplicate"
+    },
+    {
+      "name": "traversal-path",
+      "mutation": "rename-member",
+      "target": "originals/5001/statement.txt",
+      "replacement": "../escape.txt",
+      "expectedIssue": "member.unsafe-path"
+    },
+    {
+      "name": "absolute-path",
+      "mutation": "rename-member",
+      "target": "report.html",
+      "replacement": "/report.html",
+      "expectedIssue": "member.unsafe-path"
+    },
+    {
+      "name": "windows-drive-path",
+      "mutation": "rename-member",
+      "target": "report.html",
+      "replacement": "C:\\report.html",
+      "expectedIssue": "member.unsafe-path"
+    },
+    {
+      "name": "custody-sequence-gap",
+      "mutation": "custody-sequence-gap",
+      "target": "custody.jsonl",
+      "expectedIssue": "custody.sequence-break"
+    },
+    {
+      "name": "custody-time-regression",
+      "mutation": "custody-time-regression",
+      "target": "custody.jsonl",
+      "expectedIssue": "custody.time-regression"
+    },
+    {
+      "name": "custody-invalid-line",
+      "mutation": "custody-invalid-line",
+      "target": "custody.jsonl",
+      "expectedIssue": "custody.invalid-line"
+    }
+  ]
+}

@@ -335,7 +335,7 @@ function ProductListPage() {
 
 ### 6.4 关键规则
 
-判据：gate `module-manifest-consistency` + `app-shell-tabs`（`scripts/pre/gates.ts` 登记）；覆盖：门禁 `scripts/check/check-visual-verify.ts`（前端改动须附原型视觉验证报告 ≥6 维）。
+判据：gate `module-manifest-consistency` + `app-shell-tabs`（`scripts/pre/gates.ts` 登记）；覆盖：门禁 `scripts/check/check-visual-verify.ts`（仅校验原型设计报告；实现证据见 `DESIGN_CONTRACT_SPEC` DC-9.4）。
 
 - **应用视角下 Navigation 侧栏只显示当前 App 的模块导航（不显示应用列表）**：模块导航通过 TopBar 左侧 `ModuleTabs` 呈现；Navigation 侧栏默认只保留当前 App 的 `useModuleSidebar()` 推送的 navItems，MUST NOT 渲染其他模块的导航项或以其为分组标题。**多槽注册表**（`openspec/specs/gateway-navigation-modes` 的 `module-sidebar-slot-registry`）：`setModuleSidebarEntry(moduleId, …)` / `clearModuleSidebarEntry(moduleId)` 按 moduleId 维护模块导航槽（`ModuleLayout` embedded 态自动按 `workspaceConfig.moduleId` 写槽/清槽，卸载时精确清理该槽）；`useModuleSidebar()` 读端 = URL 激活模块槽 → 最近写入槽 → 首个槽 → 旧单槽键回退。
 - **应用视角下品牌标识只出现一次**：TopBar 已在 `logo` 槽展示应用名（`currentApp.name`），模块 Sidebar 品牌 block 已整体移除（详见 §11.11.6），禁止在两个位置同时出现品牌元素。
@@ -783,7 +783,7 @@ AliothStudio 前端设计 Tokens 的**唯一来源**是 `Framework/frontend/comp
    - 任何在大陆可达性不达标的字体服务
 2. **所有字体必须从同源（same-origin）加载**，即从当前应用自己的静态资源服务器提供，路径前缀 `/fonts/...`。
 3. **HTML 原型与生产代码统一**：HTML 原型（`Pre-Proc/*/Prototypes/*/v*.html`）使用本地 `Framework/frontend/public/fonts/` 下的 woff2 文件（详见 `HTML_DESIGN_SPEC.md §1.2`）；原型产物引用 Google Fonts 等外链由门禁拒绝（门禁：`scripts/check/check-prototype-offline.ts`）。
-4. **Vendor 文件策略外推**：`HTML_DESIGN_SPEC.md §1.1` 已规定 React/Babel UMD 走本地 vendor；本条将同一原则外推至字体资源。
+4. **Vendor 文件策略外推**：`HTML_DESIGN_SPEC.md §1.1` 已规定 React 19 UMD（仅构建产物运行时宿主桥接）走本地 vendor；本条将同一原则外推至字体资源。
 
 **字体规范（2026-06-14 升级）**：
 

@@ -1,0 +1,68 @@
+{
+  "id": "v-command-link",
+  "namespace": "Alioth",
+  "version": "0.1.0",
+  "domain": "车载指挥实时链路（R-Chess MQTT/TLS）",
+  "layer": 2,
+  "hasBackend": true,
+  "hasFrontend": false,
+  "backendCrate": "alioth-service-v-command-link",
+  "factors": [],
+  "dtoDependencies": [],
+  "dtoExposes": {
+    "queries": [],
+    "refs": []
+  },
+  "publishes": [],
+  "subscribes": [],
+  "services": [
+    {
+      "operationId": "v-command-link.status",
+      "endpoint": "GET /service/v-command-link/status",
+      "handler": "status",
+      "input": "LinkStatusQuery",
+      "output": "LinkStatus",
+      "outputContractRef": "LinkStatus"
+    },
+    {
+      "operationId": "v-command-link.discovery",
+      "endpoint": "GET /service/v-command-link/discovery",
+      "handler": "discovery",
+      "input": "DiscoveryQuery",
+      "output": "DiscoveryInfo",
+      "outputContractRef": "DiscoveryInfo"
+    },
+    {
+      "operationId": "v-command-link.seats",
+      "endpoint": "GET /service/v-command-link/seats",
+      "handler": "seats",
+      "input": "SeatQuery",
+      "output": "SeatPresenceList",
+      "outputContractRef": "SeatPresenceList"
+    },
+    {
+      "operationId": "v-command-link.seats.presence",
+      "endpoint": "POST /service/v-command-link/seats/presence",
+      "handler": "report_presence",
+      "input": "SeatReport",
+      "output": "SeatPresence",
+      "outputContractRef": "SeatPresence"
+    },
+    {
+      "operationId": "v-command-link.events",
+      "endpoint": "GET /service/v-command-link/events",
+      "handler": "events",
+      "input": "EventQuery",
+      "output": "LinkEventList",
+      "outputContractRef": "LinkEventList"
+    },
+    {
+      "operationId": "v-command-link.stream",
+      "endpoint": "GET /service/v-command-link/stream",
+      "handler": "stream",
+      "input": "EventQuery",
+      "output": "SseStream",
+      "outputContractRef": "SseStream"
+    }
+  ]
+}

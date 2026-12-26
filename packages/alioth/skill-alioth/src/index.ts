@@ -45,7 +45,17 @@ export {
   isAllowedGateProgram,
   type UnreachableGateProgram,
 } from './gate-programs.ts'
-export { loadRun, readRun, saveRun, type RunMeta, type RunRecord } from './workspace.ts'
+export { loadRun, readRun, saveRun, runMetaFor, type RunMeta, type RunRecord } from './workspace.ts'
+export {
+  adapterTemplateVarNames,
+  deriveTemplateVariables,
+  describeUnresolvedVariables,
+  readFlowPlanCandidates,
+  scaffoldPreconditionError,
+  type DeriveVariablesInput,
+  type DeriveVariablesResult,
+  type FlowPlanCandidates,
+} from './variables.ts'
 export {
   precheckStepInputs,
   resolveInputTemplate,
@@ -58,6 +68,7 @@ export {
   getKnowledgeManifest,
   listKnowledgeCatalog,
   readKnowledgeDoc,
+  IRON_RULES_TEXT,
 } from './knowledge.ts'
 export {
   ADAPTER_TOOL_TO_DSH,
@@ -88,7 +99,15 @@ export {
   type RetryBudgetOptions,
   type RetryDecision,
 } from './retry-budget.ts'
-export { createProgramRunner, bunAvailable, type ProgramRunnerOptions } from './bun.ts'
+export {
+  createProgramRunner,
+  bunAvailable,
+  isFrontendNpxGate,
+  frontendGateDirectory,
+  resolveOntologyMappingBinary,
+  ONTOLOGY_MAPPING_GATE_PROGRAM,
+  type ProgramRunnerOptions,
+} from './bun.ts'
 export {
   validateCoordinates,
   validateEntitySpec,

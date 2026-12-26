@@ -34,7 +34,7 @@ impl EnvironmentRepository {
             r#"SELECT COALESCE(cc.code, 'uncategorized')::text AS level, COUNT(*)::bigint AS cnt
                FROM isahl."zc_id_even-log" e
                LEFT JOIN isahl."zc_id_cate-log" cc ON cc.id = e.ck_category AND cc.deleted_at IS NULL
-               WHERE e.deleted_at IS NULL
+               WHERE e.deleted_at IS NULL AND (e.code IS NULL OR e.code NOT LIKE 'C4D-%')
                GROUP BY 1"#,
         )
         .fetch_all(&self.pool)
@@ -138,6 +138,7 @@ impl
                    LIMIT 1
                ) rps ON true
                WHERE e.deleted_at IS NULL AND e.settings ? 'type'
+                 AND (e.code IS NULL OR e.code NOT LIKE 'C4D-%')
                ORDER BY e.id DESC LIMIT $1 OFFSET $2"#
         ))
         .bind(page_size)
@@ -146,7 +147,7 @@ impl
         .await
         .map_err(AliothError::from)?;
 
-        let count_sql = r#"SELECT COUNT(*) FROM isahl."zc_id_prot-env_config" e WHERE e.deleted_at IS NULL AND e.settings ? 'type'"#;
+        let count_sql = r#"SELECT COUNT(*) FROM isahl."zc_id_prot-env_config" e WHERE e.deleted_at IS NULL AND e.settings ? 'type' AND (e.code IS NULL OR e.code NOT LIKE 'C4D-%')"#;
         let (total,): (i64,) = sqlx::query_as::<_, (i64,)>(count_sql)
             .fetch_one(&self.pool)
             .await
@@ -177,7 +178,8 @@ impl
                    WHERE rps.ref_left = e.id AND rps.deleted_at IS NULL
                    LIMIT 1
                ) rps ON true
-               WHERE e.id = $1 AND e.deleted_at IS NULL AND e.settings ? 'type'"#
+               WHERE e.id = $1 AND e.deleted_at IS NULL AND e.settings ? 'type'
+                 AND (e.code IS NULL OR e.code NOT LIKE 'C4D-%')"#
         ))
         .bind(id)
         .fetch_optional(&self.pool)
@@ -203,7 +205,7 @@ impl
 
         // 坐标三元组（§6.12 声明即必须）：值经 ontology_binding 解析 code→ZUID，禁硬编码 ZUID
         let (dk_scene, dk_factor, dk_function) =
-            ontology_binding::resolve_conn(&mut *tx, ("JE", "GEC", "↑_DA"))
+            ontology_binding::resolve_conn(&mut tx, ("JE", "GEC", "↑_DA"))
                 .await
                 .map_err(AliothError::from)?;
         let env_id: i64 = sqlx::query_scalar(
@@ -225,16 +227,8 @@ impl
         .map_err(AliothError::from)?;
 
         if let Some(status_id) = req.status {
-            sqlx::query(
-                r#"INSERT INTO isahl."zc_id_lifecycle_r_primary-status" (ref_left, ref_right, created_by_id)
-                   VALUES ($1, $2, $3)"#,
-            )
-            .bind(env_id)
-            .bind(status_id)
-            .bind(user_id)
-            .execute(&mut *tx)
-            .await
-            .map_err(AliothError::from)?;
+            // 主状态桥写径（唯一通道 = common::status::upsert_status_tx）
+            common::status::upsert_status_tx(&mut tx, env_id, status_id, user_id).await?;
         }
 
         tx.commit().await.map_err(AliothError::from)?;
@@ -298,20 +292,9 @@ impl
         .map_err(AliothError::from)?;
 
         if let Some(status_id) = req.status {
-            // 主状态桥 upsert：ref_left 严格唯一索引不含 deleted_at 谓词（软删行仍占位），
-            // 删+插必撞 23505——单语句 ON CONFLICT 换代（publish_test 同款先例）
-            sqlx::query(
-                r#"INSERT INTO isahl."zc_id_lifecycle_r_primary-status" (ref_left, ref_right, created_by_id)
-                   VALUES ($1, $2, $3)
-                   ON CONFLICT (ref_left) DO UPDATE SET ref_right = EXCLUDED.ref_right,
-                                                        deleted_at = NULL, updated_by_id = $3"#,
-            )
-            .bind(id)
-            .bind(status_id)
-            .bind(user_id)
-            .execute(&mut *tx)
-            .await
-            .map_err(AliothError::from)?;
+            // 主状态桥写径（唯一通道 = common::status::upsert_status_tx）。
+            // 原注释所述 ref_left 严格唯一索引（软删行仍占位）由设施内按 ref_left 复活/更新覆盖。
+            common::status::upsert_status_tx(&mut tx, id, status_id, user_id).await?;
         }
 
         tx.commit().await.map_err(AliothError::from)?;

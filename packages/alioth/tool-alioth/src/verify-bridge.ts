@@ -32,6 +32,12 @@ export interface RunVerifyToolInput {
   targetTool?: string;
   paramsFile?: string;
   stepsFile?: string;
+  /** Explicit PostgreSQL DSN for bridge `ctx.pool` (default env ALIOTH_DATABASE_URL; unset → offline 127.0.0.1:1 pool). */
+  databaseUrl?: string;
+  /** Engine-supplied interaction mode: run bridge ctx in InteractionMode::Unattended. */
+  unattended?: boolean;
+  /** Engine-supplied user-message anchor for human_in_loop approvals (never model params). */
+  userMessageId?: number;
 }
 
 export interface VerifyToolVerdict {
@@ -45,6 +51,18 @@ export interface VerifyToolVerdict {
 
 function tail(text: string, maxChars = 2000): string {
   return text.length <= maxChars ? text : text.slice(text.length - maxChars);
+}
+
+function redactDsn(text: string, dsn?: string): string {
+  if (dsn === undefined || dsn === "") return text;
+  let out = text.split(dsn).join("<redacted-dsn>");
+  try {
+    const password = new URL(dsn).password;
+    if (password !== "") out = out.split(decodeURIComponent(password)).join("***").split(password).join("***");
+  } catch {
+    // non-URL DSN (keyword conninfo) already covered by full-string replace
+  }
+  return out;
 }
 
 export function resolveVerifyBridgeBinary(metaRoot: string, configured?: string): string {
@@ -128,6 +146,7 @@ export async function runVerifyBridge(
     metaRoot?: string;
     timeoutMs?: number;
     jsonReportPath?: string;
+    databaseUrl?: string;
   },
 ): Promise<VerifyToolVerdict> {
   const metaRoot = options?.metaRoot ?? findMetaRoot(root);
@@ -175,6 +194,16 @@ export async function runVerifyBridge(
   if (options?.jsonReportPath) {
     argv.push("--json-report", options.jsonReportPath);
   }
+  const databaseUrl = (input.databaseUrl ?? options?.databaseUrl)?.trim();
+  if (databaseUrl) {
+    argv.push("--database-url", databaseUrl);
+  }
+  if (input.unattended === true) {
+    argv.push("--unattended");
+  }
+  if (input.userMessageId !== undefined && Number.isFinite(input.userMessageId)) {
+    argv.push("--user-message-id", String(Math.trunc(input.userMessageId)));
+  }
   const timeoutMs =
     options?.timeoutMs ??
     Math.max((input.timeoutSecs ?? 300) * 1000 + 30_000, 60_000);
@@ -209,7 +238,7 @@ export async function runVerifyBridge(
 
   if (code !== 0) {
     throw new Error(
-      `app_agent_verify_bridge (${input.tool}) 退出码 ${code}：${tail(`${stderr}\n${stdout}`.trim(), 2000)}`,
+      `app_agent_verify_bridge (${input.tool}) 退出码 ${code}：${redactDsn(tail(`${stderr}\n${stdout}`.trim(), 2000), databaseUrl)}`,
     );
   }
 

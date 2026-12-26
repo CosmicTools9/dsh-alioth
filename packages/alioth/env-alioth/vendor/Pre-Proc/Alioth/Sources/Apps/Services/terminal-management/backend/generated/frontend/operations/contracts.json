@@ -1,0 +1,1317 @@
+[
+  {
+    "name": {
+      "raw": "terminal.list",
+      "snake": "terminal.list",
+      "camel": "terminal.list",
+      "pascal": "Terminal.list",
+      "kebab": "terminal.list"
+    },
+    "description": "席位终端台账列表（只读 zc_id_device，含叶表账号/证书摘要）",
+    "inputs": [],
+    "outputs": [
+      {
+        "name": {
+          "raw": "items",
+          "snake": "items",
+          "camel": "items",
+          "pascal": "Items"
+        },
+        "field_type": "Json",
+        "description": null,
+        "nullable": false,
+        "unique": false,
+        "default_value": null,
+        "column": null,
+        "validations": [],
+        "min_cardinality": null,
+        "max_cardinality": null,
+        "is_functional": false,
+        "constraints": [],
+        "quality_rules": []
+      }
+    ],
+    "service": "terminal-management",
+    "endpoint": "/service/terminal-management/terminals",
+    "handler": "list_terminals",
+    "execution": "service",
+    "confirmation": "none"
+  },
+  {
+    "name": {
+      "raw": "terminal.create",
+      "snake": "terminal.create",
+      "camel": "terminal.create",
+      "pascal": "Terminal.create",
+      "kebab": "terminal.create"
+    },
+    "description": "终端注册唯一入口：写 zc_id_devi-chess 叶表 + 同步 isahl_auth.auth_users（同一事务）",
+    "inputs": [
+      {
+        "name": {
+          "raw": "code",
+          "snake": "code",
+          "camel": "code",
+          "pascal": "Code"
+        },
+        "field_type": "Text",
+        "description": null,
+        "nullable": false,
+        "unique": false,
+        "default_value": null,
+        "column": null,
+        "validations": [],
+        "min_cardinality": null,
+        "max_cardinality": null,
+        "is_functional": false,
+        "constraints": [],
+        "quality_rules": []
+      },
+      {
+        "name": {
+          "raw": "username",
+          "snake": "username",
+          "camel": "username",
+          "pascal": "Username"
+        },
+        "field_type": "Text",
+        "description": null,
+        "nullable": false,
+        "unique": false,
+        "default_value": null,
+        "column": null,
+        "validations": [],
+        "min_cardinality": null,
+        "max_cardinality": null,
+        "is_functional": false,
+        "constraints": [],
+        "quality_rules": []
+      },
+      {
+        "name": {
+          "raw": "password",
+          "snake": "password",
+          "camel": "password",
+          "pascal": "Password"
+        },
+        "field_type": "Text",
+        "description": "New terminal accounts require a password; linking an existing SSO account ignores it (the SSO password is never overwritten by registration).",
+        "nullable": true,
+        "unique": false,
+        "default_value": null,
+        "column": null,
+        "validations": [],
+        "min_cardinality": null,
+        "max_cardinality": null,
+        "is_functional": false,
+        "constraints": [],
+        "quality_rules": []
+      },
+      {
+        "name": {
+          "raw": "displayName",
+          "snake": "display_name",
+          "camel": "displayName",
+          "pascal": "DisplayName"
+        },
+        "field_type": "Text",
+        "description": null,
+        "nullable": true,
+        "unique": false,
+        "default_value": null,
+        "column": null,
+        "validations": [],
+        "min_cardinality": null,
+        "max_cardinality": null,
+        "is_functional": false,
+        "constraints": [],
+        "quality_rules": []
+      },
+      {
+        "name": {
+          "raw": "fkUser",
+          "snake": "fk_user",
+          "camel": "fkUser",
+          "pascal": "FkUser"
+        },
+        "field_type": "Text",
+        "description": null,
+        "nullable": true,
+        "unique": false,
+        "default_value": null,
+        "column": null,
+        "validations": [],
+        "min_cardinality": null,
+        "max_cardinality": null,
+        "is_functional": false,
+        "constraints": [],
+        "quality_rules": []
+      },
+      {
+        "name": {
+          "raw": "screenType",
+          "snake": "screen_type",
+          "camel": "screenType",
+          "pascal": "ScreenType"
+        },
+        "field_type": "Text",
+        "description": null,
+        "nullable": true,
+        "unique": false,
+        "default_value": null,
+        "column": null,
+        "validations": [],
+        "min_cardinality": null,
+        "max_cardinality": null,
+        "is_functional": false,
+        "constraints": [],
+        "quality_rules": []
+      },
+      {
+        "name": {
+          "raw": "scenarioId",
+          "snake": "scenario_id",
+          "camel": "scenarioId",
+          "pascal": "ScenarioId"
+        },
+        "field_type": {
+          "Reference": "zuid"
+        },
+        "description": null,
+        "nullable": true,
+        "unique": false,
+        "default_value": null,
+        "column": null,
+        "validations": [],
+        "min_cardinality": null,
+        "max_cardinality": null,
+        "is_functional": false,
+        "constraints": [],
+        "quality_rules": []
+      },
+      {
+        "name": {
+          "raw": "surface",
+          "snake": "surface",
+          "camel": "surface",
+          "pascal": "Surface"
+        },
+        "field_type": "Text",
+        "description": null,
+        "nullable": true,
+        "unique": false,
+        "default_value": null,
+        "column": null,
+        "validations": [],
+        "min_cardinality": null,
+        "max_cardinality": null,
+        "is_functional": false,
+        "constraints": [],
+        "quality_rules": []
+      },
+      {
+        "name": {
+          "raw": "invalidAt",
+          "snake": "invalid_at",
+          "camel": "invalidAt",
+          "pascal": "InvalidAt"
+        },
+        "field_type": "Text",
+        "description": null,
+        "nullable": true,
+        "unique": false,
+        "default_value": null,
+        "column": null,
+        "validations": [],
+        "min_cardinality": null,
+        "max_cardinality": null,
+        "is_functional": false,
+        "constraints": [],
+        "quality_rules": []
+      },
+      {
+        "name": {
+          "raw": "token",
+          "snake": "token",
+          "camel": "token",
+          "pascal": "Token"
+        },
+        "field_type": "Text",
+        "description": null,
+        "nullable": true,
+        "unique": false,
+        "default_value": null,
+        "column": null,
+        "validations": [],
+        "min_cardinality": null,
+        "max_cardinality": null,
+        "is_functional": false,
+        "constraints": [],
+        "quality_rules": []
+      },
+      {
+        "name": {
+          "raw": "deviceId",
+          "snake": "device_id",
+          "camel": "deviceId",
+          "pascal": "DeviceId"
+        },
+        "field_type": {
+          "Reference": "zuid"
+        },
+        "description": null,
+        "nullable": true,
+        "unique": false,
+        "default_value": null,
+        "column": null,
+        "validations": [],
+        "min_cardinality": null,
+        "max_cardinality": null,
+        "is_functional": false,
+        "constraints": [],
+        "quality_rules": []
+      },
+      {
+        "name": {
+          "raw": "profile",
+          "snake": "profile",
+          "camel": "profile",
+          "pascal": "Profile"
+        },
+        "field_type": "Json",
+        "description": null,
+        "nullable": true,
+        "unique": false,
+        "default_value": null,
+        "column": null,
+        "validations": [],
+        "min_cardinality": null,
+        "max_cardinality": null,
+        "is_functional": false,
+        "constraints": [],
+        "quality_rules": []
+      }
+    ],
+    "outputs": [
+      {
+        "name": {
+          "raw": "data",
+          "snake": "data",
+          "camel": "data",
+          "pascal": "Data"
+        },
+        "field_type": "Json",
+        "description": null,
+        "nullable": false,
+        "unique": false,
+        "default_value": null,
+        "column": null,
+        "validations": [],
+        "min_cardinality": null,
+        "max_cardinality": null,
+        "is_functional": false,
+        "constraints": [],
+        "quality_rules": []
+      }
+    ],
+    "service": "terminal-management",
+    "endpoint": "/service/terminal-management/terminals",
+    "handler": "create_terminal",
+    "execution": "service",
+    "confirmation": "none"
+  },
+  {
+    "name": {
+      "raw": "terminal.get",
+      "snake": "terminal.get",
+      "camel": "terminal.get",
+      "pascal": "Terminal.get",
+      "kebab": "terminal.get"
+    },
+    "description": "单终端详情（凭据脱敏）",
+    "inputs": [],
+    "outputs": [
+      {
+        "name": {
+          "raw": "data",
+          "snake": "data",
+          "camel": "data",
+          "pascal": "Data"
+        },
+        "field_type": "Json",
+        "description": null,
+        "nullable": false,
+        "unique": false,
+        "default_value": null,
+        "column": null,
+        "validations": [],
+        "min_cardinality": null,
+        "max_cardinality": null,
+        "is_functional": false,
+        "constraints": [],
+        "quality_rules": []
+      }
+    ],
+    "service": "terminal-management",
+    "endpoint": "/service/terminal-management/terminals/{id}",
+    "handler": "get_terminal",
+    "execution": "service",
+    "confirmation": "none"
+  },
+  {
+    "name": {
+      "raw": "terminal.update",
+      "snake": "terminal.update",
+      "camel": "terminal.update",
+      "pascal": "Terminal.update",
+      "kebab": "terminal.update"
+    },
+    "description": "更新终端（基表/叶表分面写回，记录 updated_by_id）",
+    "inputs": [
+      {
+        "name": {
+          "raw": "code",
+          "snake": "code",
+          "camel": "code",
+          "pascal": "Code"
+        },
+        "field_type": "Text",
+        "description": null,
+        "nullable": true,
+        "unique": false,
+        "default_value": null,
+        "column": null,
+        "validations": [],
+        "min_cardinality": null,
+        "max_cardinality": null,
+        "is_functional": false,
+        "constraints": [],
+        "quality_rules": []
+      },
+      {
+        "name": {
+          "raw": "displayName",
+          "snake": "display_name",
+          "camel": "displayName",
+          "pascal": "DisplayName"
+        },
+        "field_type": "Text",
+        "description": null,
+        "nullable": true,
+        "unique": false,
+        "default_value": null,
+        "column": null,
+        "validations": [],
+        "min_cardinality": null,
+        "max_cardinality": null,
+        "is_functional": false,
+        "constraints": [],
+        "quality_rules": []
+      },
+      {
+        "name": {
+          "raw": "fkUser",
+          "snake": "fk_user",
+          "camel": "fkUser",
+          "pascal": "FkUser"
+        },
+        "field_type": "Text",
+        "description": null,
+        "nullable": true,
+        "unique": false,
+        "default_value": null,
+        "column": null,
+        "validations": [],
+        "min_cardinality": null,
+        "max_cardinality": null,
+        "is_functional": false,
+        "constraints": [],
+        "quality_rules": []
+      },
+      {
+        "name": {
+          "raw": "screenType",
+          "snake": "screen_type",
+          "camel": "screenType",
+          "pascal": "ScreenType"
+        },
+        "field_type": "Text",
+        "description": null,
+        "nullable": true,
+        "unique": false,
+        "default_value": null,
+        "column": null,
+        "validations": [],
+        "min_cardinality": null,
+        "max_cardinality": null,
+        "is_functional": false,
+        "constraints": [],
+        "quality_rules": []
+      },
+      {
+        "name": {
+          "raw": "scenarioId",
+          "snake": "scenario_id",
+          "camel": "scenarioId",
+          "pascal": "ScenarioId"
+        },
+        "field_type": {
+          "Reference": "zuid"
+        },
+        "description": null,
+        "nullable": true,
+        "unique": false,
+        "default_value": null,
+        "column": null,
+        "validations": [],
+        "min_cardinality": null,
+        "max_cardinality": null,
+        "is_functional": false,
+        "constraints": [],
+        "quality_rules": []
+      },
+      {
+        "name": {
+          "raw": "surface",
+          "snake": "surface",
+          "camel": "surface",
+          "pascal": "Surface"
+        },
+        "field_type": "Text",
+        "description": null,
+        "nullable": true,
+        "unique": false,
+        "default_value": null,
+        "column": null,
+        "validations": [],
+        "min_cardinality": null,
+        "max_cardinality": null,
+        "is_functional": false,
+        "constraints": [],
+        "quality_rules": []
+      },
+      {
+        "name": {
+          "raw": "invalidAt",
+          "snake": "invalid_at",
+          "camel": "invalidAt",
+          "pascal": "InvalidAt"
+        },
+        "field_type": "Text",
+        "description": null,
+        "nullable": true,
+        "unique": false,
+        "default_value": null,
+        "column": null,
+        "validations": [],
+        "min_cardinality": null,
+        "max_cardinality": null,
+        "is_functional": false,
+        "constraints": [],
+        "quality_rules": []
+      },
+      {
+        "name": {
+          "raw": "deviceId",
+          "snake": "device_id",
+          "camel": "deviceId",
+          "pascal": "DeviceId"
+        },
+        "field_type": {
+          "Reference": "zuid"
+        },
+        "description": null,
+        "nullable": true,
+        "unique": false,
+        "default_value": null,
+        "column": null,
+        "validations": [],
+        "min_cardinality": null,
+        "max_cardinality": null,
+        "is_functional": false,
+        "constraints": [],
+        "quality_rules": []
+      },
+      {
+        "name": {
+          "raw": "notice",
+          "snake": "notice",
+          "camel": "notice",
+          "pascal": "Notice"
+        },
+        "field_type": "Text",
+        "description": null,
+        "nullable": true,
+        "unique": false,
+        "default_value": null,
+        "column": null,
+        "validations": [],
+        "min_cardinality": null,
+        "max_cardinality": null,
+        "is_functional": false,
+        "constraints": [],
+        "quality_rules": []
+      },
+      {
+        "name": {
+          "raw": "profile",
+          "snake": "profile",
+          "camel": "profile",
+          "pascal": "Profile"
+        },
+        "field_type": "Json",
+        "description": null,
+        "nullable": true,
+        "unique": false,
+        "default_value": null,
+        "column": null,
+        "validations": [],
+        "min_cardinality": null,
+        "max_cardinality": null,
+        "is_functional": false,
+        "constraints": [],
+        "quality_rules": []
+      }
+    ],
+    "outputs": [
+      {
+        "name": {
+          "raw": "data",
+          "snake": "data",
+          "camel": "data",
+          "pascal": "Data"
+        },
+        "field_type": "Json",
+        "description": null,
+        "nullable": false,
+        "unique": false,
+        "default_value": null,
+        "column": null,
+        "validations": [],
+        "min_cardinality": null,
+        "max_cardinality": null,
+        "is_functional": false,
+        "constraints": [],
+        "quality_rules": []
+      }
+    ],
+    "service": "terminal-management",
+    "endpoint": "/service/terminal-management/terminals/{id}",
+    "handler": "update_terminal",
+    "execution": "service",
+    "confirmation": "none"
+  },
+  {
+    "name": {
+      "raw": "terminal.delete",
+      "snake": "terminal.delete",
+      "camel": "terminal.delete",
+      "pascal": "Terminal.delete",
+      "kebab": "terminal.delete"
+    },
+    "description": "软删终端（基表 deleted_at/deleted_by_id，不物理删叶行）",
+    "inputs": [],
+    "outputs": [
+      {
+        "name": {
+          "raw": "data",
+          "snake": "data",
+          "camel": "data",
+          "pascal": "Data"
+        },
+        "field_type": "Json",
+        "description": null,
+        "nullable": false,
+        "unique": false,
+        "default_value": null,
+        "column": null,
+        "validations": [],
+        "min_cardinality": null,
+        "max_cardinality": null,
+        "is_functional": false,
+        "constraints": [],
+        "quality_rules": []
+      }
+    ],
+    "service": "terminal-management",
+    "endpoint": "/service/terminal-management/terminals/{id}",
+    "handler": "soft_delete_terminal",
+    "execution": "service",
+    "confirmation": "none"
+  },
+  {
+    "name": {
+      "raw": "terminal.health",
+      "snake": "terminal.health",
+      "camel": "terminal.health",
+      "pascal": "Terminal.health",
+      "kebab": "terminal.health"
+    },
+    "description": "链路 + R-Chess health/ready 代理",
+    "inputs": [],
+    "outputs": [
+      {
+        "name": {
+          "raw": "link",
+          "snake": "link",
+          "camel": "link",
+          "pascal": "Link"
+        },
+        "field_type": "Json",
+        "description": null,
+        "nullable": false,
+        "unique": false,
+        "default_value": null,
+        "column": null,
+        "validations": [],
+        "min_cardinality": null,
+        "max_cardinality": null,
+        "is_functional": false,
+        "constraints": [],
+        "quality_rules": []
+      },
+      {
+        "name": {
+          "raw": "rchess",
+          "snake": "rchess",
+          "camel": "rchess",
+          "pascal": "Rchess"
+        },
+        "field_type": "Json",
+        "description": null,
+        "nullable": false,
+        "unique": false,
+        "default_value": null,
+        "column": null,
+        "validations": [],
+        "min_cardinality": null,
+        "max_cardinality": null,
+        "is_functional": false,
+        "constraints": [],
+        "quality_rules": []
+      }
+    ],
+    "service": "terminal-management",
+    "endpoint": "/service/terminal-management/health",
+    "handler": "service_health",
+    "execution": "service",
+    "confirmation": "none"
+  },
+  {
+    "name": {
+      "raw": "terminal.topology",
+      "snake": "terminal.topology",
+      "camel": "terminal.topology",
+      "pascal": "Terminal.topology",
+      "kebab": "terminal.topology"
+    },
+    "description": "R-Chess raft（需 token）+ 链路节点拓扑代理",
+    "inputs": [],
+    "outputs": [
+      {
+        "name": {
+          "raw": "link",
+          "snake": "link",
+          "camel": "link",
+          "pascal": "Link"
+        },
+        "field_type": "Json",
+        "description": null,
+        "nullable": false,
+        "unique": false,
+        "default_value": null,
+        "column": null,
+        "validations": [],
+        "min_cardinality": null,
+        "max_cardinality": null,
+        "is_functional": false,
+        "constraints": [],
+        "quality_rules": []
+      },
+      {
+        "name": {
+          "raw": "nodes",
+          "snake": "nodes",
+          "camel": "nodes",
+          "pascal": "Nodes"
+        },
+        "field_type": "Json",
+        "description": null,
+        "nullable": false,
+        "unique": false,
+        "default_value": null,
+        "column": null,
+        "validations": [],
+        "min_cardinality": null,
+        "max_cardinality": null,
+        "is_functional": false,
+        "constraints": [],
+        "quality_rules": []
+      },
+      {
+        "name": {
+          "raw": "rchess",
+          "snake": "rchess",
+          "camel": "rchess",
+          "pascal": "Rchess"
+        },
+        "field_type": "Json",
+        "description": null,
+        "nullable": false,
+        "unique": false,
+        "default_value": null,
+        "column": null,
+        "validations": [],
+        "min_cardinality": null,
+        "max_cardinality": null,
+        "is_functional": false,
+        "constraints": [],
+        "quality_rules": []
+      }
+    ],
+    "service": "terminal-management",
+    "endpoint": "/service/terminal-management/topology",
+    "handler": "service_topology",
+    "execution": "service",
+    "confirmation": "none"
+  },
+  {
+    "name": {
+      "raw": "terminal.cluster.read",
+      "snake": "terminal.cluster.read",
+      "camel": "terminal.cluster.read",
+      "pascal": "Terminal.cluster.read",
+      "kebab": "terminal.cluster.read"
+    },
+    "description": "R-Chess 集群/Raft 结构化视图（服务端 token 代理；无 token 显式降级）",
+    "inputs": [],
+    "outputs": [
+      {
+        "name": {
+          "raw": "available",
+          "snake": "available",
+          "camel": "available",
+          "pascal": "Available"
+        },
+        "field_type": "Boolean",
+        "description": null,
+        "nullable": false,
+        "unique": false,
+        "default_value": null,
+        "column": null,
+        "validations": [],
+        "min_cardinality": null,
+        "max_cardinality": null,
+        "is_functional": false,
+        "constraints": [],
+        "quality_rules": []
+      },
+      {
+        "name": {
+          "raw": "baseUrl",
+          "snake": "base_url",
+          "camel": "baseUrl",
+          "pascal": "BaseUrl"
+        },
+        "field_type": "Text",
+        "description": null,
+        "nullable": false,
+        "unique": false,
+        "default_value": null,
+        "column": null,
+        "validations": [],
+        "min_cardinality": null,
+        "max_cardinality": null,
+        "is_functional": false,
+        "constraints": [],
+        "quality_rules": []
+      },
+      {
+        "name": {
+          "raw": "nodeId",
+          "snake": "node_id",
+          "camel": "nodeId",
+          "pascal": "NodeId"
+        },
+        "field_type": {
+          "Reference": "zuid"
+        },
+        "description": null,
+        "nullable": true,
+        "unique": false,
+        "default_value": null,
+        "column": null,
+        "validations": [],
+        "min_cardinality": null,
+        "max_cardinality": null,
+        "is_functional": false,
+        "constraints": [],
+        "quality_rules": []
+      },
+      {
+        "name": {
+          "raw": "state",
+          "snake": "state",
+          "camel": "state",
+          "pascal": "State"
+        },
+        "field_type": "Text",
+        "description": null,
+        "nullable": true,
+        "unique": false,
+        "default_value": null,
+        "column": null,
+        "validations": [],
+        "min_cardinality": null,
+        "max_cardinality": null,
+        "is_functional": false,
+        "constraints": [],
+        "quality_rules": []
+      },
+      {
+        "name": {
+          "raw": "term",
+          "snake": "term",
+          "camel": "term",
+          "pascal": "Term"
+        },
+        "field_type": "BigInt",
+        "description": null,
+        "nullable": true,
+        "unique": false,
+        "default_value": null,
+        "column": null,
+        "validations": [],
+        "min_cardinality": null,
+        "max_cardinality": null,
+        "is_functional": false,
+        "constraints": [],
+        "quality_rules": []
+      },
+      {
+        "name": {
+          "raw": "leader",
+          "snake": "leader",
+          "camel": "leader",
+          "pascal": "Leader"
+        },
+        "field_type": "BigInt",
+        "description": null,
+        "nullable": true,
+        "unique": false,
+        "default_value": null,
+        "column": null,
+        "validations": [],
+        "min_cardinality": null,
+        "max_cardinality": null,
+        "is_functional": false,
+        "constraints": [],
+        "quality_rules": []
+      },
+      {
+        "name": {
+          "raw": "commitIndex",
+          "snake": "commit_index",
+          "camel": "commitIndex",
+          "pascal": "CommitIndex"
+        },
+        "field_type": "BigInt",
+        "description": null,
+        "nullable": true,
+        "unique": false,
+        "default_value": null,
+        "column": null,
+        "validations": [],
+        "min_cardinality": null,
+        "max_cardinality": null,
+        "is_functional": false,
+        "constraints": [],
+        "quality_rules": []
+      },
+      {
+        "name": {
+          "raw": "acceptIndex",
+          "snake": "accept_index",
+          "camel": "acceptIndex",
+          "pascal": "AcceptIndex"
+        },
+        "field_type": "BigInt",
+        "description": null,
+        "nullable": true,
+        "unique": false,
+        "default_value": null,
+        "column": null,
+        "validations": [],
+        "min_cardinality": null,
+        "max_cardinality": null,
+        "is_functional": false,
+        "constraints": [],
+        "quality_rules": []
+      },
+      {
+        "name": {
+          "raw": "lastLogIndex",
+          "snake": "last_log_index",
+          "camel": "lastLogIndex",
+          "pascal": "LastLogIndex"
+        },
+        "field_type": "BigInt",
+        "description": null,
+        "nullable": true,
+        "unique": false,
+        "default_value": null,
+        "column": null,
+        "validations": [],
+        "min_cardinality": null,
+        "max_cardinality": null,
+        "is_functional": false,
+        "constraints": [],
+        "quality_rules": []
+      },
+      {
+        "name": {
+          "raw": "logSize",
+          "snake": "log_size",
+          "camel": "logSize",
+          "pascal": "LogSize"
+        },
+        "field_type": "BigInt",
+        "description": null,
+        "nullable": true,
+        "unique": false,
+        "default_value": null,
+        "column": null,
+        "validations": [],
+        "min_cardinality": null,
+        "max_cardinality": null,
+        "is_functional": false,
+        "constraints": [],
+        "quality_rules": []
+      },
+      {
+        "name": {
+          "raw": "snapshotIndex",
+          "snake": "snapshot_index",
+          "camel": "snapshotIndex",
+          "pascal": "SnapshotIndex"
+        },
+        "field_type": "BigInt",
+        "description": null,
+        "nullable": true,
+        "unique": false,
+        "default_value": null,
+        "column": null,
+        "validations": [],
+        "min_cardinality": null,
+        "max_cardinality": null,
+        "is_functional": false,
+        "constraints": [],
+        "quality_rules": []
+      },
+      {
+        "name": {
+          "raw": "snapshotTerm",
+          "snake": "snapshot_term",
+          "camel": "snapshotTerm",
+          "pascal": "SnapshotTerm"
+        },
+        "field_type": "BigInt",
+        "description": null,
+        "nullable": true,
+        "unique": false,
+        "default_value": null,
+        "column": null,
+        "validations": [],
+        "min_cardinality": null,
+        "max_cardinality": null,
+        "is_functional": false,
+        "constraints": [],
+        "quality_rules": []
+      },
+      {
+        "name": {
+          "raw": "members",
+          "snake": "members",
+          "camel": "members",
+          "pascal": "Members"
+        },
+        "field_type": "Json",
+        "description": null,
+        "nullable": false,
+        "unique": false,
+        "default_value": null,
+        "column": null,
+        "validations": [],
+        "min_cardinality": null,
+        "max_cardinality": null,
+        "is_functional": false,
+        "constraints": [],
+        "quality_rules": []
+      },
+      {
+        "name": {
+          "raw": "status",
+          "snake": "status",
+          "camel": "status",
+          "pascal": "Status"
+        },
+        "field_type": "Integer",
+        "description": null,
+        "nullable": true,
+        "unique": false,
+        "default_value": null,
+        "column": null,
+        "validations": [],
+        "min_cardinality": null,
+        "max_cardinality": null,
+        "is_functional": false,
+        "constraints": [],
+        "quality_rules": []
+      },
+      {
+        "name": {
+          "raw": "reason",
+          "snake": "reason",
+          "camel": "reason",
+          "pascal": "Reason"
+        },
+        "field_type": "Text",
+        "description": null,
+        "nullable": true,
+        "unique": false,
+        "default_value": null,
+        "column": null,
+        "validations": [],
+        "min_cardinality": null,
+        "max_cardinality": null,
+        "is_functional": false,
+        "constraints": [],
+        "quality_rules": []
+      }
+    ],
+    "service": "terminal-management",
+    "endpoint": "/service/terminal-management/cluster",
+    "handler": "service_cluster",
+    "execution": "service",
+    "confirmation": "none"
+  },
+  {
+    "name": {
+      "raw": "terminal.cluster.members",
+      "snake": "terminal.cluster.members",
+      "camel": "terminal.cluster.members",
+      "pascal": "Terminal.cluster.members",
+      "kebab": "terminal.cluster.members"
+    },
+    "description": "集群成员增删（登录主体 + 审计；broker leader-only/可达性错误透传）",
+    "inputs": [
+      {
+        "name": {
+          "raw": "action",
+          "snake": "action",
+          "camel": "action",
+          "pascal": "Action"
+        },
+        "field_type": "Text",
+        "description": null,
+        "nullable": false,
+        "unique": false,
+        "default_value": null,
+        "column": null,
+        "validations": [],
+        "min_cardinality": null,
+        "max_cardinality": null,
+        "is_functional": false,
+        "constraints": [],
+        "quality_rules": []
+      },
+      {
+        "name": {
+          "raw": "nodeId",
+          "snake": "node_id",
+          "camel": "nodeId",
+          "pascal": "NodeId"
+        },
+        "field_type": {
+          "Reference": "zuid"
+        },
+        "description": null,
+        "nullable": false,
+        "unique": false,
+        "default_value": null,
+        "column": null,
+        "validations": [],
+        "min_cardinality": null,
+        "max_cardinality": null,
+        "is_functional": false,
+        "constraints": [],
+        "quality_rules": []
+      },
+      {
+        "name": {
+          "raw": "addr",
+          "snake": "addr",
+          "camel": "addr",
+          "pascal": "Addr"
+        },
+        "field_type": "Text",
+        "description": null,
+        "nullable": true,
+        "unique": false,
+        "default_value": null,
+        "column": null,
+        "validations": [],
+        "min_cardinality": null,
+        "max_cardinality": null,
+        "is_functional": false,
+        "constraints": [],
+        "quality_rules": []
+      },
+      {
+        "name": {
+          "raw": "port",
+          "snake": "port",
+          "camel": "port",
+          "pascal": "Port"
+        },
+        "field_type": "Integer",
+        "description": null,
+        "nullable": true,
+        "unique": false,
+        "default_value": null,
+        "column": null,
+        "validations": [],
+        "min_cardinality": null,
+        "max_cardinality": null,
+        "is_functional": false,
+        "constraints": [],
+        "quality_rules": []
+      }
+    ],
+    "outputs": [
+      {
+        "name": {
+          "raw": "ok",
+          "snake": "ok",
+          "camel": "ok",
+          "pascal": "Ok"
+        },
+        "field_type": "Boolean",
+        "description": null,
+        "nullable": false,
+        "unique": false,
+        "default_value": null,
+        "column": null,
+        "validations": [],
+        "min_cardinality": null,
+        "max_cardinality": null,
+        "is_functional": false,
+        "constraints": [],
+        "quality_rules": []
+      },
+      {
+        "name": {
+          "raw": "status",
+          "snake": "status",
+          "camel": "status",
+          "pascal": "Status"
+        },
+        "field_type": "Integer",
+        "description": null,
+        "nullable": false,
+        "unique": false,
+        "default_value": null,
+        "column": null,
+        "validations": [],
+        "min_cardinality": null,
+        "max_cardinality": null,
+        "is_functional": false,
+        "constraints": [],
+        "quality_rules": []
+      },
+      {
+        "name": {
+          "raw": "body",
+          "snake": "body",
+          "camel": "body",
+          "pascal": "Body"
+        },
+        "field_type": "Text",
+        "description": null,
+        "nullable": false,
+        "unique": false,
+        "default_value": null,
+        "column": null,
+        "validations": [],
+        "min_cardinality": null,
+        "max_cardinality": null,
+        "is_functional": false,
+        "constraints": [],
+        "quality_rules": []
+      }
+    ],
+    "service": "terminal-management",
+    "endpoint": "/service/terminal-management/cluster/members",
+    "handler": "cluster_member_op",
+    "execution": "service",
+    "confirmation": "none"
+  },
+  {
+    "name": {
+      "raw": "terminal.links",
+      "snake": "terminal.links",
+      "camel": "terminal.links",
+      "pascal": "Terminal.links",
+      "kebab": "terminal.links"
+    },
+    "description": "v-command-link 实时席位节点",
+    "inputs": [],
+    "outputs": [
+      {
+        "name": {
+          "raw": "link",
+          "snake": "link",
+          "camel": "link",
+          "pascal": "Link"
+        },
+        "field_type": "Json",
+        "description": null,
+        "nullable": false,
+        "unique": false,
+        "default_value": null,
+        "column": null,
+        "validations": [],
+        "min_cardinality": null,
+        "max_cardinality": null,
+        "is_functional": false,
+        "constraints": [],
+        "quality_rules": []
+      },
+      {
+        "name": {
+          "raw": "nodes",
+          "snake": "nodes",
+          "camel": "nodes",
+          "pascal": "Nodes"
+        },
+        "field_type": "Json",
+        "description": null,
+        "nullable": false,
+        "unique": false,
+        "default_value": null,
+        "column": null,
+        "validations": [],
+        "min_cardinality": null,
+        "max_cardinality": null,
+        "is_functional": false,
+        "constraints": [],
+        "quality_rules": []
+      }
+    ],
+    "service": "terminal-management",
+    "endpoint": "/service/terminal-management/links",
+    "handler": "service_links",
+    "execution": "service",
+    "confirmation": "none"
+  }
+]

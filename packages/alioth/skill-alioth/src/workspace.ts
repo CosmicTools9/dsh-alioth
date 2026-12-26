@@ -14,6 +14,36 @@ import type { Adapter } from './adapter.ts'
 export interface RunMeta {
   readonly namespace: string
   readonly app: string
+  /** 非默认轨道/主体变量的隔离子键（缺省沿用历史 `run-state.json`，保持控制台兼容）。 */
+  readonly scope?: string
+}
+
+function safeScopePart(value: string): string {
+  const cleaned = value.replace(/[^A-Za-z0-9_-]/g, '_')
+  return cleaned === '' ? '_' : cleaned
+}
+
+/**
+ * RunMeta shared by workflow tools and guard scope resolution: default adapter +
+ * default subjects keep `scope: undefined` (`run-state.json`); other adapters or
+ * distinct module/block/service subjects get an isolated file so parallel tracks
+ * never overwrite each other's run state.
+ */
+export function runMetaFor(
+  namespace: string,
+  app: string,
+  adapterFile: string,
+  variables: Readonly<Record<string, string>>,
+  defaultAdapterFile: string,
+): RunMeta {
+  const stem = (file: string): string => path.basename(file).replace(/\.yaml$/i, '')
+  const parts: string[] = []
+  if (stem(adapterFile) !== stem(defaultAdapterFile)) parts.push(safeScopePart(stem(adapterFile)))
+  for (const key of ['module', 'block', 'service'] as const) {
+    const value = variables[key]
+    if (value !== undefined && value !== '' && value !== app) parts.push(`${key}-${safeScopePart(value)}`)
+  }
+  return parts.length === 0 ? { namespace, app } : { namespace, app, scope: parts.join('.') }
 }
 
 /** What a run file carries: positional indices plus the completed step ids. */
@@ -81,5 +111,8 @@ export async function saveRun(workspaceRoot: string, meta: RunMeta, state: RunSt
 }
 
 function runFile(workspaceRoot: string, meta: RunMeta): string {
-  return path.join(workspaceRoot, meta.namespace, meta.app, 'run-state.json')
+  const fileName = meta.scope === undefined || meta.scope === ''
+    ? 'run-state.json'
+    : `run-state.${meta.scope.replace(/[^A-Za-z0-9._-]/g, '_')}.json`
+  return path.join(workspaceRoot, meta.namespace, meta.app, fileName)
 }

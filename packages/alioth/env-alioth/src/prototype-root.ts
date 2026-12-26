@@ -95,7 +95,7 @@ export function provisionPrototypeRoot(preProcRoot: string, contentRoot = path.d
   // 2) Merge copy — fills in what's missing, keeps pre-existing files.
   //    Pre-Proc merges through the REAL artifact root (never via the symlink —
   //    cpSync refuses to overwrite a symlinked directory even with force:false).
-  for (const dir of ['Gateway', 'SSO', 'Pre-Proc', '.agents', 'Framework', 'scripts', 'Meta']) {
+  for (const dir of ['Gateway', 'SSO', 'Pre-Proc', '.agents', 'Framework', 'scripts', 'Meta', 'docs']) {
     const target = dir === 'Pre-Proc' ? resolvedPreProc : path.join(resolvedContent, dir)
     const source = path.join(VENDOR_ROOT, dir)
     if (existsSync(source)) {
@@ -262,6 +262,9 @@ export function provisionPrototypeRoot(preProcRoot: string, contentRoot = path.d
       + '# passkey login with "An OpenSSL Error". vendor/webauthn-rs-core adds a\n'
       + '# raw->DER conversion for ES256 in pkey_verify_signature.\n'
       + '# ---------------------------------------------------------------------------\n'
+      + '[workspace.lints.cargo]\n'
+      + 'unused_workspace_dependencies = "allow"\n'
+      + '\n'
       + '[workspace.package]\n'
       + 'version = "0.1.0"\n'
       + 'edition = "2021"\n'
@@ -275,7 +278,7 @@ export function provisionPrototypeRoot(preProcRoot: string, contentRoot = path.d
 
 /** Remove a provisioned content root's copied assets (tests). */
 export function removeProvisionedAssets(contentRoot: string): void {
-  for (const dir of ['.agents', 'Framework', 'Gateway', 'Meta', 'SSO', 'scripts']) {
+  for (const dir of ['.agents', 'Framework', 'Gateway', 'Meta', 'SSO', 'scripts', 'docs']) {
     rmSync(path.join(contentRoot, dir), { recursive: true, force: true })
   }
   const preProcLink = path.join(contentRoot, 'Pre-Proc')

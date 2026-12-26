@@ -1,0 +1,880 @@
+[
+  {
+    "name": {
+      "raw": "v-command-link.status",
+      "snake": "v_command_link.status",
+      "camel": "vCommandLink.status",
+      "pascal": "VCommandLink.status",
+      "kebab": "v-command-link.status"
+    },
+    "description": null,
+    "inputs": [],
+    "outputs": [
+      {
+        "name": {
+          "raw": "state",
+          "snake": "state",
+          "camel": "state",
+          "pascal": "State"
+        },
+        "field_type": "Text",
+        "description": null,
+        "nullable": false,
+        "unique": false,
+        "default_value": null,
+        "column": null,
+        "validations": [],
+        "min_cardinality": null,
+        "max_cardinality": null,
+        "is_functional": false,
+        "constraints": [],
+        "quality_rules": []
+      },
+      {
+        "name": {
+          "raw": "broker",
+          "snake": "broker",
+          "camel": "broker",
+          "pascal": "Broker"
+        },
+        "field_type": "Text",
+        "description": null,
+        "nullable": true,
+        "unique": false,
+        "default_value": null,
+        "column": null,
+        "validations": [],
+        "min_cardinality": null,
+        "max_cardinality": null,
+        "is_functional": false,
+        "constraints": [],
+        "quality_rules": []
+      },
+      {
+        "name": {
+          "raw": "tls",
+          "snake": "tls",
+          "camel": "tls",
+          "pascal": "Tls"
+        },
+        "field_type": "Boolean",
+        "description": null,
+        "nullable": false,
+        "unique": false,
+        "default_value": null,
+        "column": null,
+        "validations": [],
+        "min_cardinality": null,
+        "max_cardinality": null,
+        "is_functional": false,
+        "constraints": [],
+        "quality_rules": []
+      },
+      {
+        "name": {
+          "raw": "clientId",
+          "snake": "client_id",
+          "camel": "clientId",
+          "pascal": "ClientId"
+        },
+        "field_type": {
+          "Reference": "zuid"
+        },
+        "description": null,
+        "nullable": false,
+        "unique": false,
+        "default_value": null,
+        "column": null,
+        "validations": [],
+        "min_cardinality": null,
+        "max_cardinality": null,
+        "is_functional": false,
+        "constraints": [],
+        "quality_rules": []
+      },
+      {
+        "name": {
+          "raw": "topicPrefix",
+          "snake": "topic_prefix",
+          "camel": "topicPrefix",
+          "pascal": "TopicPrefix"
+        },
+        "field_type": "Text",
+        "description": null,
+        "nullable": false,
+        "unique": false,
+        "default_value": null,
+        "column": null,
+        "validations": [],
+        "min_cardinality": null,
+        "max_cardinality": null,
+        "is_functional": false,
+        "constraints": [],
+        "quality_rules": []
+      },
+      {
+        "name": {
+          "raw": "connectedAt",
+          "snake": "connected_at",
+          "camel": "connectedAt",
+          "pascal": "ConnectedAt"
+        },
+        "field_type": "Text",
+        "description": null,
+        "nullable": true,
+        "unique": false,
+        "default_value": null,
+        "column": null,
+        "validations": [],
+        "min_cardinality": null,
+        "max_cardinality": null,
+        "is_functional": false,
+        "constraints": [],
+        "quality_rules": []
+      },
+      {
+        "name": {
+          "raw": "lastError",
+          "snake": "last_error",
+          "camel": "lastError",
+          "pascal": "LastError"
+        },
+        "field_type": "Text",
+        "description": null,
+        "nullable": true,
+        "unique": false,
+        "default_value": null,
+        "column": null,
+        "validations": [],
+        "min_cardinality": null,
+        "max_cardinality": null,
+        "is_functional": false,
+        "constraints": [],
+        "quality_rules": []
+      },
+      {
+        "name": {
+          "raw": "subscriptions",
+          "snake": "subscriptions",
+          "camel": "subscriptions",
+          "pascal": "Subscriptions"
+        },
+        "field_type": "Json",
+        "description": null,
+        "nullable": false,
+        "unique": false,
+        "default_value": null,
+        "column": null,
+        "validations": [],
+        "min_cardinality": null,
+        "max_cardinality": null,
+        "is_functional": false,
+        "constraints": [],
+        "quality_rules": []
+      },
+      {
+        "name": {
+          "raw": "certNotAfter",
+          "snake": "cert_not_after",
+          "camel": "certNotAfter",
+          "pascal": "CertNotAfter"
+        },
+        "field_type": "Text",
+        "description": null,
+        "nullable": true,
+        "unique": false,
+        "default_value": null,
+        "column": null,
+        "validations": [],
+        "min_cardinality": null,
+        "max_cardinality": null,
+        "is_functional": false,
+        "constraints": [],
+        "quality_rules": []
+      },
+      {
+        "name": {
+          "raw": "certExpiresSoon",
+          "snake": "cert_expires_soon",
+          "camel": "certExpiresSoon",
+          "pascal": "CertExpiresSoon"
+        },
+        "field_type": "Boolean",
+        "description": null,
+        "nullable": false,
+        "unique": false,
+        "default_value": null,
+        "column": null,
+        "validations": [],
+        "min_cardinality": null,
+        "max_cardinality": null,
+        "is_functional": false,
+        "constraints": [],
+        "quality_rules": []
+      }
+    ],
+    "service": "v-command-link",
+    "endpoint": "/service/v-command-link/status",
+    "handler": "status",
+    "execution": "service",
+    "confirmation": "none"
+  },
+  {
+    "name": {
+      "raw": "v-command-link.discovery",
+      "snake": "v_command_link.discovery",
+      "camel": "vCommandLink.discovery",
+      "pascal": "VCommandLink.discovery",
+      "kebab": "v-command-link.discovery"
+    },
+    "description": null,
+    "inputs": [],
+    "outputs": [
+      {
+        "name": {
+          "raw": "kind",
+          "snake": "kind",
+          "camel": "kind",
+          "pascal": "Kind"
+        },
+        "field_type": "Text",
+        "description": "固定标识，避免席位误收其它 UDP 响应。",
+        "nullable": false,
+        "unique": false,
+        "default_value": null,
+        "column": null,
+        "validations": [],
+        "min_cardinality": null,
+        "max_cardinality": null,
+        "is_functional": false,
+        "constraints": [],
+        "quality_rules": []
+      },
+      {
+        "name": {
+          "raw": "version",
+          "snake": "version",
+          "camel": "version",
+          "pascal": "Version"
+        },
+        "field_type": "Integer",
+        "description": null,
+        "nullable": false,
+        "unique": false,
+        "default_value": null,
+        "column": null,
+        "validations": [],
+        "min_cardinality": null,
+        "max_cardinality": null,
+        "is_functional": false,
+        "constraints": [],
+        "quality_rules": []
+      },
+      {
+        "name": {
+          "raw": "namespace",
+          "snake": "namespace",
+          "camel": "namespace",
+          "pascal": "Namespace"
+        },
+        "field_type": "Text",
+        "description": null,
+        "nullable": false,
+        "unique": false,
+        "default_value": null,
+        "column": null,
+        "validations": [],
+        "min_cardinality": null,
+        "max_cardinality": null,
+        "is_functional": false,
+        "constraints": [],
+        "quality_rules": []
+      },
+      {
+        "name": {
+          "raw": "scenarioId",
+          "snake": "scenario_id",
+          "camel": "scenarioId",
+          "pascal": "ScenarioId"
+        },
+        "field_type": {
+          "Reference": "zuid"
+        },
+        "description": null,
+        "nullable": true,
+        "unique": false,
+        "default_value": null,
+        "column": null,
+        "validations": [],
+        "min_cardinality": null,
+        "max_cardinality": null,
+        "is_functional": false,
+        "constraints": [],
+        "quality_rules": []
+      },
+      {
+        "name": {
+          "raw": "gatewayUrl",
+          "snake": "gateway_url",
+          "camel": "gatewayUrl",
+          "pascal": "GatewayUrl"
+        },
+        "field_type": "Text",
+        "description": "探测源 IP 推出的 Gateway 基址；驾驶舱读面无源 IP 时取显式配置或空串。",
+        "nullable": false,
+        "unique": false,
+        "default_value": null,
+        "column": null,
+        "validations": [],
+        "min_cardinality": null,
+        "max_cardinality": null,
+        "is_functional": false,
+        "constraints": [],
+        "quality_rules": []
+      },
+      {
+        "name": {
+          "raw": "brokerUrl",
+          "snake": "broker_url",
+          "camel": "brokerUrl",
+          "pascal": "BrokerUrl"
+        },
+        "field_type": "Text",
+        "description": null,
+        "nullable": false,
+        "unique": false,
+        "default_value": null,
+        "column": null,
+        "validations": [],
+        "min_cardinality": null,
+        "max_cardinality": null,
+        "is_functional": false,
+        "constraints": [],
+        "quality_rules": []
+      },
+      {
+        "name": {
+          "raw": "topicPrefix",
+          "snake": "topic_prefix",
+          "camel": "topicPrefix",
+          "pascal": "TopicPrefix"
+        },
+        "field_type": "Text",
+        "description": null,
+        "nullable": false,
+        "unique": false,
+        "default_value": null,
+        "column": null,
+        "validations": [],
+        "min_cardinality": null,
+        "max_cardinality": null,
+        "is_functional": false,
+        "constraints": [],
+        "quality_rules": []
+      },
+      {
+        "name": {
+          "raw": "discoveryPort",
+          "snake": "discovery_port",
+          "camel": "discoveryPort",
+          "pascal": "DiscoveryPort"
+        },
+        "field_type": "Integer",
+        "description": null,
+        "nullable": false,
+        "unique": false,
+        "default_value": null,
+        "column": null,
+        "validations": [],
+        "min_cardinality": null,
+        "max_cardinality": null,
+        "is_functional": false,
+        "constraints": [],
+        "quality_rules": []
+      },
+      {
+        "name": {
+          "raw": "advertisedAt",
+          "snake": "advertised_at",
+          "camel": "advertisedAt",
+          "pascal": "AdvertisedAt"
+        },
+        "field_type": "Text",
+        "description": null,
+        "nullable": false,
+        "unique": false,
+        "default_value": null,
+        "column": null,
+        "validations": [],
+        "min_cardinality": null,
+        "max_cardinality": null,
+        "is_functional": false,
+        "constraints": [],
+        "quality_rules": []
+      }
+    ],
+    "service": "v-command-link",
+    "endpoint": "/service/v-command-link/discovery",
+    "handler": "discovery",
+    "execution": "service",
+    "confirmation": "none"
+  },
+  {
+    "name": {
+      "raw": "v-command-link.seats",
+      "snake": "v_command_link.seats",
+      "camel": "vCommandLink.seats",
+      "pascal": "VCommandLink.seats",
+      "kebab": "v-command-link.seats"
+    },
+    "description": null,
+    "inputs": [],
+    "outputs": [
+      {
+        "name": {
+          "raw": "items",
+          "snake": "items",
+          "camel": "items",
+          "pascal": "Items"
+        },
+        "field_type": "Json",
+        "description": null,
+        "nullable": false,
+        "unique": false,
+        "default_value": null,
+        "column": null,
+        "validations": [],
+        "min_cardinality": null,
+        "max_cardinality": null,
+        "is_functional": false,
+        "constraints": [],
+        "quality_rules": []
+      }
+    ],
+    "service": "v-command-link",
+    "endpoint": "/service/v-command-link/seats",
+    "handler": "seats",
+    "execution": "service",
+    "confirmation": "none"
+  },
+  {
+    "name": {
+      "raw": "v-command-link.seats.presence",
+      "snake": "v_command_link.seats.presence",
+      "camel": "vCommandLink.seats.presence",
+      "pascal": "VCommandLink.seats.presence",
+      "kebab": "v-command-link.seats.presence"
+    },
+    "description": null,
+    "inputs": [],
+    "outputs": [
+      {
+        "name": {
+          "raw": "scenarioId",
+          "snake": "scenario_id",
+          "camel": "scenarioId",
+          "pascal": "ScenarioId"
+        },
+        "field_type": {
+          "Reference": "zuid"
+        },
+        "description": null,
+        "nullable": false,
+        "unique": false,
+        "default_value": null,
+        "column": null,
+        "validations": [],
+        "min_cardinality": null,
+        "max_cardinality": null,
+        "is_functional": false,
+        "constraints": [],
+        "quality_rules": []
+      },
+      {
+        "name": {
+          "raw": "surface",
+          "snake": "surface",
+          "camel": "surface",
+          "pascal": "Surface"
+        },
+        "field_type": "Text",
+        "description": null,
+        "nullable": false,
+        "unique": false,
+        "default_value": null,
+        "column": null,
+        "validations": [],
+        "min_cardinality": null,
+        "max_cardinality": null,
+        "is_functional": false,
+        "constraints": [],
+        "quality_rules": []
+      },
+      {
+        "name": {
+          "raw": "online",
+          "snake": "online",
+          "camel": "online",
+          "pascal": "Online"
+        },
+        "field_type": "Boolean",
+        "description": null,
+        "nullable": false,
+        "unique": false,
+        "default_value": null,
+        "column": null,
+        "validations": [],
+        "min_cardinality": null,
+        "max_cardinality": null,
+        "is_functional": false,
+        "constraints": [],
+        "quality_rules": []
+      },
+      {
+        "name": {
+          "raw": "lastSeen",
+          "snake": "last_seen",
+          "camel": "lastSeen",
+          "pascal": "LastSeen"
+        },
+        "field_type": "Text",
+        "description": "服务端接收时间（`Utc::now()`）——在位 TTL 的唯一判据。",
+        "nullable": false,
+        "unique": false,
+        "default_value": null,
+        "column": null,
+        "validations": [],
+        "min_cardinality": null,
+        "max_cardinality": null,
+        "is_functional": false,
+        "constraints": [],
+        "quality_rules": []
+      },
+      {
+        "name": {
+          "raw": "clientReportedAt",
+          "snake": "client_reported_at",
+          "camel": "clientReportedAt",
+          "pascal": "ClientReportedAt"
+        },
+        "field_type": "Text",
+        "description": "客户端申报时间，仅审计/对照，MUST NOT 参与在线判定。",
+        "nullable": true,
+        "unique": false,
+        "default_value": null,
+        "column": null,
+        "validations": [],
+        "min_cardinality": null,
+        "max_cardinality": null,
+        "is_functional": false,
+        "constraints": [],
+        "quality_rules": []
+      },
+      {
+        "name": {
+          "raw": "clientId",
+          "snake": "client_id",
+          "camel": "clientId",
+          "pascal": "ClientId"
+        },
+        "field_type": {
+          "Reference": "zuid"
+        },
+        "description": null,
+        "nullable": false,
+        "unique": false,
+        "default_value": null,
+        "column": null,
+        "validations": [],
+        "min_cardinality": null,
+        "max_cardinality": null,
+        "is_functional": false,
+        "constraints": [],
+        "quality_rules": []
+      },
+      {
+        "name": {
+          "raw": "userId",
+          "snake": "user_id",
+          "camel": "userId",
+          "pascal": "UserId"
+        },
+        "field_type": {
+          "Reference": "zuid"
+        },
+        "description": "登录用户 id（`auth_users.id`，字符串化）；旧客户端可为 null。",
+        "nullable": true,
+        "unique": false,
+        "default_value": null,
+        "column": null,
+        "validations": [],
+        "min_cardinality": null,
+        "max_cardinality": null,
+        "is_functional": false,
+        "constraints": [],
+        "quality_rules": []
+      },
+      {
+        "name": {
+          "raw": "displayName",
+          "snake": "display_name",
+          "camel": "displayName",
+          "pascal": "DisplayName"
+        },
+        "field_type": "Text",
+        "description": null,
+        "nullable": true,
+        "unique": false,
+        "default_value": null,
+        "column": null,
+        "validations": [],
+        "min_cardinality": null,
+        "max_cardinality": null,
+        "is_functional": false,
+        "constraints": [],
+        "quality_rules": []
+      },
+      {
+        "name": {
+          "raw": "subject",
+          "snake": "subject",
+          "camel": "subject",
+          "pascal": "Subject"
+        },
+        "field_type": "Json",
+        "description": null,
+        "nullable": true,
+        "unique": false,
+        "default_value": null,
+        "column": null,
+        "validations": [],
+        "min_cardinality": null,
+        "max_cardinality": null,
+        "is_functional": false,
+        "constraints": [],
+        "quality_rules": []
+      },
+      {
+        "name": {
+          "raw": "position",
+          "snake": "position",
+          "camel": "position",
+          "pascal": "Position"
+        },
+        "field_type": "Json",
+        "description": null,
+        "nullable": true,
+        "unique": false,
+        "default_value": null,
+        "column": null,
+        "validations": [],
+        "min_cardinality": null,
+        "max_cardinality": null,
+        "is_functional": false,
+        "constraints": [],
+        "quality_rules": []
+      },
+      {
+        "name": {
+          "raw": "status",
+          "snake": "status",
+          "camel": "status",
+          "pascal": "Status"
+        },
+        "field_type": "Text",
+        "description": "客户端申报状态：`online` / `degraded` / `offline`；`seats()` 对 TTL 过期改为 `offline`。",
+        "nullable": false,
+        "unique": false,
+        "default_value": null,
+        "column": null,
+        "validations": [],
+        "min_cardinality": null,
+        "max_cardinality": null,
+        "is_functional": false,
+        "constraints": [],
+        "quality_rules": []
+      },
+      {
+        "name": {
+          "raw": "location",
+          "snake": "location",
+          "camel": "location",
+          "pascal": "Location"
+        },
+        "field_type": "Json",
+        "description": null,
+        "nullable": true,
+        "unique": false,
+        "default_value": null,
+        "column": null,
+        "validations": [],
+        "min_cardinality": null,
+        "max_cardinality": null,
+        "is_functional": false,
+        "constraints": [],
+        "quality_rules": []
+      },
+      {
+        "name": {
+          "raw": "readiness",
+          "snake": "readiness",
+          "camel": "readiness",
+          "pascal": "Readiness"
+        },
+        "field_type": "Json",
+        "description": "席位战备完整态（自身状态 / 弹药 / 给养 / 给养充足度 / 方向）；未上报为 null。",
+        "nullable": true,
+        "unique": false,
+        "default_value": null,
+        "column": null,
+        "validations": [],
+        "min_cardinality": null,
+        "max_cardinality": null,
+        "is_functional": false,
+        "constraints": [],
+        "quality_rules": []
+      },
+      {
+        "name": {
+          "raw": "certSubject",
+          "snake": "cert_subject",
+          "camel": "certSubject",
+          "pascal": "CertSubject"
+        },
+        "field_type": "Text",
+        "description": "安装期客户端证书主体（CN / Subject DN）；未安装证书为 null。",
+        "nullable": true,
+        "unique": false,
+        "default_value": null,
+        "column": null,
+        "validations": [],
+        "min_cardinality": null,
+        "max_cardinality": null,
+        "is_functional": false,
+        "constraints": [],
+        "quality_rules": []
+      },
+      {
+        "name": {
+          "raw": "certFingerprint",
+          "snake": "cert_fingerprint",
+          "camel": "certFingerprint",
+          "pascal": "CertFingerprint"
+        },
+        "field_type": "Text",
+        "description": "客户端证书 SHA-256 指纹；只用于身份展示与审计。",
+        "nullable": true,
+        "unique": false,
+        "default_value": null,
+        "column": null,
+        "validations": [],
+        "min_cardinality": null,
+        "max_cardinality": null,
+        "is_functional": false,
+        "constraints": [],
+        "quality_rules": []
+      }
+    ],
+    "service": "v-command-link",
+    "endpoint": "/service/v-command-link/seats/presence",
+    "handler": "report_presence",
+    "execution": "service",
+    "confirmation": "none"
+  },
+  {
+    "name": {
+      "raw": "v-command-link.events",
+      "snake": "v_command_link.events",
+      "camel": "vCommandLink.events",
+      "pascal": "VCommandLink.events",
+      "kebab": "v-command-link.events"
+    },
+    "description": null,
+    "inputs": [],
+    "outputs": [
+      {
+        "name": {
+          "raw": "items",
+          "snake": "items",
+          "camel": "items",
+          "pascal": "Items"
+        },
+        "field_type": "Json",
+        "description": null,
+        "nullable": false,
+        "unique": false,
+        "default_value": null,
+        "column": null,
+        "validations": [],
+        "min_cardinality": null,
+        "max_cardinality": null,
+        "is_functional": false,
+        "constraints": [],
+        "quality_rules": []
+      }
+    ],
+    "service": "v-command-link",
+    "endpoint": "/service/v-command-link/events",
+    "handler": "events",
+    "execution": "service",
+    "confirmation": "none"
+  },
+  {
+    "name": {
+      "raw": "v-command-link.stream",
+      "snake": "v_command_link.stream",
+      "camel": "vCommandLink.stream",
+      "pascal": "VCommandLink.stream",
+      "kebab": "v-command-link.stream"
+    },
+    "description": null,
+    "inputs": [],
+    "outputs": [
+      {
+        "name": {
+          "raw": "eventType",
+          "snake": "event_type",
+          "camel": "eventType",
+          "pascal": "EventType"
+        },
+        "field_type": "Text",
+        "description": null,
+        "nullable": false,
+        "unique": false,
+        "default_value": null,
+        "column": null,
+        "validations": [],
+        "min_cardinality": null,
+        "max_cardinality": null,
+        "is_functional": false,
+        "constraints": [],
+        "quality_rules": []
+      },
+      {
+        "name": {
+          "raw": "data",
+          "snake": "data",
+          "camel": "data",
+          "pascal": "Data"
+        },
+        "field_type": "Json",
+        "description": null,
+        "nullable": false,
+        "unique": false,
+        "default_value": null,
+        "column": null,
+        "validations": [],
+        "min_cardinality": null,
+        "max_cardinality": null,
+        "is_functional": false,
+        "constraints": [],
+        "quality_rules": []
+      }
+    ],
+    "service": "v-command-link",
+    "endpoint": "/service/v-command-link/stream",
+    "handler": "stream",
+    "execution": "service",
+    "confirmation": "none"
+  }
+]

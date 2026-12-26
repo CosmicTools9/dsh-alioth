@@ -109,7 +109,9 @@ tracks:
         gates:
           - output_glob: "Pre-Proc/{ns}/Prototypes/Modules/{module}/m-v*.html"
 source:
-  content_sha256: 92f32205454ea0a090787e223e538c4c2bf3db700e82e9c6bbc2d4bfee352141
+  content_sha256: e17f7b55d57a394d86a5c01140a0f9be08b0f628adc20b67c683bc14b02b6c8f
+  # 2026-12-26 重记：SKILL.md 绑定宿主设计规约、写准 Module 预检契约与三宿主最小可过示例
+  #   （change bind-host-design-specs-to-prototypes）；SKILL version 1.3 → 1.4
   # 2026-12-22 typed 内容修复（change fix-skill-adapter-config-drift；SKILL.md 未动，content_sha256 值不变）：
   #   step 1.3 指令中 ModuleLayout 解构参数的花括号写法改散文、blockId 占位由花括号改尖括号
   #   （1.3 一处 + 1.4 五处）——instruction 正文的字面花括号会被 run_skill::template_var_names 扫成模板变量，以

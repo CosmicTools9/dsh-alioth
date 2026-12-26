@@ -95,3 +95,83 @@
   端到端：`publish.spec.ts`（manifest 成功写出 + 前置失败不写）、`orchestrator.spec.ts`（flow-plan.json 落盘与键名）。
 - 全套 `pnpm run test` 51 files / 696 passed | 1 skipped；composed 冒烟 26 工具注册、doctor core 绿（一次性库 + fixture 源）。
 - 门禁：lint（`--deny-warnings`）、strip-only、typecheck、tree-assembly、versions、vendor、dicts 全绿。
+
+## 2026-12-26 AppAgent 能力差距复评与对齐轮次（现行口径）
+
+基准：AliothMeta HEAD `acd9b1b1e0`（`dialog_loop` + `tool_face.rs` 33 pipeline tools / 27 step tools + 8 个
+`skill-adapters/*.yaml` + `load_skill`/`iron_rules.md`）；dsh 侧模型面 40 个 `alioth_*` 工具 + 通用桥
+`alioth_app_agent_tool`（`pipeline_catalog`/`pipeline` 渐近披露其余 pipeline 工具）。
+
+### 本轮闭合的缺口
+
+1. **多 adapter 轨道与模板变量派生（原最大结构缺口：workflow 锁死单一 `config.adapter` 且无 `module` 变量）**
+   - `alioth_workflow_step` / `alioth_workflow_complete` 新增可选 `adapter`（短名或 `.yaml` 文件名，拒绝路径
+     穿越与 `_runtime`）与 `context`（对应 `run_skill` 的 `context` 字典）；`alioth_workflow_info` 支持指定
+     `adapter` 并恒返回 `availableAdapters` 目录。
+   - 新增 `skill-alioth/src/variables.ts`（对齐 `run_skill::ensure_template_vars`）：`{module}`/`{block}` 仅在
+     `flow-plan.json`（`used_modules`/`created_blocks`，校验 namespace）恰有 1 个候选时自动派生；`service`/`crate`
+     绝不猜值；仍缺则抛带 `gate-unresolved-template-var` 修复信封与候选清单的错误（`ns`/`app` 权威不可被 context 覆盖）。
+     骨架前置 `scaffoldPreconditionError` 在 `Modules/`/`Blocks/` 根已存在但对应 `module.json`/`block.json` 缺失时报
+     `PRECONDITION_FAILED`。
+   - `workspace.ts::runMetaFor`：非默认 adapter 或不同 module/block/service 主体落 `run-state.<scope>.json`，
+     默认运行仍落历史 `run-state.json`（`app-status.ts` 只读 `readRun` 兼容）；`guard-alioth/src/scope.ts` 用同一
+     `deriveTemplateVariables` + `runMetaFor` 现取当前 step（观察 `adapter`/`context` 参数），杜绝多轨道串台。
+   - `alioth_workflow_step` 返回已解析 `variables` 与解析到盘上真实存在的 `referencePaths` 绝对路径。
+2. **门禁程序执行环境（原 `npx vite build` 在 contentRoot 根目录跑、容器缺门禁二进制）**
+   - `skill-alioth/src/bun.ts`：`npx` 且参数含精确 token `tsc`/`vite` 的门禁 cwd 切到模块/服务 `frontend/`
+     （`is_frontend_npx_gate` 同判据）；目录缺失或本地 `node_modules/.bin/<tsc|vite>` 缺失一律 fail-closed，拒绝 `npx`
+     联网拉包（替代上游自动 `pnpm install` 自愈，见下方残余差异）。
+   - `target/debug/ontology-mapping` 由 runner 解析为绝对路径可执行文件（契约路径、`ALIOTH_ONTOLOGY_MAPPING_BIN`、
+     `/opt/alioth-tools/ontology-mapping`、`Meta/backend/target/{release,debug}/`）。Docker `bridge-build` 阶段现同时编译
+     `app_agent_verify_bridge`、`ontology-mapping`、`ontology-gen-bridge` 三个 release 二进制并全部随 runtime 镜像分发
+     （ENV `APPAGENT_VERIFY_BRIDGE_BIN` / `ALIOTH_ONTOLOGY_MAPPING_BIN` / `ALIOTH_GEN_BRIDGE_BIN`），`docker-check.sh`
+     逐一断言可执行。此前镜像内无 `ontology-gen-bridge`，容器内 `alioth_sources_scaffold` 在无外部 env 注入时必报未配置。
+   - `sync-framework.ts` `SYNC_SET` 补 `scripts/visual-verify.ts`、`scripts/visual-verify-element-probe.ts`（修
+     `alioth-design-directions` 1.1–1.3 `capture-direction.ts` 调 `bun scripts/visual-verify.ts capture` 必 ENOENT 的缺口）
+     与 `iron_rules.md`；`prototype-root.ts` merge `docs/` 到 contentRoot（`referencePaths` 的 `docs/specs/*` 真正落盘），
+     合成根 `Cargo.toml` 补 `[workspace.lints.cargo]`（上游 `after-sales-writer` 等 crate `lints.workspace = true` 继承需要，
+     缺它整个 contentRoot cargo manifest 解析失败）；`runVisualVerify` 找不到 Meta checkout 祖先时回退 contentRoot 脚本。
+3. **桥真实连接池、交互模式与轨迹写入器（原桥 DB 工具全打 `127.0.0.1:1`、方向决策必败）**
+   - Meta `app_agent_verify_bridge.rs` 增 `--database-url`、`--unattended`、`--user-message-id`；`run_bridge` 初始化
+     `TraceStore::ensure(namespace, session_id)`（pid 作 session_id）并令 catalog 快照写读同一 `session_id`——此前无
+     writer 导致 `decide_design_direction` 写 `TraceEvent::Approval` 失败并回滚删除 `direction-approved.md`（真实二进制实测复现并修复）。
+   - dsh `verify-bridge.ts` 转发上述参数并对非零退出错误文本脱敏 DSN/密码；工具层默认传 `ALIOTH_DATABASE_URL`（可用
+     tool-alioth `verifyDatabaseUrl` 覆盖，空串强制离线池；通用 `runVerifyBridge` 客户端仍只认显式入参）。
+   - `load_skill` 在 `alioth_app_agent_tool` `call` 内改由本地完整性校验知识包 `readKnowledgeDoc` 应答（隔离桥工作区无
+     `.agents/skills` 必败，现沙箱/离线均可用）；`decide_design_direction` 默认 `direction_id` 非空走 `human_in_loop`，经
+     `session.readEvents()` 取本会话最后一条真实 `user/message` 事件 `seq` 作 `user_message_id`（模型自报一律剥离，查无真实
+     消息锚点即拒绝；显式 `interactionMode: 'unattended'` 走 `auto_policy` 确定性自动策略）。
+   - `alioth_analyze_ontology` 支持内联 `llmResponse`（工具代写临时文件并清理；与 `llmResponseFile` 互斥）。
+4. **领域铁律、知识包与读围栏**
+   - `knowledge.ts::IRON_RULES_TEXT` 逐字等于上游 `iron_rules.md` 四条（补回旧手抄摘要漏掉的 App 壳 Tab 派生件
+     `llm-tsx/generated/app-tabs`、OA 禁写 `host: "openactivity"` 与完整附件按钮清单），由
+     `tests/iron-rules-sync.spec.ts` 钉住与 vendor `iron_rules.md` 字节一致；`MAX_STEP_ENRICH_CHARS` 调 4200 保证全量铁律后仍容得下 2000 字符 SOP 预载。
+   - `guard` `readVerdict` 额外放行 contentRoot 下只读参考子目录（`docs`/`.agents`/`Framework`/`scripts`/`Meta`/`skill-adapters`），
+     不放行 contentRoot 根本身；`alioth_visual_verify` 回退预置 contentRoot 脚本。
+
+### 本轮验证（2026-12-26 实测）
+
+- dsh：typecheck rc=0；vitest 85 files / 950 passed | 2 skipped；lint `--deny-warnings` rc=0；knip rc=0；strip-only / vendor /
+  versions / tree-assembly / harness-paths / 知识包完整性 / `sync:framework --check`（1873 文件与上游一致）全绿；模型面快照已审阅刷新（`alioth_*` 工具数仍 40）。
+- 真实桥二进制端到端冒烟（非 stub）：`decide_design_direction` unattended 选中最高分 direction-b、`direction-approved.md` 落盘、
+  审批 JSONL 落 `AppAgentTraces/`；human_in_loop `direction-c` + `user_message_id=77` 落盘且 `message_ref=77`；`lookup_model_registry`
+  经 `--database-url` 只读角色 DSN 真实查询 `ok=true`。Meta `cargo test -p app-agent --bin app_agent_verify_bridge` 9 passed / 1 ignored。
+
+### 仍然存在的诚实差距（不对齐冒充已对齐）
+
+- **刻意排除项**：`alioth_app_agent_tool` 与桥共同拒绝 `publish`/`rollback`/`refresh_manifest`/`exec_sql`/`ask_user`。替代面 =
+  `alioth_publish`（`confirmed:true`）/`alioth_version`（rollback 需 `confirmed:true`）/发布时落 `pipeline_manifest.json` 与
+  `alioth_verify(action='progress')` 只读投影/`alioth_schema_info` 注册表查询/harness `ask_user_question`。`refresh_manifest` 无独立
+  按需写 `pipeline_manifest.json` 的工具（只在 `alioth_publish` 前置全过时写）。
+- **容器内 Rust 手写 TDD 轨道**：`alioth-service.yaml` 1.3 的 `cargo test` / `cargo-check.sh` 门禁要求执行环境有 Rust toolchain；
+  runtime 镜像（`node:24.20-slim`）不装 cargo/rustc，故 `alioth-service` 轨道在容器内跑到 cargo 门禁会诚实失败。dsh 标准后端链是
+  `alioth_sources_scaffold`（预编译 `ontology-gen-bridge` 全腿生成）+ `alioth_generate_service_api`。
+- **前端依赖自愈差异**：上游门禁前会自动经 ns 仓 workspace 跑 `pnpm install`；dsh runner 只做预检、缺依赖即 fail-closed（部署侧须先完成
+  前端依赖安装），避免运行期改写租户 lockfile / 第二依赖 store。
+- **上下文压缩锚点**：dsh 用宿主 `compaction-basic` + `tool-result-pruner` 与 `tool-goal`/`todo`，未实现上游 `context_guard`/`task_anchor`
+  在压缩后按 `flow-plan.json` 确定性重注 `core_constraints` 锚点的专属逻辑。
+- **外部运行前置**：`alioth_sources_scaffold` 仍需 `ALIOTH_MODEL_SCHEMA_DATABASE_URL`（含物理 `isahl` 表的只读参考库 DSN，镜像容器本地
+  PG 只装 `isahl_meta` 注册表、不装 `isahl` 物理表，故未默认指向本地库）；`alioth_visual_verify` 与 `alioth-design-directions` 的
+  `capture-direction` 程序门仍需环境提供 `ego-browser`（缺失时前者 precheck 报 `unavailable` 不伪造 PASS，后者按程序门失败如实回灌）。
+- **`check:dicts` 新鲜度（非本轮引入）**：字典数据文件本轮零改动。本机 `~/WorkSpace/Alioth`（1305 表口径不同）与公网
+  `CosmicTools9/Alioth@main`（重新生成 physical-tables=1298 vs 字典 1305，且无 sidecar fk-index）均已推进到另一模型发布时点；字典再生成与发布属独立模型版本窗口流程，不在本对齐改动中混入模型迁移。

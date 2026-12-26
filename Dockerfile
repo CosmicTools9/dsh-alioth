@@ -54,8 +54,11 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry,sharing=locked \
       --config 'source.crates-io.replace-with="rsproxy-sparse"' \
       --config 'source.rsproxy-sparse.registry="sparse+https://rsproxy.cn/index/"' \
       build --release --locked -p app-agent --bin app_agent_verify_bridge \
+      -p ontology-mapping --bin ontology-mapping -p ontology-gen-bridge --bin ontology-gen-bridge \
  && cp /alioth-target/release/app_agent_verify_bridge /usr/local/bin/app_agent_verify_bridge \
- && chmod 0755 /usr/local/bin/app_agent_verify_bridge \
+ && cp /alioth-target/release/ontology-mapping /usr/local/bin/ontology-mapping \
+ && cp /alioth-target/release/ontology-gen-bridge /usr/local/bin/ontology-gen-bridge \
+ && chmod 0755 /usr/local/bin/app_agent_verify_bridge /usr/local/bin/ontology-mapping /usr/local/bin/ontology-gen-bridge \
  && ( /usr/local/bin/app_agent_verify_bridge --help > /tmp/bridge-help.txt 2>&1 || true ) \
  && grep -q 'pipeline_catalog' /tmp/bridge-help.txt \
  && rm -f /tmp/bridge-help.txt
@@ -188,6 +191,12 @@ COPY --from=build /deepseek-harness/LICENSE /deepseek-harness/THIRD_PARTY_NOTICE
 
 # Bridge binary is compiled in the bridge-build stage above — always shipped.
 COPY --from=bridge-build /usr/local/bin/app_agent_verify_bridge /opt/alioth-bridge/app_agent_verify_bridge
+# ontology-mapping prototype-check gate binary (block 1.3 / module 1.5 program gates):
+# runtime stage has no cargo/rust toolchain, so ship the prebuilt binary and point
+# the gate runner's ALIOTH_ONTOLOGY_MAPPING_BIN resolution at it.
+COPY --from=bridge-build /usr/local/bin/ontology-mapping /opt/alioth-tools/ontology-mapping
+# ontology-gen-bridge: alioth_sources_scaffold Rust full-leg generator (runtime has no cargo).
+COPY --from=bridge-build /usr/local/bin/ontology-gen-bridge /opt/alioth-bridge/ontology-gen-bridge
 
 # Pre-Proc and bridge artifact root share ONE directory on the persistent /data
 # volume: preProcRoot=/data/Pre-Proc ⇒ bridge --root=/data ⇒ bridge modeling,
@@ -198,6 +207,8 @@ ENV DSH_WEB_PORT=3100 \
     ALIOTH_DATA_ROOT=/data/alioth \
     ALIOTH_PRE_PROC_ROOT=/data/Pre-Proc \
     APPAGENT_VERIFY_BRIDGE_BIN=/opt/alioth-bridge/app_agent_verify_bridge \
+    ALIOTH_ONTOLOGY_MAPPING_BIN=/opt/alioth-tools/ontology-mapping \
+    ALIOTH_GEN_BRIDGE_BIN=/opt/alioth-bridge/ontology-gen-bridge \
     PATH="/usr/lib/postgresql/18/bin:${PATH}" \
     PGPASSWORD=alioth
 
@@ -206,9 +217,9 @@ ENV DSH_WEB_PORT=3100 \
 # and the cluster lives under /data (metadata-only chown, no data copy).
 COPY dsh-alioth/scripts/docker-entry.sh dsh-alioth/scripts/docker-check.sh /app/scripts/
 RUN chmod +x /app/scripts/docker-entry.sh /app/scripts/docker-check.sh \
-  && chmod 0755 /opt/alioth-bridge/app_agent_verify_bridge \
+  && chmod 0755 /opt/alioth-bridge/app_agent_verify_bridge /opt/alioth-bridge/ontology-gen-bridge /opt/alioth-tools/ontology-mapping \
   && mkdir -p /data/Pre-Proc \
-  && chown -R node:node /app /opt/alioth-bridge \
+  && chown -R node:node /app /opt/alioth-bridge /opt/alioth-tools \
   && chown -R node:node /data
 VOLUME ["/data"]
 EXPOSE 3100 3900

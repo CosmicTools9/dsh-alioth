@@ -147,7 +147,7 @@ async fn create_version(
     let user_id = extract_user_id(&req)
         .ok_or_else(|| AliothError::Unauthorized("Authentication required".into()))?;
     let repo = VersionRepository::from(pool.get_ref().clone());
-    let dk_ctx = resolve_dk_ctx::<VersionRecord>(pool.get_ref(), &req).await;
+    let dk_ctx = resolve_dk_ctx::<VersionRecord>(pool.get_ref(), &req).await?;
     let created = repo
         .create_with_rls(to_create(body.into_inner()), user_id, dk_ctx.as_ref())
         .await?;
@@ -183,7 +183,7 @@ async fn update_version(
             return Err(AliothError::NotFound("version".into()));
         }
     }
-    let dk_ctx = resolve_dk_ctx::<VersionRecord>(pool.get_ref(), &req).await;
+    let dk_ctx = resolve_dk_ctx::<VersionRecord>(pool.get_ref(), &req).await?;
     let updated = repo
         .update_with_rls(id, to_update(body.into_inner()), user_id, dk_ctx.as_ref())
         .await?;
@@ -216,7 +216,7 @@ async fn delete_version(
             return Err(AliothError::NotFound("version".into()));
         }
     }
-    let dk_ctx = resolve_dk_ctx::<VersionRecord>(pool.get_ref(), &req).await;
+    let dk_ctx = resolve_dk_ctx::<VersionRecord>(pool.get_ref(), &req).await?;
     repo.delete_with_rls(id, user_id, dk_ctx.as_ref()).await?;
     Ok(HttpResponse::Ok().json(ApiResponse::<()>::success(())))
 }

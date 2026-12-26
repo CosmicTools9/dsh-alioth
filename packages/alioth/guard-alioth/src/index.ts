@@ -90,6 +90,8 @@ export interface Config {
   readonly dataRoot: string
   /** 适配器文件名（`skill-adapters/` 下），与 workflow 插件的部署选择一致。 */
   readonly adapter?: string
+  /** 预置 contentRoot（referencePaths 只读参考根；缺省 = dirname(preProcRoot)，与 workflow 一致）。 */
+  readonly contentRoot?: string
   /** 工具面强制开关；默认 true。 */
   readonly enforceToolSurface?: boolean
   /** 读围栏开关（读类工具的路径须落在命名空间根或模型源目录内）；默认 true。 */
@@ -114,6 +116,7 @@ export const Config: z<Config> = z.object({
   preProcRoot: z.string().required(),
   dataRoot: z.string().required(),
   adapter: z.string().default(DEFAULT_ADAPTER),
+  contentRoot: z.string(),
   enforceToolSurface: z.boolean().default(true),
   readFence: z.boolean().default(true),
   nudge: z.boolean().default(true),
@@ -205,6 +208,7 @@ function wallFeedback(
 
 export function apply(ctx: Context, config: Config): void {
   const preProcRoot = path.resolve(config.preProcRoot)
+  const contentRoot = path.resolve(config.contentRoot ?? path.dirname(preProcRoot))
   const adapter = config.adapter ?? DEFAULT_ADAPTER
   const enforceToolSurface = config.enforceToolSurface ?? true
   const readFence = config.readFence ?? true
@@ -307,6 +311,7 @@ export function apply(ctx: Context, config: Config): void {
     modelDir: async () => (await ctx.aliothEnv.ready()).modelDir,
     workflowRoot: () => path.join(path.resolve(config.dataRoot), 'workflows'),
     adapter,
+    preProcRoot: () => preProcRoot,
     onDegrade: (sessionId, key, reason) =>
       noteDegradation(sessionId, GUARD_RULE_IDS.unknownScope, `${key.namespace}/${key.app}: ${reason}`),
   })
@@ -468,7 +473,7 @@ export function apply(ctx: Context, config: Config): void {
             // 显式降级放行，与写沙箱同一姿态。
             const namespace = sessionNamespace.get(sessionId) ?? null
             if (namespace !== null && modelDirCache !== null) {
-              const fence = readVerdict(readPaths, namespace, preProcRoot, path.resolve(modelDirCache))
+              const fence = readVerdict(readPaths, namespace, preProcRoot, path.resolve(modelDirCache), contentRoot)
               if (!fence.ok) {
                 ctx.logger.warn(`guard-alioth: 拒绝 ${exec.name}（读围栏）`)
                 return fence.reason
@@ -493,7 +498,7 @@ export function apply(ctx: Context, config: Config): void {
     if (readFence) {
       const readPaths = readPathsOf(exec.name, exec.arguments)
       if (readPaths !== undefined && readPaths.length > 0 && modelDirCache !== null) {
-        const fence = readVerdict(readPaths, scope.namespace, preProcRoot, path.resolve(modelDirCache))
+        const fence = readVerdict(readPaths, scope.namespace, preProcRoot, path.resolve(modelDirCache), contentRoot)
         if (!fence.ok) {
           ctx.logger.warn(`guard-alioth: 拒绝 ${exec.name}（读围栏）`)
           return fence.reason

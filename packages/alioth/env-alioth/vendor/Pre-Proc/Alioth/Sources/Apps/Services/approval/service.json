@@ -68,12 +68,9 @@
           {
             "column": "ck_category",
             "json_path": "category"
-          },
-          {
-            "column": "fk_context",
-            "json_path": "fk_context"
           }
         ],
+        "inherits": "zc_id_version",
         "name": "ApprovalFlow",
         "notes": "流程本体——设计实例与实现范例共用 zc_id_process 表。草稿(status=draft)为设计实例，发布(status=active)为实现范例。tk_version 递增标记版本，fk_previous 链接前版。FlowBinding.fk_right → zc_id_process.id (实现范例)。范畴化（add-flow-scope-selection）：create 按 branch 落 7 个 proc 叶表之一（缺省 proc-approve），fk_context 绑定流程输入范畴（zc_id_proc-context 族 _t_='scope-definition' 行）；branch 由 tableoid 派生，context_concept 经 proc-context 读聚合解析；GET /approval-flows/scope-options 提供分支+三域（task/event/approve）叶表选项。",
         "relationships": [
@@ -144,7 +141,7 @@
             "json_path": "subject"
           },
           {
-            "column": "op_number",
+            "column": "o_number",
             "json_path": "op_number"
           },
           {
@@ -154,10 +151,6 @@
           {
             "column": "ck_cate-wh",
             "json_path": "cate-wh"
-          },
-          {
-            "column": "sk_unit-working",
-            "json_path": "unit-working"
           },
           {
             "column": "qk_arrived",
@@ -176,7 +169,7 @@
             "json_path": "cate-proc_op"
           }
         ],
-        "inherits": "zc_id_version",
+        "inherits": "zc_id_operation",
         "name": "FlowNode",
         "notes": "操作节点——流程的构成单元，process + operation 关联组合。人工节点(审批/抄送) → zc_id_oper-approve；自动节点(条件/并行/网关) → zc_id_oper-gate。publish 后节点运行事件落 zc_id_even-approve 表。",
         "relationships": [
@@ -187,7 +180,7 @@
             "type": "belongsTo"
           }
         ],
-        "table": "isahl.zc_id_even-approve"
+        "table": "isahl.\"zc_id_oper-approve\""
       },
       {
         "coordinates": {
@@ -229,10 +222,6 @@
             "json_path": "timeline"
           },
           {
-            "column": "fk_process",
-            "json_path": "flow_id"
-          },
-          {
             "column": "lk_urgent",
             "json_path": "urgency"
           },
@@ -268,7 +257,7 @@
             "type": "belongsTo"
           }
         ],
-        "table": "isahl.\"zc_id_oper-approve\""
+        "table": "isahl.zc_id_even-approve"
       },
       {
         "coordinates": {
@@ -326,6 +315,7 @@
             "json_path": "ak_forwarding"
           }
         ],
+        "inherits": "zc_id_detail",
         "name": "ApprovalAction",
         "notes": "审批操作意见。fk_list → zc_id_even-approve (事件) 或 zc_id_oper-approve (操作)。",
         "relationships": [
@@ -378,10 +368,6 @@
             "json_path": "branch"
           },
           {
-            "column": "qk_work_duration",
-            "json_path": "work_duration"
-          },
-          {
             "column": "fk_operator",
             "json_path": "operator"
           },
@@ -390,20 +376,12 @@
             "json_path": "subject"
           },
           {
-            "column": "op_number",
-            "json_path": "op_number"
-          },
-          {
             "column": "qk_period",
             "json_path": "period"
           },
           {
             "column": "ck_cate-wh",
             "json_path": "cate-wh"
-          },
-          {
-            "column": "sk_unit-working",
-            "json_path": "unit-working"
           },
           {
             "column": "qk_arrived",
@@ -422,6 +400,7 @@
             "json_path": "cate-proc_op"
           }
         ],
+        "inherits": "zc_id_version",
         "name": "DelegationRule",
         "notes": "委托规则——公式驱动的审批代理配置。",
         "relationships": [],
@@ -429,5 +408,311 @@
       }
     ]
   },
-  "version": "0.2.0"
+  "version": "0.2.0",
+  "services": [
+    {
+      "endpoint": "GET /service/approval/approval-flows",
+      "purpose": "/service/approval/approval-flows"
+    },
+    {
+      "endpoint": "POST /service/approval/approval-flows",
+      "purpose": "/service/approval/approval-flows"
+    },
+    {
+      "endpoint": "GET /service/approval/approval-flows/{id}",
+      "purpose": "/service/approval/approval-flows/{id}"
+    },
+    {
+      "endpoint": "PUT /service/approval/approval-flows/{id}",
+      "purpose": "/service/approval/approval-flows/{id}"
+    },
+    {
+      "endpoint": "DELETE /service/approval/approval-flows/{id}",
+      "purpose": "/service/approval/approval-flows/{id}"
+    },
+    {
+      "endpoint": "GET /service/approval/flow-nodes",
+      "purpose": "/service/approval/flow-nodes"
+    },
+    {
+      "endpoint": "POST /service/approval/flow-nodes",
+      "purpose": "/service/approval/flow-nodes"
+    },
+    {
+      "endpoint": "GET /service/approval/flow-nodes/{id}",
+      "purpose": "/service/approval/flow-nodes/{id}"
+    },
+    {
+      "endpoint": "PUT /service/approval/flow-nodes/{id}",
+      "purpose": "/service/approval/flow-nodes/{id}"
+    },
+    {
+      "endpoint": "DELETE /service/approval/flow-nodes/{id}",
+      "purpose": "/service/approval/flow-nodes/{id}"
+    },
+    {
+      "endpoint": "GET /service/approval/approval-instances",
+      "purpose": "/service/approval/approval-instances"
+    },
+    {
+      "endpoint": "POST /service/approval/approval-instances",
+      "purpose": "/service/approval/approval-instances"
+    },
+    {
+      "endpoint": "GET /service/approval/approval-instances/{id}",
+      "purpose": "/service/approval/approval-instances/{id}"
+    },
+    {
+      "endpoint": "PUT /service/approval/approval-instances/{id}",
+      "purpose": "/service/approval/approval-instances/{id}"
+    },
+    {
+      "endpoint": "DELETE /service/approval/approval-instances/{id}",
+      "purpose": "/service/approval/approval-instances/{id}"
+    },
+    {
+      "endpoint": "GET /service/approval/approval-actions",
+      "purpose": "/service/approval/approval-actions"
+    },
+    {
+      "endpoint": "POST /service/approval/approval-actions",
+      "purpose": "/service/approval/approval-actions"
+    },
+    {
+      "endpoint": "GET /service/approval/approval-actions/{id}",
+      "purpose": "/service/approval/approval-actions/{id}"
+    },
+    {
+      "endpoint": "PUT /service/approval/approval-actions/{id}",
+      "purpose": "/service/approval/approval-actions/{id}"
+    },
+    {
+      "endpoint": "DELETE /service/approval/approval-actions/{id}",
+      "purpose": "/service/approval/approval-actions/{id}"
+    },
+    {
+      "endpoint": "GET /service/approval/delegation-rules",
+      "purpose": "/service/approval/delegation-rules"
+    },
+    {
+      "endpoint": "POST /service/approval/delegation-rules",
+      "purpose": "/service/approval/delegation-rules"
+    },
+    {
+      "endpoint": "GET /service/approval/delegation-rules/{id}",
+      "purpose": "/service/approval/delegation-rules/{id}"
+    },
+    {
+      "endpoint": "PUT /service/approval/delegation-rules/{id}",
+      "purpose": "/service/approval/delegation-rules/{id}"
+    },
+    {
+      "endpoint": "DELETE /service/approval/delegation-rules/{id}",
+      "purpose": "/service/approval/delegation-rules/{id}"
+    },
+    {
+      "endpoint": "POST /service/approval/approval-flows/{id}/simulate",
+      "purpose": "/service/approval/approval-flows/{id}/simulate"
+    },
+    {
+      "endpoint": "DELETE /service/approval/delegation-rules/batch",
+      "purpose": "/service/approval/delegation-rules/batch"
+    },
+    {
+      "endpoint": "DELETE /service/approval/approval-instances/batch",
+      "purpose": "/service/approval/approval-instances/batch"
+    },
+    {
+      "endpoint": "GET /service/approval/approval-instances/{id}/detail",
+      "purpose": "/service/approval/approval-instances/{id}/detail"
+    },
+    {
+      "endpoint": "POST /service/approval/approval-instances/{id}/add-approver",
+      "purpose": "/service/approval/approval-instances/{id}/add-approver"
+    },
+    {
+      "endpoint": "GET /service/approval/flows/{id}/nodes",
+      "purpose": "/service/approval/flows/{id}/nodes"
+    },
+    {
+      "endpoint": "POST /service/approval/approval-flows/dmn-fix",
+      "purpose": "/service/approval/approval-flows/dmn-fix"
+    },
+    {
+      "endpoint": "POST /service/approval/approval-flows/dmn-assist",
+      "purpose": "/service/approval/approval-flows/dmn-assist"
+    },
+    {
+      "endpoint": "DELETE /service/approval/flow-nodes/batch",
+      "purpose": "/service/approval/flow-nodes/batch"
+    },
+    {
+      "endpoint": "GET /service/approval/approval-flows/{id}/versions",
+      "purpose": "/service/approval/approval-flows/{id}/versions"
+    },
+    {
+      "endpoint": "POST /service/approval/approval-flows/{id}/versions/{version}/restore",
+      "purpose": "/service/approval/approval-flows/{id}/versions/{version}/restore"
+    },
+    {
+      "endpoint": "POST /service/approval/approval-instances/{id}/withdraw",
+      "purpose": "/service/approval/approval-instances/{id}/withdraw"
+    },
+    {
+      "endpoint": "GET /service/approval/approval-instances/{id}/timeline",
+      "purpose": "/service/approval/approval-instances/{id}/timeline"
+    },
+    {
+      "endpoint": "GET /service/approval/approval-flows/context-fields",
+      "purpose": "/service/approval/approval-flows/context-fields"
+    },
+    {
+      "endpoint": "POST /service/approval/approval-instances/{id}/approve",
+      "purpose": "/service/approval/approval-instances/{id}/approve"
+    },
+    {
+      "endpoint": "POST /service/approval/approval-instances/{id}/abstain",
+      "purpose": "/service/approval/approval-instances/{id}/abstain"
+    },
+    {
+      "endpoint": "POST /service/approval/approval-instances/{id}/reject",
+      "purpose": "/service/approval/approval-instances/{id}/reject"
+    },
+    {
+      "endpoint": "POST /service/approval/approval-instances/batch/reject",
+      "purpose": "/service/approval/approval-instances/batch/reject"
+    },
+    {
+      "endpoint": "POST /service/approval/approval-instances/batch/approve",
+      "purpose": "/service/approval/approval-instances/batch/approve"
+    },
+    {
+      "endpoint": "GET /service/approval/approval-flows/scope-options",
+      "purpose": "/service/approval/approval-flows/scope-options"
+    },
+    {
+      "endpoint": "GET /service/approval/approval-flows/context-objects",
+      "purpose": "/service/approval/approval-flows/context-objects"
+    },
+    {
+      "endpoint": "POST /service/approval/approval-instances/{id}/transfer",
+      "purpose": "/service/approval/approval-instances/{id}/transfer"
+    },
+    {
+      "endpoint": "POST /service/approval/approval-instances/{id}/cc",
+      "purpose": "/service/approval/approval-instances/{id}/cc"
+    },
+    {
+      "endpoint": "DELETE /service/approval/approval-flows/batch",
+      "purpose": "/service/approval/approval-flows/batch"
+    },
+    {
+      "endpoint": "POST /service/approval/approval-flows/{id}/publish",
+      "purpose": "/service/approval/approval-flows/{id}/publish"
+    },
+    {
+      "endpoint": "POST /service/approval/approval-flows/{id}/unpublish",
+      "purpose": "/service/approval/approval-flows/{id}/unpublish"
+    },
+    {
+      "endpoint": "DELETE /service/approval/approval-actions/batch",
+      "purpose": "/service/approval/approval-actions/batch"
+    },
+    {
+      "endpoint": "GET /service/approval/analytics/node-durations",
+      "purpose": "/service/approval/analytics/node-durations"
+    },
+    {
+      "endpoint": "GET /service/approval/analytics/approver-workloads",
+      "purpose": "/service/approval/analytics/approver-workloads"
+    },
+    {
+      "endpoint": "GET /service/approval/analytics/bottlenecks",
+      "purpose": "/service/approval/analytics/bottlenecks"
+    },
+    {
+      "endpoint": "GET /service/approval/analytics/exemplar-efficiency",
+      "purpose": "/service/approval/analytics/exemplar-efficiency"
+    },
+    {
+      "endpoint": "POST /service/approval/approval-instances/{id}/remind",
+      "purpose": "/service/approval/approval-instances/{id}/remind"
+    },
+    {
+      "endpoint": "POST /service/approval/approval-flows/validate",
+      "purpose": "/service/approval/approval-flows/validate"
+    },
+    {
+      "endpoint": "POST /service/approval/approval-flows/{id}/generate-template",
+      "purpose": "/service/approval/approval-flows/{id}/generate-template"
+    },
+    {
+      "endpoint": "GET /service/approval/approval-flows/lifecycle/{class}",
+      "purpose": "/service/approval/approval-flows/lifecycle/{class}"
+    },
+    {
+      "endpoint": "GET /service/approval/approval-instances/enriched",
+      "purpose": "/service/approval/approval-instances/enriched"
+    },
+    {
+      "endpoint": "POST /service/approval/approval-flows/{id}/initiate",
+      "purpose": "/service/approval/approval-flows/{id}/initiate"
+    },
+    {
+      "endpoint": "GET /service/approval/approval-cc/mine",
+      "purpose": "/service/approval/approval-cc/mine"
+    },
+    {
+      "endpoint": "GET /service/approval/approval-flows/context-field-domain",
+      "purpose": "/service/approval/approval-flows/context-field-domain"
+    },
+    {
+      "endpoint": "GET /service/approval/approval-flows/operations",
+      "purpose": "列出可挂起操作的目录（操作契约清单，供流程人工/事件型操作选择）"
+    },
+    {
+      "endpoint": "POST /service/approval/approval-flows/{flowId}/operations/{nodeId}/resume",
+      "purpose": "续推已挂起的节点操作（仅接受本次执行确认，事件型操作不走本面）"
+    },
+    {
+      "endpoint": "GET /service/approval/approval-flows/view-configs",
+      "purpose": "列出审批流的视图配置（按呈现类型分组的门户渲染设置）"
+    },
+    {
+      "endpoint": "GET /service/approval/approval-flows/view-configs/{kind}/{code}",
+      "purpose": "按呈现类型与编码读取单个审批流视图配置"
+    },
+    {
+      "endpoint": "POST /service/approval/approval-instances/{id}/attachments",
+      "purpose": "上传审批实例附件"
+    },
+    {
+      "endpoint": "GET /service/approval/approval-instances/{id}/attachments",
+      "purpose": "审批实例附件列表"
+    },
+    {
+      "endpoint": "DELETE /service/approval/approval-instances/{id}/attachments/{fileId}",
+      "purpose": "删除审批实例附件"
+    },
+    {
+      "endpoint": "POST /service/approval/approval-instances/{id}/remove-approver",
+      "purpose": "移除审批参与人"
+    },
+    {
+      "endpoint": "GET /service/approval/analytics/kpi",
+      "purpose": "审批 KPI 统计"
+    },
+    {
+      "endpoint": "POST /service/approval/approval-instances/{id}/terminate",
+      "purpose": "终止审批实例"
+    },
+    {
+      "endpoint": "POST /service/approval/approval-instances/{id}/resume",
+      "purpose": "恢复审批实例"
+    },
+    {
+      "endpoint": "POST /service/approval/approval-instances/{id}/suspend",
+      "purpose": "挂起审批实例"
+    }
+  ]
 }

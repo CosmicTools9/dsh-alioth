@@ -1,0 +1,322 @@
+{
+  "id": "causal-analysis",
+  "namespace": "Alioth",
+  "version": "0.1.0",
+  "domain": "交换认知",
+  "layer": 2,
+  "hasBackend": true,
+  "hasFrontend": false,
+  "factors": [],
+  "dtoDependencies": [
+    "exchange-spacetime"
+  ],
+  "dtoExposes": {
+    "queries": [
+      "list",
+      "detail"
+    ],
+    "refs": [
+      "CausalLink",
+      "CausalEvidence"
+    ]
+  },
+  "publishes": [
+    "exchange.causal.proposed",
+    "exchange.causal.reviewed"
+  ],
+  "subscribes": [
+    "exchange.spacetime.located"
+  ],
+  "ontology": {
+    "entities": [
+      {
+        "name": "CausalLink",
+        "table": "isahl.zc_id_event_rr_reason",
+        "inherits": "zc_id_lifecycle_rr_foreign",
+        "coordinates": {
+          "scene": {
+            "code": "TD"
+          },
+          "factor": {
+            "code": "FHC"
+          },
+          "function": {
+            "code": "!_EP"
+          }
+        },
+        "notes": "关联-事件↔缘由：起因事件与结果事件的因果假设。",
+        "field_mappings": [
+          {
+            "json_path": "id",
+            "column": "id",
+            "data_type": "bigint",
+            "nullable": false,
+            "semantic_type": "bigint",
+            "category": "auto"
+          },
+          {
+            "json_path": "code",
+            "column": "code",
+            "data_type": "text",
+            "nullable": true,
+            "semantic_type": "text",
+            "category": "scalar"
+          },
+          {
+            "json_path": "name",
+            "column": "notice",
+            "data_type": "text",
+            "nullable": true,
+            "semantic_type": "text",
+            "category": "scalar"
+          },
+          {
+            "json_path": "causeEventId",
+            "column": "ref_left",
+            "data_type": "bigint",
+            "nullable": true,
+            "semantic_type": "bigint",
+            "category": "auto"
+          },
+          {
+            "json_path": "effectEventId",
+            "column": "ref_right",
+            "data_type": "bigint",
+            "nullable": true,
+            "semantic_type": "bigint",
+            "category": "auto"
+          },
+          {
+            "json_path": "period",
+            "column": "qk_period",
+            "data_type": "bigint",
+            "nullable": true,
+            "semantic_type": "bigint",
+            "category": "auto"
+          }
+        ],
+        "relationships": []
+      },
+      {
+        "name": "CausalEvidence",
+        "table": "isahl.zc_id_operation_rr_event",
+        "inherits": "zc_id_lifecycle_rr_non_self",
+        "coordinates": {
+          "scene": {
+            "code": "TD"
+          },
+          "factor": {
+            "code": "FRA"
+          },
+          "function": {
+            "code": "↓_GN"
+          }
+        },
+        "notes": "关联-操作↔事件：支撑因果链的操作证据。",
+        "field_mappings": [
+          {
+            "json_path": "id",
+            "column": "id",
+            "data_type": "bigint",
+            "nullable": false,
+            "semantic_type": "bigint",
+            "category": "auto"
+          },
+          {
+            "json_path": "code",
+            "column": "code",
+            "data_type": "text",
+            "nullable": true,
+            "semantic_type": "text",
+            "category": "scalar"
+          },
+          {
+            "json_path": "name",
+            "column": "notice",
+            "data_type": "text",
+            "nullable": true,
+            "semantic_type": "text",
+            "category": "scalar"
+          },
+          {
+            "json_path": "operationId",
+            "column": "ref_left",
+            "data_type": "bigint",
+            "nullable": true,
+            "semantic_type": "bigint",
+            "category": "auto"
+          },
+          {
+            "json_path": "eventId",
+            "column": "ref_right",
+            "data_type": "bigint",
+            "nullable": true,
+            "semantic_type": "bigint",
+            "category": "auto"
+          },
+          {
+            "json_path": "period",
+            "column": "qk_period",
+            "data_type": "bigint",
+            "nullable": true,
+            "semantic_type": "bigint",
+            "category": "auto"
+          }
+        ],
+        "relationships": []
+      }
+    ]
+  },
+  "entities": {
+    "dto": {
+      "CausalLink": {
+        "list": {
+          "id": {
+            "column": "id",
+            "type": "i64"
+          },
+          "code": {
+            "column": "code",
+            "type": "String"
+          },
+          "name": {
+            "column": "notice",
+            "type": "String"
+          },
+          "cause_event_id": {
+            "column": "ref_left",
+            "type": "i64"
+          },
+          "effect_event_id": {
+            "column": "ref_right",
+            "type": "i64"
+          }
+        }
+      },
+      "CausalEvidence": {
+        "list": {
+          "id": {
+            "column": "id",
+            "type": "i64"
+          },
+          "code": {
+            "column": "code",
+            "type": "String"
+          },
+          "name": {
+            "column": "notice",
+            "type": "String"
+          },
+          "operation_id": {
+            "column": "ref_left",
+            "type": "i64"
+          },
+          "event_id": {
+            "column": "ref_right",
+            "type": "i64"
+          }
+        }
+      }
+    }
+  },
+  "aliothVersion": "10.0.0",
+  "backendCrate": "alioth-service-causal-analysis",
+  "services": [
+    {
+      "endpoint": "GET /causal-links",
+      "purpose": "清单 CausalLink（事件↔缘由因果假设）（crud_routes 工厂展开；框架 ListQuery 分页）"
+    },
+    {
+      "endpoint": "POST /causal-links",
+      "purpose": "清单 CausalLink（事件↔缘由因果假设）（crud_routes 工厂展开）"
+    },
+    {
+      "endpoint": "GET /causal-evidence",
+      "purpose": "清单 CausalEvidence（因果链操作证据）（crud_routes 工厂展开；框架 ListQuery 分页）"
+    },
+    {
+      "endpoint": "POST /causal-evidence",
+      "purpose": "清单 CausalEvidence（因果链操作证据）（crud_routes 工厂展开）"
+    },
+    {
+      "endpoint": "GET /causal-evidence/{id}",
+      "purpose": "/causal-evidence 资源详情（crud_routes 工厂展开）"
+    },
+    {
+      "endpoint": "PUT /causal-evidence/{id}",
+      "purpose": "/causal-evidence 资源更新（crud_routes 工厂展开）"
+    },
+    {
+      "endpoint": "DELETE /causal-evidence/{id}",
+      "purpose": "/causal-evidence 资源软删（crud_routes 工厂展开）"
+    },
+    {
+      "endpoint": "DELETE /causal-evidence/batch",
+      "purpose": "/causal-evidence 资源批量软删（crud_routes 工厂展开）"
+    },
+    {
+      "endpoint": "GET /service/causal-analysis/causal-links",
+      "purpose": "/service/causal-analysis/causal-links"
+    },
+    {
+      "endpoint": "POST /service/causal-analysis/causal-links",
+      "purpose": "/service/causal-analysis/causal-links"
+    },
+    {
+      "endpoint": "GET /service/causal-analysis/causal-links/{id}",
+      "purpose": "/service/causal-analysis/causal-links/{id}"
+    },
+    {
+      "endpoint": "PUT /service/causal-analysis/causal-links/{id}",
+      "purpose": "/service/causal-analysis/causal-links/{id}"
+    },
+    {
+      "endpoint": "DELETE /service/causal-analysis/causal-links/{id}",
+      "purpose": "/service/causal-analysis/causal-links/{id}"
+    },
+    {
+      "endpoint": "GET /service/causal-analysis/causal-evidence",
+      "purpose": "/service/causal-analysis/causal-evidence"
+    },
+    {
+      "endpoint": "POST /service/causal-analysis/causal-evidence",
+      "purpose": "/service/causal-analysis/causal-evidence"
+    },
+    {
+      "endpoint": "GET /service/causal-analysis/causal-evidence/{id}",
+      "purpose": "/service/causal-analysis/causal-evidence/{id}"
+    },
+    {
+      "endpoint": "PUT /service/causal-analysis/causal-evidence/{id}",
+      "purpose": "/service/causal-analysis/causal-evidence/{id}"
+    },
+    {
+      "endpoint": "DELETE /service/causal-analysis/causal-evidence/{id}",
+      "purpose": "/service/causal-analysis/causal-evidence/{id}"
+    },
+    {
+      "endpoint": "GET /service/causal-analysis/causal-links/derive-rules",
+      "purpose": "/service/causal-analysis/causal-links/derive-rules"
+    },
+    {
+      "endpoint": "GET /service/causal-analysis/causal-links/derive-candidates",
+      "purpose": "/service/causal-analysis/causal-links/derive-candidates"
+    },
+    {
+      "endpoint": "GET /service/causal-analysis/causal-links/graph",
+      "purpose": "/service/causal-analysis/causal-links/graph"
+    },
+    {
+      "endpoint": "DELETE /service/causal-analysis/causal-links/batch",
+      "purpose": "/service/causal-analysis/causal-links/batch"
+    },
+    {
+      "endpoint": "DELETE /service/causal-analysis/causal-evidence/batch",
+      "purpose": "/service/causal-analysis/causal-evidence/batch"
+    },
+    {
+      "endpoint": "GET /service/causal-analysis/causal-links/provenance",
+      "purpose": "事件级来源回跳（Task 5）：eventIds（string csv，上限 100）→ SourceArtifact→ContentFragment→ExtractionRun→MappingDecision→ExchangeFact 逐跳只经调用者可见行解析（任一跳不可见 ⇒ incomplete 同形，不泄露）；单源 = spacetime transaction_chain"
+    }
+  ]
+}

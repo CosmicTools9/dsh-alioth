@@ -10,8 +10,6 @@ actix-web = { workspace = true }
 sqlx = { workspace = true }
 serde = { workspace = true }
 chrono = { workspace = true }
-thiserror = { workspace = true }
-async-trait = { workspace = true }
 tokio = { workspace = true }
 dotenvy = { workspace = true }
 common = { path = "../../../../../../../Framework/backend/common" }

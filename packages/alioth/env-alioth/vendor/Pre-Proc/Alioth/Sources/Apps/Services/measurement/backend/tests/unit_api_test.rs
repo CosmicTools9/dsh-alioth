@@ -4,6 +4,19 @@
 
 use common::testing::{connect_test_db, setup_test_schema_light};
 use crud::AliothRepository;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+static CODE_SEQ: AtomicU64 = AtomicU64::new(0);
+
+/// 运行期唯一 code：模型级种子已供给 m/cm/kg 等单位，create 夹具不得撞种子唯一键。
+fn test_unit_code(prefix: &str) -> String {
+    let seq = CODE_SEQ.fetch_add(1, Ordering::Relaxed);
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .expect("system clock")
+        .as_nanos();
+    format!("{prefix}-{nanos}-{seq}")
+}
 
 /// 测试池：共享测试库的计量族（zc_id_unit*/zc_id_rate*/zc_id_scal-price）承载模型级
 /// 种子（Framework/seed/seed-dimensions.sql）与跨 ns 消费——MUST NOT 通配清空
@@ -20,16 +33,18 @@ async fn unit_list_returns_business_semantic_fields() {
     let uid: i64 = 1;
 
     let repo = measurement::biz_repositories::MeasurementUnitRepository::from(pool.clone());
+    let code = test_unit_code("m");
     let unit = repo
         .create(
             measurement::biz_models::CreateMeasurementUnitRequest {
                 name: "米".to_string(),
-                code: Some("m".to_string()),
+                code: Some(code.clone()),
                 symbol: Some("m".to_string()),
 
                 system: Some("公制".to_string()),
                 dimension_key: Some("distance".to_string()),
                 base: Some(true),
+                precision_: None,
                 t_color_: None,
             },
             uid,
@@ -38,7 +53,7 @@ async fn unit_list_returns_business_semantic_fields() {
         .unwrap();
 
     assert_eq!(unit.name, "米");
-    assert_eq!(unit.code.as_deref(), Some("m"));
+    assert_eq!(unit.code.as_deref(), Some(code.as_str()));
     assert_eq!(unit.dimension.as_deref(), Some("distance"));
     assert_eq!(unit.system.as_deref(), Some("公制"));
     assert_eq!(unit.base, Some(true));
@@ -52,16 +67,18 @@ async fn unit_detail_returns_multiplier_via_rate_table() {
     let unit_repo = measurement::biz_repositories::MeasurementUnitRepository::from(pool.clone());
     let rate_repo = measurement::biz_repositories::UnitConversionRateRepository::from(pool.clone());
 
+    let base_code = test_unit_code("m");
     let base_unit = unit_repo
         .create(
             measurement::biz_models::CreateMeasurementUnitRequest {
                 name: "米".to_string(),
-                code: Some("m".to_string()),
+                code: Some(base_code.clone()),
                 symbol: Some("m".to_string()),
 
                 system: Some("公制".to_string()),
                 dimension_key: Some("distance".to_string()),
                 base: Some(true),
+                precision_: None,
                 t_color_: None,
             },
             uid,
@@ -69,16 +86,18 @@ async fn unit_detail_returns_multiplier_via_rate_table() {
         .await
         .unwrap();
 
+    let cm_code = test_unit_code("cm");
     let cm_unit = unit_repo
         .create(
             measurement::biz_models::CreateMeasurementUnitRequest {
                 name: "厘米".to_string(),
-                code: Some("cm".to_string()),
+                code: Some(cm_code.clone()),
                 symbol: Some("cm".to_string()),
 
                 system: Some("公制".to_string()),
                 dimension_key: Some("distance".to_string()),
                 base: Some(false),
+                precision_: None,
                 t_color_: None,
             },
             uid,
@@ -117,16 +136,18 @@ async fn unit_list_returns_multiplier() {
     let unit_repo = measurement::biz_repositories::MeasurementUnitRepository::from(pool.clone());
     let rate_repo = measurement::biz_repositories::UnitConversionRateRepository::from(pool.clone());
 
+    let base_code = test_unit_code("m");
     let base_unit = unit_repo
         .create(
             measurement::biz_models::CreateMeasurementUnitRequest {
                 name: "米".to_string(),
-                code: Some("m".to_string()),
+                code: Some(base_code.clone()),
                 symbol: Some("m".to_string()),
 
                 system: Some("公制".to_string()),
                 dimension_key: Some("distance".to_string()),
                 base: Some(true),
+                precision_: None,
                 t_color_: None,
             },
             uid,
@@ -134,16 +155,18 @@ async fn unit_list_returns_multiplier() {
         .await
         .unwrap();
 
+    let cm_code = test_unit_code("cm");
     let cm_unit = unit_repo
         .create(
             measurement::biz_models::CreateMeasurementUnitRequest {
                 name: "厘米".to_string(),
-                code: Some("cm".to_string()),
+                code: Some(cm_code.clone()),
                 symbol: Some("cm".to_string()),
 
                 system: Some("公制".to_string()),
                 dimension_key: Some("distance".to_string()),
                 base: Some(false),
+                precision_: None,
                 t_color_: None,
             },
             uid,
@@ -179,6 +202,7 @@ async fn unit_list_returns_multiplier() {
                 filter_value: None,
                 sort_field: None,
                 sort_order: None,
+                search: None,
             },
             None,
             None,
@@ -190,7 +214,7 @@ async fn unit_list_returns_multiplier() {
     let cm_item = list
         .items
         .iter()
-        .find(|u| u.code == "cm")
+        .find(|u| u.code == cm_code)
         .expect("cm unit in list");
     assert_eq!(
         cm_item.multiplier,
@@ -201,7 +225,7 @@ async fn unit_list_returns_multiplier() {
     let m_item = list
         .items
         .iter()
-        .find(|u| u.code == "m")
+        .find(|u| u.code == base_code)
         .expect("m unit in list");
     assert!(m_item.base);
     assert_eq!(m_item.multiplier, rust_decimal::Decimal::ONE);
@@ -214,16 +238,18 @@ async fn unit_detail_without_rate_has_no_multiplier() {
 
     let unit_repo = measurement::biz_repositories::MeasurementUnitRepository::from(pool.clone());
 
+    let weight_code = test_unit_code("kg");
     let weight_unit = unit_repo
         .create(
             measurement::biz_models::CreateMeasurementUnitRequest {
                 name: "千克".to_string(),
-                code: Some("kg".to_string()),
+                code: Some(weight_code.clone()),
                 symbol: Some("kg".to_string()),
 
                 system: Some("公制".to_string()),
                 dimension_key: Some("weight".to_string()),
                 base: Some(true),
+                precision_: None,
                 t_color_: None,
             },
             uid,

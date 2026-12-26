@@ -1,0 +1,182 @@
+[
+  {
+    "name": {
+      "raw": "run-ingest-job",
+      "snake": "run_ingest_job",
+      "camel": "runIngestJob",
+      "pascal": "RunIngestJob",
+      "kebab": "run-ingest-job"
+    },
+    "description": "执行转化作业：按 active TransformRule 的 target<=source 映射行对归属记录（ak_source 含作业 id）timeline 施行字段映射，运行摘要写回 IngestJob meta",
+    "inputs": [],
+    "outputs": [
+      {
+        "name": {
+          "raw": "jobId",
+          "snake": "job_id",
+          "camel": "jobId",
+          "pascal": "JobId"
+        },
+        "field_type": {
+          "Reference": "zuid"
+        },
+        "description": null,
+        "nullable": false,
+        "unique": false,
+        "default_value": null,
+        "column": null,
+        "validations": [],
+        "min_cardinality": null,
+        "max_cardinality": null,
+        "is_functional": false,
+        "constraints": [],
+        "quality_rules": []
+      },
+      {
+        "name": {
+          "raw": "rulesApplied",
+          "snake": "rules_applied",
+          "camel": "rulesApplied",
+          "pascal": "RulesApplied"
+        },
+        "field_type": "BigInt",
+        "description": null,
+        "nullable": false,
+        "unique": false,
+        "default_value": null,
+        "column": null,
+        "validations": [],
+        "min_cardinality": null,
+        "max_cardinality": null,
+        "is_functional": false,
+        "constraints": [],
+        "quality_rules": []
+      },
+      {
+        "name": {
+          "raw": "recordsTotal",
+          "snake": "records_total",
+          "camel": "recordsTotal",
+          "pascal": "RecordsTotal"
+        },
+        "field_type": "BigInt",
+        "description": null,
+        "nullable": false,
+        "unique": false,
+        "default_value": null,
+        "column": null,
+        "validations": [],
+        "min_cardinality": null,
+        "max_cardinality": null,
+        "is_functional": false,
+        "constraints": [],
+        "quality_rules": []
+      },
+      {
+        "name": {
+          "raw": "recordsTransformed",
+          "snake": "records_transformed",
+          "camel": "recordsTransformed",
+          "pascal": "RecordsTransformed"
+        },
+        "field_type": "BigInt",
+        "description": null,
+        "nullable": false,
+        "unique": false,
+        "default_value": null,
+        "column": null,
+        "validations": [],
+        "min_cardinality": null,
+        "max_cardinality": null,
+        "is_functional": false,
+        "constraints": [],
+        "quality_rules": []
+      },
+      {
+        "name": {
+          "raw": "fieldsMapped",
+          "snake": "fields_mapped",
+          "camel": "fieldsMapped",
+          "pascal": "FieldsMapped"
+        },
+        "field_type": "BigInt",
+        "description": null,
+        "nullable": false,
+        "unique": false,
+        "default_value": null,
+        "column": null,
+        "validations": [],
+        "min_cardinality": null,
+        "max_cardinality": null,
+        "is_functional": false,
+        "constraints": [],
+        "quality_rules": []
+      },
+      {
+        "name": {
+          "raw": "skipped",
+          "snake": "skipped",
+          "camel": "skipped",
+          "pascal": "Skipped"
+        },
+        "field_type": "BigInt",
+        "description": null,
+        "nullable": false,
+        "unique": false,
+        "default_value": null,
+        "column": null,
+        "validations": [],
+        "min_cardinality": null,
+        "max_cardinality": null,
+        "is_functional": false,
+        "constraints": [],
+        "quality_rules": []
+      },
+      {
+        "name": {
+          "raw": "recordsDropped",
+          "snake": "records_dropped",
+          "camel": "recordsDropped",
+          "pascal": "RecordsDropped"
+        },
+        "field_type": "BigInt",
+        "description": "`drop-if-empty` 命中而软删的记录数（脏行不进清单、不被下游消费）。",
+        "nullable": false,
+        "unique": false,
+        "default_value": null,
+        "column": null,
+        "validations": [],
+        "min_cardinality": null,
+        "max_cardinality": null,
+        "is_functional": false,
+        "constraints": [],
+        "quality_rules": []
+      },
+      {
+        "name": {
+          "raw": "recordsRestored",
+          "snake": "records_restored",
+          "camel": "recordsRestored",
+          "pascal": "RecordsRestored"
+        },
+        "field_type": "BigInt",
+        "description": "仅失败重跑：本次恢复并重新处理的失败记录数（全量执行不发布该键）。",
+        "nullable": true,
+        "unique": false,
+        "default_value": null,
+        "column": null,
+        "validations": [],
+        "min_cardinality": null,
+        "max_cardinality": null,
+        "is_functional": false,
+        "constraints": [],
+        "quality_rules": []
+      }
+    ],
+    "service": "exchange-ingest",
+    "endpoint": "/service/exchange-ingest/ingest-jobs/{id}/run",
+    "handler": "exchange_ingest.run_ingest_job",
+    "execution": "service",
+    "confirmation": "explicit"
+  }
+]

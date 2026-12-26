@@ -1,0 +1,30 @@
+[package]
+name = "alioth-service-causal-analysis"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+
+[dependencies]
+actix-web = { workspace = true }
+sqlx = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+chrono = { workspace = true }
+async-trait = { workspace = true }
+rust_decimal = { workspace = true }
+common = { path = "../../../../../../../Framework/backend/common" }
+# canonical 谓词经 spacetime 的 re-export 单源消费（Task 1 Wave B1：禁 per-crate 副本）
+alioth-service-exchange-spacetime = { path = "../../exchange-spacetime/backend" }
+crud = { path = "../../../../../../../Framework/backend/crud" }
+
+
+[lib]
+name = "alioth_service_causal_analysis"
+path = "src/lib.rs"
+crate-type = ["lib"]
+
+[dev-dependencies]
+tokio = { workspace = true }
+alioth-service-exchange-ingest = { path = "../../exchange-ingest/backend" }
+alioth-service-exchange-source = { path = "../../exchange-source/backend" }

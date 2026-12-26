@@ -9,7 +9,6 @@ license.workspace = true
 actix-web = { workspace = true }
 authority = { path = "../../../../../../../Framework/backend/authority" }
 common = { path = "../../../../../../../Framework/backend/common" }
-serde = { workspace = true }
 
 [dev-dependencies]
 tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }

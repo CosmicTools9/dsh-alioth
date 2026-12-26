@@ -148,15 +148,16 @@ h('th', { style: { width: 88, textAlign: 'right' } }, '操作');
 
 回退策略：`edit` 报错 → 用 `write` 工具整块重写（优先）或 Edit 工具精确替换 → 验证。
 
-#### 10.5 Babel parse 错误排查
+#### 10.5 TSX / esbuild 构建与类型错误排查
 
-常见症状与根因：
+常见症状与根因（ESM 源 + `bun scripts/prototype-tool.js build`）：
 
-| 错误现象                                           | 根因                                                             | 修复                                     |
-| -------------------------------------------------- | ---------------------------------------------------------------- | ---------------------------------------- |
-| `Unexpected token, expected ","` 在 `);` 处        | JSX 中 `<td>`/`h(...)` 嵌套未关闭，前一个 `);` 提前终止 `return` | 找出未关闭的 `h('td',...)` 或多余的 `);` |
-| `Unexpected token` 在 `}` 后                       | CSS 规则缺失闭合 `}` 或 JSX 嵌套错位                             | 检查花括号配对，js/JSX 缩进              |
-| `extract_script_content` 报告 `style 块多余的 '}'` | `edit` 把 CSS + JSX 混在一起替换，CSS 规则被吃掉                 | 用 `write` 工具重建整段被破坏代码        |
+| 错误现象 | 根因 | 修复 |
+| --- | --- | --- |
+| `TS2304` / `TS2552`（未定义标识符） | 缺少 `import` 或拼写错误；`check-prototype-types.ts --fail` 可见 | 补全 ESM import / 修正绑定后重新 `prototype-tool.js build` |
+| `Unexpected token` / JSX 未闭合 | TSX 组件嵌套/括号未闭合，或误用旧 `h(...)`/`e(...)` 写法 | 改为 JSX，补全闭合标签后重建 |
+| CSS 规则缺失闭合 `}` / `style 块多余的 '}'` | `edit` 把 CSS + JSX 混在一起替换，CSS 规则被吃掉 | 用 `write` 重建整段被破坏代码；重新 build |
+| `mock` 行键与列定义不一致 | `llm-tsx/mock.json` 与组件列引用不同构 | 对齐 `mock.json` 行键后重新 build 并跑 `check-prototype-types.ts --fail` |
 
 #### 10.6 按钮换行防御（三层防护）
 

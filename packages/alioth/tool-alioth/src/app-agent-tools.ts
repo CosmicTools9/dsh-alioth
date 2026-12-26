@@ -15,6 +15,7 @@ import os from "node:os";
 import path from "node:path";
 import type { Context } from "@deepseek-ai/cordis";
 import { defineTool } from "@deepseek-ai/dsh-tools";
+import { readKnowledgeDoc } from "@dsh-alioth/skill-alioth";
 import {
   runVerifyBridge,
   type RunVerifyToolInput,
@@ -238,6 +239,68 @@ export interface RegisterAppAgentToolsOptions {
   readonly verifyMetaRoot?: string | undefined;
   /** dsh 实际工作区根（`Pre-Proc` 的父目录）；桥读写 `Pre-Proc` 默认落在这里。 */
   readonly workspaceRoot?: string | undefined;
+  /** 桥 `ctx.pool` DSN（缺省读 env ALIOTH_DATABASE_URL）；传空字符串显式强制离线 127.0.0.1:1 池。 */
+  readonly databaseUrl?: string | undefined;
+}
+
+/** 本地经完整性校验知识包回答 `load_skill`（替代桥在隔离工作区找 `.agents/skills` 必败的路径）。 */
+export async function executeLocalLoadSkill(
+  params: Record<string, unknown>,
+  dataDir?: string,
+): Promise<BridgeToolResult> {
+  const str = (v: unknown): string | undefined =>
+    typeof v === "string" && v.trim() !== "" ? v : undefined;
+  const num = (v: unknown): number | undefined =>
+    typeof v === "number" && Number.isFinite(v) ? v : undefined;
+  try {
+    const r = await readKnowledgeDoc(
+      {
+        ...(str(params.name) === undefined ? {} : { name: str(params.name) as string }),
+        ...(str(params.ref) === undefined ? {} : { ref: str(params.ref) as string }),
+        ...(num(params.offset) === undefined ? {} : { offset: num(params.offset) as number }),
+        ...(num(params.max_chars ?? params.maxChars) === undefined
+          ? {}
+          : { maxChars: num(params.max_chars ?? params.maxChars) as number }),
+      },
+      dataDir,
+    );
+    return {
+      ok: true,
+      success: true,
+      tool: "load_skill",
+      status: r.mode,
+      degraded: false,
+      summary:
+        r.mode === "catalog"
+          ? `消费侧 SOP 目录（${r.availableSkills.length} 个技能）`
+          : `${r.name} offset=${r.offset}/${r.totalChars} done=${r.done}`,
+      raw: {
+        mode: r.mode,
+        skill: r.name,
+        name: r.name,
+        description: r.description,
+        content: r.content,
+        total_chars: r.totalChars,
+        offset: r.offset,
+        next_offset: r.nextOffset,
+        done: r.done,
+        references: [...r.refs],
+        available_skills: [...r.availableSkills],
+        source_sha256: r.sourceSha256,
+        sha256: r.sha256,
+      },
+    };
+  } catch (error) {
+    return {
+      ok: false,
+      success: false,
+      tool: "load_skill",
+      status: "error",
+      degraded: false,
+      summary: errorMessage(error),
+      raw: {},
+    };
+  }
 }
 
 export function registerAppAgentTools(
@@ -252,7 +315,15 @@ export function registerAppAgentTools(
       metaRoot?: string | undefined;
     },
     extra: Partial<
-      Pick<RunVerifyToolInput, "targetTool" | "paramsFile" | "stepsFile">
+      Pick<
+        RunVerifyToolInput,
+        | "targetTool"
+        | "paramsFile"
+        | "stepsFile"
+        | "databaseUrl"
+        | "unattended"
+        | "userMessageId"
+      >
     >,
     rootOverride?: string,
   ): Promise<VerifyToolVerdict> => {
@@ -262,9 +333,11 @@ export function registerAppAgentTools(
     );
     const root = rootOverride ?? workspace;
     const metaRoot = args.metaRoot ?? options.verifyMetaRoot ?? workspace;
+    const bridgeDatabaseUrl = options.databaseUrl ?? process.env.ALIOTH_DATABASE_URL;
     const runOpts = {
       ...(options.verifyBridgeBin ? { binPath: options.verifyBridgeBin } : {}),
       metaRoot,
+      ...(bridgeDatabaseUrl !== undefined ? { databaseUrl: bridgeDatabaseUrl } : {}),
     };
     return runVerifyBridge(
       root,
@@ -282,7 +355,7 @@ export function registerAppAgentTools(
     defineTool({
       name: "alioth_app_agent_tool",
       description:
-        "AppAgent 通用流水线工具桥（渐近披露）。action=list/describe 经 pipeline_catalog 返回白名单工具的 JSON schema；action=call 经 pipeline 调用白名单内单个工具（显式排除 publish/rollback/refresh_manifest/exec_sql/ask_user）。ok=true 仅当桥真实执行且 success=true 且未降级。",
+        "AppAgent 通用流水线工具桥（渐近披露）。action=list/describe 经 pipeline_catalog 返回白名单工具的 JSON schema；action=call 经 pipeline 调用白名单内单个工具（显式排除 publish/rollback/refresh_manifest/exec_sql/ask_user）。DB 类工具经桥 --database-url 连接部署库（默认 ALIOTH_DATABASE_URL）；load_skill 由本地完整性校验知识包直接应答（离线/沙箱均可用）；decide_design_direction 支持 interactionMode（默认 direction_id 非空→human_in_loop 并绑定本会话真实最近 user/message 锚点，否则→unattended 自动策略；模型自报 user_message_id 一律剥离）。ok=true 仅当真实执行成功且未降级。",
       parameters: {
         action: {
           type: "string",
@@ -311,6 +384,12 @@ export function registerAppAgentTools(
           description: "可选 namespace（默认 Default）",
         },
         app: { type: "string", description: "可选 app code（默认 app）" },
+        interactionMode: {
+          type: "string",
+          enum: ["human_in_loop", "unattended"] as const,
+          description:
+            "可选交互模式覆盖（仅 tool=decide_design_direction 消费；不在 params 内）：unattended 走确定性自动策略；human_in_loop 绑定会话真实用户消息锚点",
+        },
       },
       output: {
         schema: modelOutput(),
@@ -321,7 +400,7 @@ export function registerAppAgentTools(
           },
         ],
       },
-      async execute(args) {
+      async execute(args, exec) {
         if (args.action === "list") {
           try {
             const v = await invoke("pipeline_catalog", args, {});
@@ -379,14 +458,60 @@ export function registerAppAgentTools(
           };
         }
         try {
+          if (toolName === "load_skill") {
+            return await executeLocalLoadSkill(args.params ?? {});
+          }
+          const cleanParams: Record<string, unknown> = { ...args.params };
+          let extra: Partial<
+            Pick<RunVerifyToolInput, "targetTool" | "paramsFile" | "unattended" | "userMessageId">
+          > = { targetTool: toolName };
+          if (toolName === "decide_design_direction") {
+            delete cleanParams.user_message_id;
+            delete cleanParams.interaction_mode;
+            delete cleanParams.interactionMode;
+            const directionId =
+              typeof cleanParams.direction_id === "string" ? cleanParams.direction_id.trim() : "";
+            const mode =
+              args.interactionMode ?? (directionId !== "" ? "human_in_loop" : "unattended");
+            if (mode === "unattended") {
+              extra = { ...extra, unattended: true };
+            } else {
+              // 非废弃异步读会话事件，取最后一条真实 user/message 的 seq 作锚点（模型不可伪造）。
+              let anchor: number | undefined;
+              if (exec?.agent?.session !== undefined) {
+                const events = await exec.agent.session.readEvents();
+                for (let i = events.length - 1; i >= 0; i--) {
+                  const item = events[i];
+                  if (item?.type === "user/message" && typeof item.seq === "number") {
+                    anchor = item.seq;
+                    break;
+                  }
+                }
+              }
+              if (anchor === undefined) {
+                return {
+                  ok: false,
+                  success: false,
+                  tool: "pipeline",
+                  status: "rejected",
+                  degraded: false,
+                  summary:
+                    "human_in_loop 方向决策缺少本会话真实 user/message 锚点（拒绝伪造 decided_by=user）：请在收到用户明确选择后调用，或显式传 interactionMode='unattended' 走确定性自动策略",
+                  raw: {},
+                };
+              }
+              extra = { ...extra, unattended: false, userMessageId: anchor };
+            }
+          }
           return await withTempJson(
-            args.params ?? {},
+            cleanParams,
             "params.json",
             async (paramsFile) => {
-              const v = await invoke("pipeline", args, {
-                targetTool: toolName,
-                paramsFile,
-              });
+              const v = await invoke(
+                "pipeline",
+                args,
+                { ...extra, paramsFile },
+              );
               return fromVerdict(v, `pipeline:${toolName}`);
             },
           );

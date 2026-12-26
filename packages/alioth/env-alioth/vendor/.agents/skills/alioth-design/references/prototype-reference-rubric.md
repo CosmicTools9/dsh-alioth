@@ -73,7 +73,9 @@ These checks confirm the shell is ready to render the same Gateway Shell layout 
 
 The evaluator delegates to the existing checks to avoid duplicating logic:
 
-- `ontology-mapping prototype-check`: boot-skeleton, vendor paths, Babel/JSX safety, render try/catch, CDN
+- `ontology-mapping prototype-check`（二进制可用时）: boot-skeleton、本地 vendor 路径、JSX/React 安全、离线无 CDN（历史校验；当前 ESM 链路以以下脚本为准）
+- `check-prototype-types.ts` / `check-prototype-render.ts` / `check-prototype-offline.ts`: TS2304/TS2552 + mock 行键同构、真实浏览器渲染 R1–R4、外链/CSS 外链/字体 CDN
+- `visual-verify.ts verify` + `check-visual-verify.ts`: 原型设计报告（`evidence_kind=design`），smoke-test 100 不等于功能已实现/已对齐（DC-9.4）
 - `audit-css-framework.mjs`: framework reference, deprecated `gl-*`/`al-*` CSS rules, CSS syntax
 - `check-class-names.js`: all used class names are defined (taken as a warning for generated ESM prototypes because Tailwind utilities can be noisy)
 

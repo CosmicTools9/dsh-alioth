@@ -49,10 +49,6 @@
             "json_path": "comments"
           },
           {
-            "column": "settings",
-            "json_path": "settings"
-          },
-          {
             "column": "enc_fields",
             "json_path": "enc_fields"
           }
@@ -87,10 +83,6 @@
           {
             "column": "tpl_id",
             "json_path": "tpl_id"
-          },
-          {
-            "column": "settings",
-            "json_path": "settings"
           }
         ]
       },
@@ -123,10 +115,6 @@
           {
             "column": "tpl_id",
             "json_path": "tpl_id"
-          },
-          {
-            "column": "settings",
-            "json_path": "settings"
           }
         ]
       },
@@ -159,10 +147,6 @@
           {
             "column": "tpl_id",
             "json_path": "tpl_id"
-          },
-          {
-            "column": "settings",
-            "json_path": "settings"
           }
         ]
       }

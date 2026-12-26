@@ -229,6 +229,12 @@ export const LAYOUT_PROBE = `(() => {
   for (const el of textEls) {
     if (el.children.length > 0) continue;
     const cs = getComputedStyle(el);
+    // 排除标准无障碍隐藏节点（sr-only：绝对定位 1×1 且 overflow:hidden，Radix/TabsTrigger
+    // 常见的 aria-label 旁文本）：vis(el) 因宽 1px 仍判可见，其 scrollWidth 远超
+    // clientWidth 被误读为裁切（实测 9 个 Tab sr-only 文本扣满 6 分）。只排除此形态，
+    // 真实可见元素的 overflow:hidden 裁切判据不变。本探针是模板字面量 ⇒ 注释禁反引号。
+    if (el.classList && el.classList.contains('sr-only')) continue;
+    if (cs.position === 'absolute' && el.clientWidth <= 1 && el.clientHeight <= 1 && cs.overflow === 'hidden') continue;
     const t = (el.textContent || '').trim().replace(/\\s+/g, '');
     if (t.length >= 2) {
       const fs = parseFloat(cs.fontSize) || 14;

@@ -101,18 +101,26 @@ export function readVerdict(
   namespace: string,
   preProcRoot: string,
   modelDir: string,
+  contentRoot?: string,
 ): Adjudication {
   const deny = (detail: string): Adjudication => ({
     ok: false,
     reason: guardDenyReason('tool-denied', 'read', GUARD_RULE_IDS.readFence, detail),
   })
   const namespaceRoot = path.join(preProcRoot, namespace)
+  // 预置 contentRoot 的只读参考目录（workflow referencePaths 解析落点）：docs/.agents/Framework/scripts/Meta。
+  // 不放行 contentRoot 根本身，避免 workRoot 为宽泛目录时读围栏被穿透。
+  const referenceRoots = contentRoot === undefined
+    ? []
+    : ['docs', '.agents', 'Framework', 'scripts', 'Meta', 'skill-adapters']
+        .map(sub => path.join(path.resolve(contentRoot), sub))
   for (const raw of rawPaths) {
     const resolved = path.isAbsolute(raw) ? path.resolve(raw) : path.resolve(namespaceRoot, raw)
     const inNamespace = resolved === namespaceRoot || resolved.startsWith(namespaceRoot + path.sep)
     const inModel = resolved === modelDir || resolved.startsWith(modelDir + path.sep)
-    if (!inNamespace && !inModel) {
-      return deny(`读面限于 Pre-Proc/${namespace}/ 与模型源目录：${raw}`)
+    const inReference = referenceRoots.some(root => resolved === root || resolved.startsWith(root + path.sep))
+    if (!inNamespace && !inModel && !inReference) {
+      return deny(`读面限于 Pre-Proc/${namespace}/ 与模型源目录（含预置参考目录）：${raw}`)
     }
   }
   return { ok: true }

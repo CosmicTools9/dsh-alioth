@@ -38,13 +38,9 @@
           {
             "column": "ck_category",
             "json_path": "category"
-          },
-          {
-            "column": "sk_unit",
-            "json_path": "unit"
           }
         ],
-        "inherits": "zc_id_lifecycle",
+        "inherits": "zc_id_subjects",
         "name": "Employee",
         "notes": "工程师/员工管理",
         "table": "isahl.zc_id_subj-employee"
@@ -108,7 +104,7 @@
             "json_path": "enable"
           }
         ],
-        "inherits": "zc_id_lifecycle",
+        "inherits": ["zc_ad_scalar", "zc_id_object"],
         "name": "ApprovalRole",
         "notes": "审批岗位",
         "table": "isahl.zc_id_category"
@@ -144,11 +140,7 @@
             "json_path": "category"
           },
           {
-            "column": "sk_unit",
-            "json_path": "unit"
-          },
-          {
-            "column": "parent_id",
+            "column": "fk_parent",
             "json_path": "parent_id"
           },
           {
@@ -156,7 +148,7 @@
             "json_path": "respo"
           }
         ],
-        "inherits": "zc_id_lifecycle",
+        "inherits": "zc_id_subjects",
         "name": "Approver",
         "notes": "CCB 变更委员会成员",
         "table": "isahl.zc_id_subj-position"
@@ -164,7 +156,96 @@
     ]
   },
   "publishes": [],
-  "services": [],
+  "services": [
+    {
+      "endpoint": "GET /service/authority/employees",
+      "purpose": "/service/authority/employees"
+    },
+    {
+      "endpoint": "POST /service/authority/employees",
+      "purpose": "/service/authority/employees"
+    },
+    {
+      "endpoint": "GET /service/authority/employees/{id}",
+      "purpose": "/service/authority/employees/{id}"
+    },
+    {
+      "endpoint": "PATCH /service/authority/employees/{id}",
+      "purpose": "/service/authority/employees/{id}"
+    },
+    {
+      "endpoint": "DELETE /service/authority/employees/{id}",
+      "purpose": "/service/authority/employees/{id}"
+    },
+    {
+      "endpoint": "GET /service/authority/skill-tags",
+      "purpose": "/service/authority/skill-tags"
+    },
+    {
+      "endpoint": "POST /service/authority/skill-tags",
+      "purpose": "/service/authority/skill-tags"
+    },
+    {
+      "endpoint": "GET /service/authority/skill-tags/{id}",
+      "purpose": "/service/authority/skill-tags/{id}"
+    },
+    {
+      "endpoint": "PATCH /service/authority/skill-tags/{id}",
+      "purpose": "/service/authority/skill-tags/{id}"
+    },
+    {
+      "endpoint": "DELETE /service/authority/skill-tags/{id}",
+      "purpose": "/service/authority/skill-tags/{id}"
+    },
+    {
+      "endpoint": "GET /service/authority/approval-roles",
+      "purpose": "/service/authority/approval-roles"
+    },
+    {
+      "endpoint": "POST /service/authority/approval-roles",
+      "purpose": "/service/authority/approval-roles"
+    },
+    {
+      "endpoint": "GET /service/authority/approval-roles/{id}",
+      "purpose": "/service/authority/approval-roles/{id}"
+    },
+    {
+      "endpoint": "PATCH /service/authority/approval-roles/{id}",
+      "purpose": "/service/authority/approval-roles/{id}"
+    },
+    {
+      "endpoint": "DELETE /service/authority/approval-roles/{id}",
+      "purpose": "/service/authority/approval-roles/{id}"
+    },
+    {
+      "endpoint": "GET /service/authority/approvers",
+      "purpose": "/service/authority/approvers"
+    },
+    {
+      "endpoint": "POST /service/authority/approvers",
+      "purpose": "/service/authority/approvers"
+    },
+    {
+      "endpoint": "GET /service/authority/approvers/{id}",
+      "purpose": "/service/authority/approvers/{id}"
+    },
+    {
+      "endpoint": "PATCH /service/authority/approvers/{id}",
+      "purpose": "/service/authority/approvers/{id}"
+    },
+    {
+      "endpoint": "DELETE /service/authority/approvers/{id}",
+      "purpose": "/service/authority/approvers/{id}"
+    },
+    {
+      "endpoint": "GET /service/authority/positions",
+      "purpose": "/service/authority/positions"
+    },
+    {
+      "endpoint": "GET /service/authority/employee-skills",
+      "purpose": "/service/authority/employee-skills"
+    }
+  ],
   "subscribes": [],
   "version": "0.1.0"
 }

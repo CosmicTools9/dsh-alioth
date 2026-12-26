@@ -137,6 +137,14 @@ const SYNC_SET: readonly { readonly source: string; readonly dest: string }[] = 
   },
   { source: 'scripts/eval/evaluate-prototype-reference.ts', dest: 'scripts/eval/evaluate-prototype-reference.ts' },
   { source: 'scripts/lib', dest: 'scripts/lib' },
+  // capture-direction.ts (alioth-design-directions gates) spawns `bun scripts/visual-verify.ts capture`
+  // at contentRoot; alioth_visual_verify also uses it. Its local imports resolve inside
+  // scripts/lib (synced above), ./prototype-tool.js and visual-verify-element-probe.ts.
+  { source: 'scripts/visual-verify.ts', dest: 'scripts/visual-verify.ts' },
+  { source: 'scripts/visual-verify-element-probe.ts', dest: 'scripts/visual-verify-element-probe.ts' },
+  // Canonical runtime iron rules injected verbatim into every AppAgent skill step
+  // (knowledge.ts IRON_RULES_TEXT is pinned equal to the four numbered lines here).
+  { source: 'Meta/backend/app-agent/src/skills/iron_rules.md', dest: 'Meta/backend/app-agent/src/skills/iron_rules.md' },
   { source: '.agents/skills/alioth-design/references', dest: '.agents/skills/alioth-design/references' },
   { source: 'Framework/frontend/components/utilities.json', dest: 'Framework/frontend/components/utilities.json' },
   { source: 'Framework/backend', dest: 'Framework/backend' },

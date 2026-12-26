@@ -318,30 +318,19 @@ function knowledgeRefsForStep(
   return out;
 }
 
-/** Short iron-rule brief (<700 chars) for a step — self-contained, no placeholders. */
-function ironRulesForStep(
-  adapterName: string,
-  step: StepKnowledgeShape,
-): string {
-  const text = `${adapterName} ${step.instruction}`;
-  const rules: string[] = [
-    "复用优先：前端表单与引用选择 MUST 优先用平台 crud/composables 与 ReferenceSelect，id 语义一律 string（禁止 Number 转换）。",
-  ];
-  if (
-    adapterName === "alioth-service" ||
-    /DTO|Request|api|API|接口|reference|关系/i.test(text)
-  ) {
-    rules.push(
-      "写 Service Request DTO MUST 提交完整 camelCase 字段（无 serde default，undefined 被丢弃即 400 missing field）；reference 字段必须带完整 reference_config（target_table 裸表名 + 非空 local_key 或 junction_table），禁空白键。",
-    );
-  }
-  if (adapterName !== "alioth-service") {
-    rules.push(
-      "涉附件功能 MUST 满足入口/列表/缩略图/预览下载删除/二次确认/遮罩关闭/软删并清理归属引用标准；Gateway 与 OpenActivity 内容区不支持整页滚动，须锁定容器高度并内部滚动。",
-    );
-  }
-  return rules.join(" ");
-}
+/**
+ * Verbatim four numbered rules from Meta `Meta/backend/app-agent/src/skills/iron_rules.md`
+ * (upstream injects the whole block into every skill step via `include_str!`).
+ * Parity pinned by `tests/iron-rules-sync.spec.ts` against the vendored file.
+ */
+export const IRON_RULES_TEXT = [
+  '1. **复用优先与引用选择**：前端写面优先经 crud 通用面与 `@alioth/composables`；引用/外键字段选择器 MUST 用 `ReferenceSelect`（禁止自写裸 input/静态下拉模拟引用选择）；id 语义一律 `string`（禁止 number 截断雪花/长 id）。',
+  '2. **Request DTO 完整字段（`serde` 契约）**：生成 Service 的 HTTP 写接口 Request DTO 没有 `serde(default)`——调用 create/update MUST 提交完整字段集（不得省略无 default 的字段，否则 400 `missing field`）；Rust 结构体字段名/serde rename 必须与 DTO 契约逐字对齐；`field_type="reference"` 关系字段必须带完整 `reference_config`（`target_table` + 非空 `local_key`/`junction_table`）。',
+  '3. **附件管理统一标准**：凡涉及单据附件 MUST 含「附件入口按钮 + 附件列表 + 缩略图预览 + 预览/下载/删除按钮 + 删除二次确认弹窗 + 点击遮罩关闭」；删除走软删并同步清理归属单据附件引用，不得留孤儿引用。',
+  '4. **内容区滚动与壳契约**：Gateway/OpenActivity 内容区不支持整页滚动——多数据面须锁定容器高度并内部滚动（`content-scroll` 门禁会拦）；App 壳 Tab 表一律 import 派生件 `llm-tsx/generated/app-tabs`，禁止手写三表 Tabs；OA/native 壳按 Host Profile 分派，禁在 OpenActivity 写 `host: "openactivity"` 到 app.json。',
+].join("\n");
+
+
 
 const KNOWLEDGE_MARKER = "## 运行时领域铁律（消费侧知识包注入）";
 
@@ -379,7 +368,7 @@ export const ADAPTER_SOP_SKILLS: Readonly<Record<string, readonly string[]>> = {
 };
 
 export const MAX_SOP_PRELOAD_CHARS = 2_000;
-export const MAX_STEP_ENRICH_CHARS = 2_100;
+export const MAX_STEP_ENRICH_CHARS = 4_200;
 
 interface RuleSection {
   readonly heading: string;
@@ -510,7 +499,7 @@ export function enrichStepInstruction(
     refs.length > 0
       ? refs.map((r) => `- name: "${r.name}" — ${r.reason}`).join("\n")
       : '- 需要字段/组件复用规范时可传 name: "common-infra-first"';
-  const baseSuffix = `\n\n${KNOWLEDGE_MARKER}\n${ironRulesForStep(adapterName, step)}\n需要详细 SOP 时调用 alioth_skill_ref_read 工具读取全文（不传 name 返回目录，传 name 分页返回正文，支持 offset/maxChars 翻页）：\n${refLines}`;
+  const baseSuffix = `\n\n${KNOWLEDGE_MARKER}\n${IRON_RULES_TEXT}\n需要详细 SOP 时调用 alioth_skill_ref_read 工具读取全文（不传 name 返回目录，传 name 分页返回正文，支持 offset/maxChars 翻页）：\n${refLines}`;
   let suffix = baseSuffix;
   const preloaded = (preloadedSopRules ?? "").trim();
   const marker = sopPreloadMarker(adapterName);

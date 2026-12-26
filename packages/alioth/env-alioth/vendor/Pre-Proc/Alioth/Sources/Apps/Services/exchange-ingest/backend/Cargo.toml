@@ -1,0 +1,47 @@
+[package]
+name = "alioth-service-exchange-ingest"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+
+[dependencies]
+actix-web = { workspace = true }
+sqlx = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+chrono = { workspace = true }
+async-trait = { workspace = true }
+tokio = { workspace = true }
+rust_decimal = { workspace = true }
+common = { path = "../../../../../../../Framework/backend/common" }
+llm = { path = "../../../../../../../Framework/backend/llm" }
+doc-recognition = { path = "../../../../../../../Framework/backend/doc-recognition" }
+ocr = { path = "../../../../../../../Framework/backend/ocr" }
+framework-file-manager = { path = "../../../../../../../Framework/backend/file-manager" }
+futures-util = "0.3"
+ontology-binding = { path = "../../../../../../../Framework/backend/ontology-binding" }
+runtime-engine = { path = "../../../../../../../Framework/backend/runtime-engine" }
+crud = { path = "../../../../../../../Framework/backend/crud" }
+calamine = "0.39"
+csv = "1"
+sha2 = "0.11"
+hex = "0.4"
+zip = "9"
+regex = "1"
+
+log = { workspace = true }
+thiserror = { workspace = true }
+
+# ext_cta_source DDL 单源依赖（SA 回执跨服务受权读；change migrate-extraction-store-to-ext-adapter）
+alioth-service-exchange-source = { path = "../../exchange-source/backend" }
+
+[lib]
+name = "alioth_service_exchange_ingest"
+path = "src/lib.rs"
+crate-type = ["lib"]
+
+[dev-dependencies]
+tokio = { workspace = true }
+tempfile = "3"
+rust_xlsxwriter = "0.105"

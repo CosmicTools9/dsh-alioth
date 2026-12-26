@@ -1,0 +1,509 @@
+{
+  "id": "exchange-ingest",
+  "namespace": "Alioth",
+  "version": "0.1.0",
+  "domain": "交换采集",
+  "layer": 2,
+  "hasBackend": true,
+  "hasFrontend": false,
+  "factors": [],
+  "dtoDependencies": ["exchange-source"],
+  "dtoExposes": {
+    "queries": ["list", "detail"],
+    "refs": ["IngestJob", "TransformRule"]
+  },
+  "publishes": ["exchange.ingest.completed", "exchange.ingest.failed"],
+  "subscribes": ["exchange.source.discovered"],
+  "ontology": {
+    "entities": [
+      {
+        "name": "IngestJob",
+        "table": "isahl.zc_id_oper-action_prj",
+        "inherits": "isahl.zc_id_operation",
+        "coordinates": {
+          "scene": {
+            "code": "JB"
+          },
+          "factor": {
+            "code": "FHC"
+          },
+          "function": {
+            "code": "↓_GG"
+          }
+        },
+        "notes": "操作-项目执行：接入任务的执行实例（批次号、周期、来源主体）。",
+        "field_mappings": [
+          {
+            "json_path": "id",
+            "column": "id",
+            "data_type": "bigint",
+            "nullable": false,
+            "semantic_type": "bigint",
+            "category": "auto"
+          },
+          {
+            "json_path": "code",
+            "column": "code",
+            "data_type": "text",
+            "nullable": true,
+            "semantic_type": "text",
+            "category": "scalar"
+          },
+          {
+            "json_path": "name",
+            "column": "notice",
+            "data_type": "text",
+            "nullable": true,
+            "semantic_type": "text",
+            "category": "scalar"
+          },
+          {
+            "json_path": "batchNo",
+            "column": "tk_batch_no",
+            "data_type": "bigint",
+            "nullable": true,
+            "semantic_type": "bigint",
+            "category": "auto"
+          },
+          {
+            "json_path": "period",
+            "column": "qk_period",
+            "data_type": "bigint",
+            "nullable": true,
+            "semantic_type": "bigint",
+            "category": "auto"
+          },
+          {
+            "json_path": "subjectId",
+            "column": "fk_subject",
+            "data_type": "bigint",
+            "nullable": true,
+            "semantic_type": "bigint",
+            "category": "auto"
+          },
+          {
+            "json_path": "meta",
+            "column": "meta",
+            "data_type": "jsonb",
+            "nullable": true,
+            "semantic_type": "jsonb",
+            "category": "scalar"
+          }
+        ],
+        "relationships": []
+      },
+      {
+        "name": "TransformRule",
+        "table": "isahl.zc_id_form-mapping",
+        "inherits": ["zc_id_eval-calculable", "zc_id_formula"],
+        "coordinates": {
+          "scene": {
+            "code": "JB"
+          },
+          "factor": {
+            "code": "CDB"
+          },
+          "function": {
+            "code": "↓_EP"
+          }
+        },
+        "notes": "公式-映射：源字段到目标字段的转化规则（表达式 + 上下文）。",
+        "field_mappings": [
+          {
+            "json_path": "id",
+            "column": "id",
+            "data_type": "bigint",
+            "nullable": false,
+            "semantic_type": "bigint",
+            "category": "auto"
+          },
+          {
+            "json_path": "code",
+            "column": "code",
+            "data_type": "text",
+            "nullable": true,
+            "semantic_type": "text",
+            "category": "scalar"
+          },
+          {
+            "json_path": "name",
+            "column": "notice",
+            "data_type": "text",
+            "nullable": true,
+            "semantic_type": "text",
+            "category": "scalar"
+          },
+          {
+            "json_path": "expression",
+            "column": "expression",
+            "data_type": "text",
+            "nullable": true,
+            "semantic_type": "text",
+            "category": "scalar"
+          },
+          {
+            "json_path": "context",
+            "column": "context",
+            "data_type": "jsonb",
+            "nullable": true,
+            "semantic_type": "jsonb",
+            "category": "scalar"
+          },
+          {
+            "json_path": "active",
+            "column": "active",
+            "data_type": "boolean",
+            "nullable": true,
+            "semantic_type": "boolean",
+            "category": "scalar"
+          },
+          {
+            "json_path": "validAt",
+            "column": "valid_at",
+            "data_type": "timestamp with time zone",
+            "nullable": true,
+            "semantic_type": "timestamptz",
+            "category": "auto"
+          }
+        ],
+        "relationships": []
+      },
+      {
+        "name": "IngestRecord",
+        "table": "isahl.zc_id_even-log",
+        "inherits": "isahl.zc_id_event",
+        "coordinates": {
+          "scene": {
+            "code": "TX"
+          },
+          "factor": {
+            "code": "FHC"
+          },
+          "function": {
+            "code": "↓_EP"
+          }
+        },
+        "notes": "事件-日志：一次接入产生的交换事件记录（时间、地点、来源）。",
+        "field_mappings": [
+          {
+            "json_path": "id",
+            "column": "id",
+            "data_type": "bigint",
+            "nullable": false,
+            "semantic_type": "bigint",
+            "category": "auto"
+          },
+          {
+            "json_path": "code",
+            "column": "code",
+            "data_type": "text",
+            "nullable": true,
+            "semantic_type": "text",
+            "category": "scalar"
+          },
+          {
+            "json_path": "name",
+            "column": "notice",
+            "data_type": "text",
+            "nullable": true,
+            "semantic_type": "text",
+            "category": "scalar"
+          },
+          {
+            "json_path": "date",
+            "column": "qk_date",
+            "data_type": "bigint",
+            "nullable": true,
+            "semantic_type": "bigint",
+            "category": "auto"
+          },
+          {
+            "json_path": "placeId",
+            "column": "fk_place",
+            "data_type": "bigint",
+            "nullable": true,
+            "semantic_type": "bigint",
+            "category": "auto"
+          },
+          {
+            "json_path": "timeline",
+            "column": "timeline",
+            "data_type": "jsonb",
+            "nullable": true,
+            "semantic_type": "jsonb",
+            "category": "scalar"
+          },
+          {
+            "json_path": "source",
+            "column": "ak_source",
+            "data_type": "ARRAY",
+            "nullable": true,
+            "semantic_type": "array",
+            "category": "scalar"
+          }
+        ],
+        "relationships": []
+      }
+    ]
+  },
+  "entities": {
+    "dto": {
+      "IngestJob": {
+        "list": {
+          "id": {
+            "column": "id",
+            "type": "i64"
+          },
+          "code": {
+            "column": "code",
+            "type": "String"
+          },
+          "name": {
+            "column": "notice",
+            "type": "String"
+          },
+          "batch_no": {
+            "column": "tk_batch_no",
+            "type": "i64"
+          },
+          "period": {
+            "column": "qk_period",
+            "type": "i64"
+          }
+        }
+      },
+      "TransformRule": {
+        "list": {
+          "id": {
+            "column": "id",
+            "type": "i64"
+          },
+          "code": {
+            "column": "code",
+            "type": "String"
+          },
+          "name": {
+            "column": "notice",
+            "type": "String"
+          },
+          "expression": {
+            "column": "expression",
+            "type": "String"
+          },
+          "active": {
+            "column": "active",
+            "type": "bool"
+          }
+        }
+      },
+      "IngestRecord": {
+        "list": {
+          "id": {
+            "column": "id",
+            "type": "i64"
+          },
+          "code": {
+            "column": "code",
+            "type": "String"
+          },
+          "name": {
+            "column": "notice",
+            "type": "String"
+          },
+          "date": {
+            "column": "qk_date",
+            "type": "i64"
+          },
+          "place_id": {
+            "column": "fk_place",
+            "type": "i64"
+          }
+        }
+      }
+    }
+  },
+  "aliothVersion": "10.0.0",
+  "backendCrate": "alioth-service-exchange-ingest",
+  "services": [
+    {
+      "endpoint": "GET /ingest-jobs",
+      "purpose": "清单 IngestJob（接入任务执行实例）（crud_routes 工厂展开；框架 ListQuery 分页）"
+    },
+    {
+      "endpoint": "POST /ingest-jobs",
+      "purpose": "清单 IngestJob（接入任务执行实例）（crud_routes 工厂展开）"
+    },
+    {
+      "endpoint": "GET /transform-rules",
+      "purpose": "清单 TransformRule（源→目标字段转化规则）（crud_routes 工厂展开；框架 ListQuery 分页）"
+    },
+    {
+      "endpoint": "POST /transform-rules",
+      "purpose": "清单 TransformRule（源→目标字段转化规则）（crud_routes 工厂展开）"
+    },
+    {
+      "endpoint": "GET /transform-rules/{id}",
+      "purpose": "/transform-rules 资源详情（crud_routes 工厂展开）"
+    },
+    {
+      "endpoint": "PUT /transform-rules/{id}",
+      "purpose": "/transform-rules 资源更新（crud_routes 工厂展开）"
+    },
+    {
+      "endpoint": "DELETE /transform-rules/{id}",
+      "purpose": "/transform-rules 资源软删（crud_routes 工厂展开）"
+    },
+    {
+      "endpoint": "DELETE /transform-rules/batch",
+      "purpose": "/transform-rules 资源批量软删（crud_routes 工厂展开）"
+    },
+    {
+      "endpoint": "GET /ingest-records",
+      "purpose": "清单 IngestRecord（接入事件日志）（crud_routes 工厂展开；框架 ListQuery 分页）"
+    },
+    {
+      "endpoint": "POST /ingest-records",
+      "purpose": "清单 IngestRecord（接入事件日志）（crud_routes 工厂展开）"
+    },
+    {
+      "endpoint": "GET /ingest-records/{id}",
+      "purpose": "/ingest-records 资源详情（crud_routes 工厂展开）"
+    },
+    {
+      "endpoint": "PUT /ingest-records/{id}",
+      "purpose": "/ingest-records 资源更新（crud_routes 工厂展开）"
+    },
+    {
+      "endpoint": "DELETE /ingest-records/{id}",
+      "purpose": "/ingest-records 资源软删（crud_routes 工厂展开）"
+    },
+    {
+      "endpoint": "DELETE /ingest-records/batch",
+      "purpose": "/ingest-records 资源批量软删（crud_routes 工厂展开）"
+    },
+    {
+      "endpoint": "GET /service/exchange-ingest/ingest-jobs",
+      "purpose": "/service/exchange-ingest/ingest-jobs"
+    },
+    {
+      "endpoint": "POST /service/exchange-ingest/ingest-jobs",
+      "purpose": "/service/exchange-ingest/ingest-jobs"
+    },
+    {
+      "endpoint": "GET /service/exchange-ingest/ingest-jobs/{id}",
+      "purpose": "/service/exchange-ingest/ingest-jobs/{id}"
+    },
+    {
+      "endpoint": "PUT /service/exchange-ingest/ingest-jobs/{id}",
+      "purpose": "/service/exchange-ingest/ingest-jobs/{id}"
+    },
+    {
+      "endpoint": "DELETE /service/exchange-ingest/ingest-jobs/{id}",
+      "purpose": "/service/exchange-ingest/ingest-jobs/{id}"
+    },
+    {
+      "endpoint": "GET /service/exchange-ingest/transform-rules",
+      "purpose": "/service/exchange-ingest/transform-rules"
+    },
+    {
+      "endpoint": "POST /service/exchange-ingest/transform-rules",
+      "purpose": "/service/exchange-ingest/transform-rules"
+    },
+    {
+      "endpoint": "GET /service/exchange-ingest/transform-rules/{id}",
+      "purpose": "/service/exchange-ingest/transform-rules/{id}"
+    },
+    {
+      "endpoint": "PUT /service/exchange-ingest/transform-rules/{id}",
+      "purpose": "/service/exchange-ingest/transform-rules/{id}"
+    },
+    {
+      "endpoint": "DELETE /service/exchange-ingest/transform-rules/{id}",
+      "purpose": "/service/exchange-ingest/transform-rules/{id}"
+    },
+    {
+      "endpoint": "GET /service/exchange-ingest/ingest-records",
+      "purpose": "/service/exchange-ingest/ingest-records"
+    },
+    {
+      "endpoint": "POST /service/exchange-ingest/ingest-records",
+      "purpose": "/service/exchange-ingest/ingest-records"
+    },
+    {
+      "endpoint": "GET /service/exchange-ingest/ingest-records/{id}",
+      "purpose": "/service/exchange-ingest/ingest-records/{id}"
+    },
+    {
+      "endpoint": "PUT /service/exchange-ingest/ingest-records/{id}",
+      "purpose": "/service/exchange-ingest/ingest-records/{id}"
+    },
+    {
+      "endpoint": "DELETE /service/exchange-ingest/ingest-records/{id}",
+      "purpose": "/service/exchange-ingest/ingest-records/{id}"
+    },
+    {
+      "operationId": "run-ingest-job",
+      "endpoint": "POST /service/exchange-ingest/ingest-jobs/{id}/run",
+      "handler": "exchange_ingest.run_ingest_job",
+      "outputContractRef": "IngestRunSummaryDto",
+      "confirmation": "explicit",
+      "purpose": "执行转化作业：按 active TransformRule 的 target<=source 映射行对归属记录（ak_source 含作业 id）timeline 施行字段映射，运行摘要写回 IngestJob meta"
+    },
+    {
+      "endpoint": "GET /service/exchange-ingest/ingest-jobs/{id}/failures",
+      "purpose": "按接入任务列出判脏行（drop-if-empty 软删且带 timeline._failure）的失败原因、判空字段与历次尝试；不可见记录不出现"
+    },
+    {
+      "endpoint": "POST /service/exchange-ingest/ingest-jobs/{id}/rerun-failed",
+      "purpose": "只重跑本任务带失败标记的记录：恢复行并把上次失败追加进 timeline._attempts 留痕后重新转化；仍判脏再次软删记新失败；无可重跑记录 404"
+    },
+    {
+      "endpoint": "DELETE /service/exchange-ingest/ingest-jobs/batch",
+      "purpose": "/service/exchange-ingest/ingest-jobs/batch"
+    },
+    {
+      "endpoint": "DELETE /service/exchange-ingest/transform-rules/batch",
+      "purpose": "/service/exchange-ingest/transform-rules/batch"
+    },
+    {
+      "endpoint": "DELETE /service/exchange-ingest/ingest-records/batch",
+      "purpose": "/service/exchange-ingest/ingest-records/batch"
+    },
+    {
+      "endpoint": "POST /service/exchange-ingest/file-adapters/generate",
+      "purpose": "/service/exchange-ingest/file-adapters/generate"
+    },
+    {
+      "endpoint": "POST /service/exchange-ingest/file-adapters/assemble",
+      "purpose": "/service/exchange-ingest/file-adapters/assemble"
+    },
+    {
+      "endpoint": "POST /service/exchange-ingest/extraction-runs",
+      "purpose": "创建片段抽取运行（对一张原件回执；回执+文件 read 可见集 + extraction_runs 集合 create）"
+    },
+    {
+      "endpoint": "POST /service/exchange-ingest/extraction-runs/{id}/execute",
+      "purpose": "执行抽取运行（table/pdf/docx/ocr/text 五变体定位器；逐页/行失败隔离；同文件重放幂等）"
+    },
+    {
+      "endpoint": "GET /service/exchange-ingest/extraction-runs/{id}/candidates",
+      "purpose": "运行候选清单（candidate_facts read 可见集求交；低置信候选显式 reviewRequired）"
+    },
+    {
+      "endpoint": "POST /service/exchange-ingest/extraction-candidates/{id}/promote",
+      "purpose": "人工晋级候选为正式事实（必经 materialize_exchange_fact；低置信显式确认；同候选幂等 409）"
+    },
+    {
+      "endpoint": "POST /service/exchange-ingest/extraction-runs/{id}/document-adapter/generate",
+      "purpose": "从运行片段生成声明式文档 adapter（纯 LLM；不读文件、不写库；未配置返回 llm-unconfigured 哨兵）"
+    },
+    {
+      "endpoint": "POST /service/exchange-ingest/extraction-runs/{id}/document-adapter/apply",
+      "purpose": "确定性执行文档 adapter → 候选（label/table_column/line_regex；低置信显式确认；同 adapterHash 幂等）"
+    },
+    {
+      "endpoint": "POST /service/exchange-ingest/extraction-batches",
+      "purpose": "批量抽取：逐 artifact 创建并执行 run（并发 1）；同原件已有成功 run 幂等跳过；失败逐文件可见"
+    }
+  ]
+}

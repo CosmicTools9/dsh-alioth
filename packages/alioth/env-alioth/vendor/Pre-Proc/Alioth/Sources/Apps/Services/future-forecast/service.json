@@ -1,0 +1,547 @@
+{
+  "id": "future-forecast",
+  "namespace": "Alioth",
+  "version": "0.1.0",
+  "domain": "交换认知",
+  "layer": 2,
+  "hasBackend": true,
+  "hasFrontend": false,
+  "factors": [],
+  "dtoDependencies": [
+    "exchange-spacetime",
+    "causal-analysis"
+  ],
+  "dtoExposes": {
+    "queries": [
+      "list",
+      "detail"
+    ],
+    "refs": [
+      "ForecastScenario",
+      "ForecastAccuracy"
+    ]
+  },
+  "publishes": [
+    "exchange.forecast.published",
+    "exchange.forecast.evaluated"
+  ],
+  "subscribes": [
+    "exchange.causal.reviewed"
+  ],
+  "ontology": {
+    "entities": [
+      {
+        "name": "ForecastScenario",
+        "table": "isahl.zc_id_plan",
+        "inherits": "isahl.zc_id_version",
+        "coordinates": {
+          "scene": {
+            "code": "WF"
+          },
+          "factor": {
+            "code": "FMA"
+          },
+          "function": {
+            "code": "!.BA"
+          }
+        },
+        "notes": "实现-计划：预测情景（窗口、进度、健康度、优先级）。",
+        "field_mappings": [
+          {
+            "json_path": "id",
+            "column": "id",
+            "data_type": "bigint",
+            "nullable": false,
+            "semantic_type": "bigint",
+            "category": "auto"
+          },
+          {
+            "json_path": "code",
+            "column": "code",
+            "data_type": "text",
+            "nullable": true,
+            "semantic_type": "text",
+            "category": "scalar"
+          },
+          {
+            "json_path": "name",
+            "column": "notice",
+            "data_type": "text",
+            "nullable": true,
+            "semantic_type": "text",
+            "category": "scalar"
+          },
+          {
+            "json_path": "cron",
+            "column": "cron",
+            "data_type": "text",
+            "nullable": true,
+            "semantic_type": "text",
+            "category": "scalar"
+          },
+          {
+            "json_path": "period",
+            "column": "qk_time-segm",
+            "data_type": "bigint",
+            "nullable": true,
+            "semantic_type": "bigint",
+            "category": "auto"
+          },
+          {
+            "json_path": "progress",
+            "column": "qk_progress",
+            "data_type": "bigint",
+            "nullable": true,
+            "semantic_type": "bigint",
+            "category": "auto"
+          },
+          {
+            "json_path": "health",
+            "column": "lk_health",
+            "data_type": "bigint",
+            "nullable": true,
+            "semantic_type": "bigint",
+            "category": "auto"
+          },
+          {
+            "json_path": "priority",
+            "column": "lk_priority",
+            "data_type": "bigint",
+            "nullable": true,
+            "semantic_type": "bigint",
+            "category": "auto"
+          }
+        ],
+        "relationships": []
+      },
+      {
+        "name": "ForecastSignal",
+        "table": "isahl.zc_id_oper-orient_prj",
+        "inherits": "isahl.zc_id_operation",
+        "coordinates": {
+          "scene": {
+            "code": "WF"
+          },
+          "factor": {
+            "code": "FMA"
+          },
+          "function": {
+            "code": "↓_GG"
+          }
+        },
+        "notes": "操作-项目调整：预测信号（方向、强度、观测期）。",
+        "field_mappings": [
+          {
+            "json_path": "id",
+            "column": "id",
+            "data_type": "bigint",
+            "nullable": false,
+            "semantic_type": "bigint",
+            "category": "auto"
+          },
+          {
+            "json_path": "code",
+            "column": "code",
+            "data_type": "text",
+            "nullable": true,
+            "semantic_type": "text",
+            "category": "scalar"
+          },
+          {
+            "json_path": "name",
+            "column": "notice",
+            "data_type": "text",
+            "nullable": true,
+            "semantic_type": "text",
+            "category": "scalar"
+          },
+          {
+            "json_path": "period",
+            "column": "qk_period",
+            "data_type": "bigint",
+            "nullable": true,
+            "semantic_type": "bigint",
+            "category": "auto"
+          },
+          {
+            "json_path": "workDuration",
+            "column": "qk_effort",
+            "data_type": "bigint",
+            "nullable": true,
+            "semantic_type": "bigint",
+            "category": "auto"
+          },
+          {
+            "json_path": "meta",
+            "column": "meta",
+            "data_type": "jsonb",
+            "nullable": true,
+            "semantic_type": "jsonb",
+            "category": "scalar"
+          }
+        ],
+        "relationships": []
+      },
+      {
+        "name": "ForecastLink",
+        "table": "isahl.zc_id_plan_rr_event",
+        "inherits": "isahl.zc_id_lifecycle_rr_non_self",
+        "coordinates": {
+          "scene": {
+            "code": "WF"
+          },
+          "factor": {
+            "code": "FHB"
+          },
+          "function": {
+            "code": "↓_GN"
+          }
+        },
+        "notes": "关联-计划↔事件：预测情景与基线事件的关联。",
+        "field_mappings": [
+          {
+            "json_path": "id",
+            "column": "id",
+            "data_type": "bigint",
+            "nullable": false,
+            "semantic_type": "bigint",
+            "category": "auto"
+          },
+          {
+            "json_path": "code",
+            "column": "code",
+            "data_type": "text",
+            "nullable": true,
+            "semantic_type": "text",
+            "category": "scalar"
+          },
+          {
+            "json_path": "planId",
+            "column": "ref_left",
+            "data_type": "bigint",
+            "nullable": true,
+            "semantic_type": "bigint",
+            "category": "auto"
+          },
+          {
+            "json_path": "eventId",
+            "column": "ref_right",
+            "data_type": "bigint",
+            "nullable": true,
+            "semantic_type": "bigint",
+            "category": "auto"
+          }
+        ],
+        "relationships": []
+      },
+      {
+        "name": "ForecastAccuracy",
+        "table": "isahl.zc_id_leve-standard",
+        "inherits": "isahl.zc_id_level",
+        "coordinates": {
+          "scene": {
+            "code": "WG"
+          },
+          "factor": {
+            "code": "GEB"
+          },
+          "function": {
+            "code": "!_E1"
+          }
+        },
+        "notes": "等级-基准：预测误差评估基准。",
+        "field_mappings": [
+          {
+            "json_path": "id",
+            "column": "id",
+            "data_type": "bigint",
+            "nullable": false,
+            "semantic_type": "bigint",
+            "category": "auto"
+          },
+          {
+            "json_path": "code",
+            "column": "code",
+            "data_type": "text",
+            "nullable": true,
+            "semantic_type": "text",
+            "category": "scalar"
+          },
+          {
+            "json_path": "name",
+            "column": "notice",
+            "data_type": "text",
+            "nullable": true,
+            "semantic_type": "text",
+            "category": "scalar"
+          },
+          {
+            "json_path": "value",
+            "column": "lv_value",
+            "data_type": "numeric",
+            "nullable": true,
+            "semantic_type": "numeric",
+            "category": "scalar"
+          }
+        ],
+        "relationships": []
+      }
+    ]
+  },
+  "entities": {
+    "dto": {
+      "ForecastScenario": {
+        "list": {
+          "id": {
+            "column": "id",
+            "type": "i64"
+          },
+          "code": {
+            "column": "code",
+            "type": "String"
+          },
+          "name": {
+            "column": "notice",
+            "type": "String"
+          },
+          "period": {
+            "column": "qk_time-segm",
+            "type": "i64"
+          },
+          "progress": {
+            "column": "qk_progress",
+            "type": "i64"
+          }
+        }
+      },
+      "ForecastSignal": {
+        "list": {
+          "id": {
+            "column": "id",
+            "type": "i64"
+          },
+          "code": {
+            "column": "code",
+            "type": "String"
+          },
+          "name": {
+            "column": "notice",
+            "type": "String"
+          },
+          "period": {
+            "column": "qk_period",
+            "type": "i64"
+          }
+        }
+      },
+      "ForecastLink": {
+        "list": {
+          "id": {
+            "column": "id",
+            "type": "i64"
+          },
+          "plan_id": {
+            "column": "ref_left",
+            "type": "i64"
+          },
+          "event_id": {
+            "column": "ref_right",
+            "type": "i64"
+          }
+        }
+      },
+      "ForecastAccuracy": {
+        "list": {
+          "id": {
+            "column": "id",
+            "type": "i64"
+          },
+          "code": {
+            "column": "code",
+            "type": "String"
+          },
+          "name": {
+            "column": "notice",
+            "type": "String"
+          },
+          "value": {
+            "column": "lv_value",
+            "type": "String"
+          }
+        }
+      }
+    }
+  },
+  "aliothVersion": "10.0.0",
+  "backendCrate": "alioth-service-future-forecast",
+  "services": [
+    {
+      "endpoint": "GET /forecast-scenarios",
+      "purpose": "清单 ForecastScenario（预测情景）（crud_routes 工厂展开；框架 ListQuery 分页）"
+    },
+    {
+      "endpoint": "POST /forecast-scenarios",
+      "purpose": "新建 ForecastScenario（预测情景）（带坐标写父表 zc_id_plan；dk 三码经 ontology_binding 解析）"
+    },
+    {
+      "endpoint": "GET /forecast-signals",
+      "purpose": "清单 ForecastSignal（预测信号）（crud_routes 工厂展开；框架 ListQuery 分页）"
+    },
+    {
+      "endpoint": "POST /forecast-signals",
+      "purpose": "清单 ForecastSignal（预测信号）（crud_routes 工厂展开）"
+    },
+    {
+      "endpoint": "GET /forecast-signals/{id}",
+      "purpose": "/forecast-signals 资源详情（crud_routes 工厂展开）"
+    },
+    {
+      "endpoint": "PUT /forecast-signals/{id}",
+      "purpose": "/forecast-signals 资源更新（crud_routes 工厂展开）"
+    },
+    {
+      "endpoint": "DELETE /forecast-signals/{id}",
+      "purpose": "/forecast-signals 资源软删（crud_routes 工厂展开）"
+    },
+    {
+      "endpoint": "DELETE /forecast-signals/batch",
+      "purpose": "/forecast-signals 资源批量软删（crud_routes 工厂展开）"
+    },
+    {
+      "endpoint": "GET /forecast-links",
+      "purpose": "清单 ForecastLink（情景↔基线事件）（crud_routes 工厂展开；框架 ListQuery 分页）"
+    },
+    {
+      "endpoint": "POST /forecast-links",
+      "purpose": "清单 ForecastLink（情景↔基线事件）（crud_routes 工厂展开）"
+    },
+    {
+      "endpoint": "GET /forecast-links/{id}",
+      "purpose": "/forecast-links 资源详情（crud_routes 工厂展开）"
+    },
+    {
+      "endpoint": "PUT /forecast-links/{id}",
+      "purpose": "/forecast-links 资源更新（crud_routes 工厂展开）"
+    },
+    {
+      "endpoint": "DELETE /forecast-links/{id}",
+      "purpose": "/forecast-links 资源软删（crud_routes 工厂展开）"
+    },
+    {
+      "endpoint": "DELETE /forecast-links/batch",
+      "purpose": "/forecast-links 资源批量软删（crud_routes 工厂展开）"
+    },
+    {
+      "endpoint": "GET /forecast-accuracy",
+      "purpose": "清单 ForecastAccuracy（预测误差基准）（crud_routes 工厂展开；框架 ListQuery 分页）"
+    },
+    {
+      "endpoint": "POST /forecast-accuracy",
+      "purpose": "清单 ForecastAccuracy（预测误差基准）（crud_routes 工厂展开）"
+    },
+    {
+      "endpoint": "GET /forecast-accuracy/{id}",
+      "purpose": "/forecast-accuracy 资源详情（crud_routes 工厂展开）"
+    },
+    {
+      "endpoint": "PUT /forecast-accuracy/{id}",
+      "purpose": "/forecast-accuracy 资源更新（crud_routes 工厂展开）"
+    },
+    {
+      "endpoint": "DELETE /forecast-accuracy/{id}",
+      "purpose": "/forecast-accuracy 资源软删（crud_routes 工厂展开）"
+    },
+    {
+      "endpoint": "DELETE /forecast-accuracy/batch",
+      "purpose": "/forecast-accuracy 资源批量软删（crud_routes 工厂展开）"
+    },
+    {
+      "endpoint": "GET /service/future-forecast/forecast-scenarios",
+      "purpose": "/service/future-forecast/forecast-scenarios"
+    },
+    {
+      "endpoint": "POST /service/future-forecast/forecast-scenarios",
+      "purpose": "/service/future-forecast/forecast-scenarios"
+    },
+    {
+      "endpoint": "GET /service/future-forecast/forecast-scenarios/{id}",
+      "purpose": "/service/future-forecast/forecast-scenarios/{id}"
+    },
+    {
+      "endpoint": "GET /service/future-forecast/forecast-signals",
+      "purpose": "/service/future-forecast/forecast-signals"
+    },
+    {
+      "endpoint": "POST /service/future-forecast/forecast-signals",
+      "purpose": "/service/future-forecast/forecast-signals"
+    },
+    {
+      "endpoint": "GET /service/future-forecast/forecast-signals/{id}",
+      "purpose": "/service/future-forecast/forecast-signals/{id}"
+    },
+    {
+      "endpoint": "PUT /service/future-forecast/forecast-signals/{id}",
+      "purpose": "/service/future-forecast/forecast-signals/{id}"
+    },
+    {
+      "endpoint": "DELETE /service/future-forecast/forecast-signals/{id}",
+      "purpose": "/service/future-forecast/forecast-signals/{id}"
+    },
+    {
+      "endpoint": "GET /service/future-forecast/forecast-links",
+      "purpose": "/service/future-forecast/forecast-links"
+    },
+    {
+      "endpoint": "POST /service/future-forecast/forecast-links",
+      "purpose": "/service/future-forecast/forecast-links"
+    },
+    {
+      "endpoint": "GET /service/future-forecast/forecast-links/{id}",
+      "purpose": "/service/future-forecast/forecast-links/{id}"
+    },
+    {
+      "endpoint": "PUT /service/future-forecast/forecast-links/{id}",
+      "purpose": "/service/future-forecast/forecast-links/{id}"
+    },
+    {
+      "endpoint": "DELETE /service/future-forecast/forecast-links/{id}",
+      "purpose": "/service/future-forecast/forecast-links/{id}"
+    },
+    {
+      "endpoint": "GET /service/future-forecast/forecast-accuracy",
+      "purpose": "/service/future-forecast/forecast-accuracy"
+    },
+    {
+      "endpoint": "POST /service/future-forecast/forecast-accuracy",
+      "purpose": "/service/future-forecast/forecast-accuracy"
+    },
+    {
+      "endpoint": "GET /service/future-forecast/forecast-accuracy/{id}",
+      "purpose": "/service/future-forecast/forecast-accuracy/{id}"
+    },
+    {
+      "endpoint": "PUT /service/future-forecast/forecast-accuracy/{id}",
+      "purpose": "/service/future-forecast/forecast-accuracy/{id}"
+    },
+    {
+      "endpoint": "DELETE /service/future-forecast/forecast-accuracy/{id}",
+      "purpose": "/service/future-forecast/forecast-accuracy/{id}"
+    },
+    {
+      "endpoint": "GET /service/future-forecast/forecast-scenarios/{id}/accuracy",
+      "purpose": "/service/future-forecast/forecast-scenarios/{id}/accuracy"
+    },
+    {
+      "endpoint": "DELETE /service/future-forecast/forecast-signals/batch",
+      "purpose": "/service/future-forecast/forecast-signals/batch"
+    },
+    {
+      "endpoint": "DELETE /service/future-forecast/forecast-links/batch",
+      "purpose": "/service/future-forecast/forecast-links/batch"
+    },
+    {
+      "endpoint": "DELETE /service/future-forecast/forecast-accuracy/batch",
+      "purpose": "/service/future-forecast/forecast-accuracy/batch"
+    }
+  ]
+}

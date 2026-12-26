@@ -1,0 +1,27 @@
+{
+  "id": "ontology-graph",
+  "namespace": "Alioth",
+  "version": "0.1.0",
+  "domain": "本体基础",
+  "layer": 0,
+  "hasBackend": true,
+  "hasFrontend": false,
+  "backendCrate": "alioth-service-ontology-graph",
+  "factors": [],
+  "dtoDependencies": [],
+  "dtoExposes": {
+    "queries": ["snapshot"],
+    "refs": []
+  },
+  "publishes": [],
+  "subscribes": [],
+  "services": [
+    {
+      "endpoint": "GET /service/ontology-graph/snapshot",
+      "purpose": "只读 CTA 本体快照：isahl_static.v_cta_ontology_snapshot + v_cta_ontology_stats；视图缺失/失败 503"
+    }
+  ],
+  "ontology": {
+    "entities": []
+  }
+}

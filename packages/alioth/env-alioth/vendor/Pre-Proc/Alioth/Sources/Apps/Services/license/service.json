@@ -2,10 +2,17 @@
   "aliothVersion": "0.7.0",
   "backendCrate": "alioth-service-license",
   "domain": "基础设施",
-  "dtoDependencies": ["isahl-db"],
+  "dtoDependencies": [
+    "isahl-db"
+  ],
   "dtoExposes": {
-    "queries": ["list_refs", "get_refs"],
-    "refs": ["license"]
+    "queries": [
+      "list_refs",
+      "get_refs"
+    ],
+    "refs": [
+      "license"
+    ]
   },
   "hasBackend": true,
   "hasFrontend": false,
@@ -54,10 +61,6 @@
             "json_path": "branch"
           },
           {
-            "column": "sk_unit",
-            "json_path": "unit"
-          },
-          {
             "column": "p_number",
             "json_path": "p_number"
           },
@@ -102,7 +105,7 @@
             "json_path": "qty"
           }
         ],
-        "inherits": "zc_id_lifecycle",
+        "inherits": ["zc_id_prod-license", "zc_id_prod-purchase"],
         "name": "License",
         "relationships": [
           {
@@ -146,7 +149,7 @@
             "json_path": "orderId"
           }
         ],
-        "inherits": null,
+        "inherits": "zc_id_detail",
         "name": "TradeOrderDetail",
         "relationships": [],
         "table": "isahl.zc_id_deta-trade_order"
@@ -171,7 +174,7 @@
             "json_path": "enabled"
           }
         ],
-        "inherits": null,
+        "inherits": "zc_id_status",
         "name": "LicenseStatus",
         "relationships": [],
         "table": "isahl.zc_id_stus-license"
@@ -195,19 +198,43 @@
     },
     {
       "endpoint": "GET /licenses/{id}",
-      "purpose": "licenses 单条查询（crud_routes 工厂展开）"
+      "purpose": "/licenses 资源详情（crud_routes 工厂展开）"
     },
     {
       "endpoint": "PUT /licenses/{id}",
-      "purpose": "licenses 更新（crud_routes 工厂展开）"
+      "purpose": "/licenses 资源更新（crud_routes 工厂展开）"
     },
     {
       "endpoint": "DELETE /licenses/{id}",
-      "purpose": "licenses 删除（crud_routes 工厂展开）"
+      "purpose": "/licenses 资源软删（crud_routes 工厂展开）"
     },
     {
       "endpoint": "DELETE /licenses/batch",
-      "purpose": "licenses 批量删除（crud_routes 工厂展开）"
+      "purpose": "/licenses 资源批量软删（crud_routes 工厂展开）"
+    },
+    {
+      "endpoint": "GET /service/license/licenses",
+      "purpose": "/service/license/licenses"
+    },
+    {
+      "endpoint": "POST /service/license/licenses",
+      "purpose": "/service/license/licenses"
+    },
+    {
+      "endpoint": "GET /service/license/licenses/{id}",
+      "purpose": "/service/license/licenses/{id}"
+    },
+    {
+      "endpoint": "PUT /service/license/licenses/{id}",
+      "purpose": "/service/license/licenses/{id}"
+    },
+    {
+      "endpoint": "DELETE /service/license/licenses/{id}",
+      "purpose": "/service/license/licenses/{id}"
+    },
+    {
+      "endpoint": "DELETE /service/license/licenses/batch",
+      "purpose": "/service/license/licenses/batch"
     }
   ],
   "subscribes": [],

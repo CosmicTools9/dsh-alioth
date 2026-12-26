@@ -1,0 +1,85 @@
+{
+  "contractsSha256": "b6454cd5477845e971d085ca6b835629a4efea993927af514f89f3560431be20",
+  "declarations": [
+    {
+      "confirmation": "explicit",
+      "endpoint": "POST /service/exchange-ingest/ingest-jobs/{id}/run",
+      "handler": "exchange_ingest.run_ingest_job",
+      "inputContractRef": null,
+      "operationId": "run-ingest-job",
+      "outputContractRef": "IngestRunSummaryDto"
+    }
+  ],
+  "schema": 1,
+  "serviceJsonSha256": "a7af12fc16ddbef78e496fc79af2b4818fcef44862525f16ee46f776b79782e6",
+  "sources": [
+    {
+      "path": "backend/src/bin/ensure_ext_schema.rs",
+      "sha256": "9e2ba7799f03a24b5f3f03c45ff128ccf319cff9d3a705b4f20d95020bb70e24"
+    },
+    {
+      "path": "backend/src/bin/migrate_transform_rules.rs",
+      "sha256": "fae824e13497fa585a7bec376e7a67559810312cc82d69454d9a467a47087d79"
+    },
+    {
+      "path": "backend/src/canonical_fact.rs",
+      "sha256": "d4dc83d69102c9689e708c6f181bd45af3df06e6a45ef5246f8a954c3e7e9dac"
+    },
+    {
+      "path": "backend/src/document_adapter.rs",
+      "sha256": "907d9a671b379a1ea263f270759bc6da74b5d4f2e2659a2a367806c524ab7974"
+    },
+    {
+      "path": "backend/src/ext_schema.rs",
+      "sha256": "a84cb997d24ea012023b1753ac764adc7780517ce9f28e677f186cd0293e44fb"
+    },
+    {
+      "path": "backend/src/extraction.rs",
+      "sha256": "17a5b39d509c82aaba6a8889141b36ce557c07329f46b2d14fbaae691441806a"
+    },
+    {
+      "path": "backend/src/file_load.rs",
+      "sha256": "816f1330a1f63865bf51b6352289cd6941b19375f2ef73827b4818771dfa8b73"
+    },
+    {
+      "path": "backend/src/handlers/extraction_review.rs",
+      "sha256": "e933118ac6d1b365f5d85569b7cc0726a8473ac48211dd788a9cb0b6a60d45ad"
+    },
+    {
+      "path": "backend/src/handlers/file_adapter.rs",
+      "sha256": "f3728201bcdd080de7d67afeb675ad574575652b65f9f60b0e27d799b492a6cb"
+    },
+    {
+      "path": "backend/src/handlers/ingest_job.rs",
+      "sha256": "73c96c6002f0883a79279985430f5578bd4bdca14685a5378db59b03a8017af8"
+    },
+    {
+      "path": "backend/src/handlers/mod.rs",
+      "sha256": "73c5a847f553011e09f923de3367a6e681b46f12c3699d2e0b1301dfddde10cb"
+    },
+    {
+      "path": "backend/src/lib.rs",
+      "sha256": "31d873f41eae224b0910005b199a72d4e84e552438c84e2b592609a5cc9b1ea1"
+    },
+    {
+      "path": "backend/src/llm_adapter.rs",
+      "sha256": "e035e3eb24148afd908b27f64f0751790c2ac3449b362c14dc79cb8dfe1f6c37"
+    },
+    {
+      "path": "backend/src/models.rs",
+      "sha256": "1c68375abbdf1554a56837c6efb7ca523dd54591470ffb8d2225c72bfd25a836"
+    },
+    {
+      "path": "backend/src/repositories.rs",
+      "sha256": "78818d6b90b6b6a84935ba581ba0d83e7e27d673109c78d62147564834d6b9be"
+    },
+    {
+      "path": "backend/src/rule_script.rs",
+      "sha256": "8eb86a2ee1232d31cfb6b625ba2ae7c756888708ecd708aa0d17587e520dc675"
+    },
+    {
+      "path": "backend/src/services.rs",
+      "sha256": "201f0494a0c47533c023ba2ec8ef9cb4a408f0837cb1023c8ab0f1ee3642cf03"
+    }
+  ]
+}

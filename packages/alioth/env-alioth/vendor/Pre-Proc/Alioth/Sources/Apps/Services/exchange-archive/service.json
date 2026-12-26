@@ -1,0 +1,490 @@
+{
+  "id": "exchange-archive",
+  "namespace": "Alioth",
+  "version": "0.1.0",
+  "domain": "交换归档",
+  "layer": 2,
+  "hasBackend": true,
+  "hasFrontend": false,
+  "factors": [],
+  "dtoDependencies": [
+    "exchange-ingest"
+  ],
+  "dtoExposes": {
+    "queries": [
+      "list",
+      "detail"
+    ],
+    "refs": [
+      "ArchiveBatch",
+      "ArchiveVault"
+    ]
+  },
+  "publishes": [
+    "exchange.archive.sealed",
+    "exchange.archive.restored"
+  ],
+  "subscribes": [
+    "exchange.ingest.completed"
+  ],
+  "ontology": {
+    "entities": [
+      {
+        "name": "ArchiveBatch",
+        "table": "isahl.zc_id_stor-ctn-fold",
+        "inherits": ["isahl.zc_id_stor-data", "isahl.zc_id_stor-container"],
+        "coordinates": {
+          "scene": {
+            "code": "JA"
+          },
+          "factor": {
+            "code": "GFA"
+          },
+          "function": {
+            "code": "↓_KA"
+          }
+        },
+        "notes": "容器-文件夹叶：一次归档批次（落点地址、容量、配置关联、附件）；父表 zc_id_stor-data 只作继承声明。继承列 url 的契约绑定与 ArchiveVault 一致为 path（只写不读）。",
+        "field_mappings": [
+          {
+            "json_path": "id",
+            "column": "id",
+            "data_type": "bigint",
+            "nullable": false,
+            "semantic_type": "bigint",
+            "category": "auto"
+          },
+          {
+            "json_path": "code",
+            "column": "code",
+            "data_type": "text",
+            "nullable": true,
+            "semantic_type": "text",
+            "category": "scalar"
+          },
+          {
+            "json_path": "name",
+            "column": "notice",
+            "data_type": "text",
+            "nullable": true,
+            "semantic_type": "text",
+            "category": "scalar"
+          },
+          {
+            "json_path": "path",
+            "column": "url",
+            "data_type": "text",
+            "nullable": true,
+            "semantic_type": "text",
+            "category": "scalar"
+          },
+          {
+            "json_path": "configId",
+            "column": "fk_config",
+            "data_type": "bigint",
+            "nullable": true,
+            "semantic_type": "bigint",
+            "category": "auto"
+          },
+          {
+            "json_path": "capacity",
+            "column": "qk_capacity",
+            "data_type": "bigint",
+            "nullable": true,
+            "semantic_type": "bigint",
+            "category": "auto"
+          },
+          {
+            "json_path": "attachments",
+            "column": "ak_attachment",
+            "data_type": "ARRAY",
+            "nullable": true,
+            "semantic_type": "array",
+            "category": "scalar"
+          }
+        ],
+        "relationships": []
+      },
+      {
+        "name": "ArchiveVault",
+        "table": "isahl.zc_id_stor-plc-repository",
+        "inherits": ["isahl.zc_id_stor-data", "isahl.zc_id_stor-place"],
+        "coordinates": {
+          "scene": {
+            "code": "JA"
+          },
+          "factor": {
+            "code": "CDA"
+          },
+          "function": {
+            "code": "↓_FH"
+          }
+        },
+        "notes": "存储场所-库房：归档落点（地址、时区、容量）。",
+        "field_mappings": [
+          {
+            "json_path": "id",
+            "column": "id",
+            "data_type": "bigint",
+            "nullable": false,
+            "semantic_type": "bigint",
+            "category": "auto"
+          },
+          {
+            "json_path": "code",
+            "column": "code",
+            "data_type": "text",
+            "nullable": true,
+            "semantic_type": "text",
+            "category": "scalar"
+          },
+          {
+            "json_path": "name",
+            "column": "notice",
+            "data_type": "text",
+            "nullable": true,
+            "semantic_type": "text",
+            "category": "scalar"
+          },
+          {
+            "json_path": "path",
+            "column": "url",
+            "data_type": "text",
+            "nullable": true,
+            "semantic_type": "text",
+            "category": "scalar"
+          },
+          {
+            "json_path": "timezoneId",
+            "column": "ck_timezone",
+            "data_type": "bigint",
+            "nullable": true,
+            "semantic_type": "bigint",
+            "category": "auto"
+          },
+          {
+            "json_path": "capacity",
+            "column": "qk_capacity",
+            "data_type": "bigint",
+            "nullable": true,
+            "semantic_type": "bigint",
+            "category": "auto"
+          }
+        ],
+        "relationships": []
+      },
+      {
+        "name": "RestoreRun",
+        "table": "isahl.zc_id_even-log",
+        "inherits": "isahl.zc_id_event",
+        "coordinates": {
+          "scene": {
+            "code": "TX"
+          },
+          "factor": {
+            "code": "FHC"
+          },
+          "function": {
+            "code": "↓_EX"
+          }
+        },
+        "notes": "事件-日志：还原回放过程记录（时间、地点、状态）。",
+        "field_mappings": [
+          {
+            "json_path": "id",
+            "column": "id",
+            "data_type": "bigint",
+            "nullable": false,
+            "semantic_type": "bigint",
+            "category": "auto"
+          },
+          {
+            "json_path": "code",
+            "column": "code",
+            "data_type": "text",
+            "nullable": true,
+            "semantic_type": "text",
+            "category": "scalar"
+          },
+          {
+            "json_path": "name",
+            "column": "notice",
+            "data_type": "text",
+            "nullable": true,
+            "semantic_type": "text",
+            "category": "scalar"
+          },
+          {
+            "json_path": "date",
+            "column": "qk_date",
+            "data_type": "bigint",
+            "nullable": true,
+            "semantic_type": "bigint",
+            "category": "auto"
+          },
+          {
+            "json_path": "placeId",
+            "column": "fk_place",
+            "data_type": "bigint",
+            "nullable": true,
+            "semantic_type": "bigint",
+            "category": "auto"
+          },
+          {
+            "json_path": "timeline",
+            "column": "timeline",
+            "data_type": "jsonb",
+            "nullable": true,
+            "semantic_type": "jsonb",
+            "category": "scalar"
+          }
+        ],
+        "relationships": []
+      }
+    ]
+  },
+  "entities": {
+    "dto": {
+      "ArchiveBatch": {
+        "list": {
+          "id": {
+            "column": "id",
+            "type": "i64"
+          },
+          "code": {
+            "column": "code",
+            "type": "String"
+          },
+          "name": {
+            "column": "notice",
+            "type": "String"
+          },
+          "url": {
+            "column": "url",
+            "type": "String"
+          },
+          "capacity": {
+            "column": "qk_capacity",
+            "type": "i64"
+          }
+        }
+      },
+      "ArchiveVault": {
+        "list": {
+          "id": {
+            "column": "id",
+            "type": "i64"
+          },
+          "code": {
+            "column": "code",
+            "type": "String"
+          },
+          "name": {
+            "column": "notice",
+            "type": "String"
+          },
+          "url": {
+            "column": "url",
+            "type": "String"
+          },
+          "capacity": {
+            "column": "qk_capacity",
+            "type": "i64"
+          }
+        }
+      },
+      "RestoreRun": {
+        "list": {
+          "id": {
+            "column": "id",
+            "type": "i64"
+          },
+          "code": {
+            "column": "code",
+            "type": "String"
+          },
+          "name": {
+            "column": "notice",
+            "type": "String"
+          },
+          "date": {
+            "column": "qk_date",
+            "type": "i64"
+          },
+          "place_id": {
+            "column": "fk_place",
+            "type": "i64"
+          }
+        }
+      }
+    }
+  },
+  "aliothVersion": "10.0.0",
+  "backendCrate": "alioth-service-exchange-archive",
+  "services": [
+    {
+      "endpoint": "GET /archive-batches",
+      "purpose": "清单 ArchiveBatch（归档批次；读容器-文件夹叶 zc_id_stor-ctn-fold）（crud_routes 工厂展开；框架 ListQuery 分页）"
+    },
+    {
+      "endpoint": "POST /archive-batches",
+      "purpose": "创建 ArchiveBatch（归档批次；写容器-文件夹叶 zc_id_stor-ctn-fold，编码在活动行内唯一，冲突 409）"
+    },
+    {
+      "endpoint": "GET /archive-batches/{id}",
+      "purpose": "归档批次详情（crud_routes 工厂展开）"
+    },
+    {
+      "endpoint": "PUT /archive-batches/{id}",
+      "purpose": "更新 ArchiveBatch（归档批次）（crud_routes 工厂展开）"
+    },
+    {
+      "endpoint": "DELETE /archive-batches/{id}",
+      "purpose": "归档批次软删（crud_routes 工厂展开）"
+    },
+    {
+      "endpoint": "DELETE /archive-batches/batch",
+      "purpose": "归档批次批量软删（crud_routes 工厂展开）"
+    },
+    {
+      "endpoint": "GET /archive-vaults",
+      "purpose": "清单 ArchiveVault（归档落点库房）（crud_routes 工厂展开；框架 ListQuery 分页）"
+    },
+    {
+      "endpoint": "POST /archive-vaults",
+      "purpose": "清单 ArchiveVault（归档落点库房）（crud_routes 工厂展开）"
+    },
+    {
+      "endpoint": "GET /restore-runs",
+      "purpose": "清单 RestoreRun（还原回放记录）（crud_routes 工厂展开；框架 ListQuery 分页）"
+    },
+    {
+      "endpoint": "POST /restore-runs",
+      "purpose": "清单 RestoreRun（还原回放记录）（crud_routes 工厂展开）"
+    },
+    {
+      "endpoint": "GET /restore-runs/{id}",
+      "purpose": "/restore-runs 资源详情（crud_routes 工厂展开）"
+    },
+    {
+      "endpoint": "PUT /restore-runs/{id}",
+      "purpose": "/restore-runs 资源更新（crud_routes 工厂展开）"
+    },
+    {
+      "endpoint": "DELETE /restore-runs/{id}",
+      "purpose": "/restore-runs 资源软删（crud_routes 工厂展开）"
+    },
+    {
+      "endpoint": "DELETE /restore-runs/batch",
+      "purpose": "/restore-runs 资源批量软删（crud_routes 工厂展开）"
+    },
+    {
+      "endpoint": "GET /service/exchange-archive/archive-batches",
+      "purpose": "/service/exchange-archive/archive-batches"
+    },
+    {
+      "endpoint": "GET /service/exchange-archive/archive-batches/{id}",
+      "purpose": "/service/exchange-archive/archive-batches/{id}"
+    },
+    {
+      "endpoint": "POST /service/exchange-archive/archive-batches",
+      "purpose": "/service/exchange-archive/archive-batches"
+    },
+    {
+      "endpoint": "PUT /service/exchange-archive/archive-batches/{id}",
+      "purpose": "/service/exchange-archive/archive-batches/{id}"
+    },
+    {
+      "endpoint": "DELETE /service/exchange-archive/archive-batches/{id}",
+      "purpose": "/service/exchange-archive/archive-batches/{id}"
+    },
+    {
+      "endpoint": "DELETE /service/exchange-archive/archive-batches/batch",
+      "purpose": "/service/exchange-archive/archive-batches/batch"
+    },
+    {
+      "endpoint": "GET /service/exchange-archive/archive-vaults",
+      "purpose": "/service/exchange-archive/archive-vaults"
+    },
+    {
+      "endpoint": "POST /service/exchange-archive/archive-vaults",
+      "purpose": "/service/exchange-archive/archive-vaults"
+    },
+    {
+      "endpoint": "GET /service/exchange-archive/archive-vaults/{id}",
+      "purpose": "/service/exchange-archive/archive-vaults/{id}"
+    },
+    {
+      "endpoint": "PUT /service/exchange-archive/archive-vaults/{id}",
+      "purpose": "/service/exchange-archive/archive-vaults/{id}"
+    },
+    {
+      "endpoint": "DELETE /service/exchange-archive/archive-vaults/{id}",
+      "purpose": "/service/exchange-archive/archive-vaults/{id}"
+    },
+    {
+      "endpoint": "GET /service/exchange-archive/restore-runs",
+      "purpose": "/service/exchange-archive/restore-runs"
+    },
+    {
+      "endpoint": "POST /service/exchange-archive/restore-runs",
+      "purpose": "/service/exchange-archive/restore-runs"
+    },
+    {
+      "endpoint": "GET /service/exchange-archive/restore-runs/{id}",
+      "purpose": "/service/exchange-archive/restore-runs/{id}"
+    },
+    {
+      "endpoint": "PUT /service/exchange-archive/restore-runs/{id}",
+      "purpose": "/service/exchange-archive/restore-runs/{id}"
+    },
+    {
+      "endpoint": "DELETE /service/exchange-archive/restore-runs/{id}",
+      "purpose": "/service/exchange-archive/restore-runs/{id}"
+    },
+    {
+      "endpoint": "POST /service/exchange-archive/archive-vaults/{id}/restore",
+      "purpose": "/service/exchange-archive/archive-vaults/{id}/restore"
+    },
+    {
+      "endpoint": "POST /service/exchange-archive/archive-vaults/{id}/archive",
+      "purpose": "/service/exchange-archive/archive-vaults/{id}/archive"
+    },
+    {
+      "endpoint": "DELETE /service/exchange-archive/archive-vaults/batch",
+      "purpose": "/service/exchange-archive/archive-vaults/batch"
+    },
+    {
+      "endpoint": "DELETE /service/exchange-archive/restore-runs/batch",
+      "purpose": "/service/exchange-archive/restore-runs/batch"
+    },
+    {
+      "endpoint": "POST /service/exchange-archive/custody-events",
+      "purpose": "追加证据保管事件（CTA-MODEL-003 未就绪 ⇒ 503 fail-closed，不伪造成功）"
+    },
+    {
+      "endpoint": "GET /service/exchange-archive/custody-events",
+      "purpose": "保管链读取（显式 available/unavailable；绝不静默空列表）"
+    },
+    {
+      "endpoint": "POST /service/exchange-archive/evidence-packages/seal",
+      "purpose": "正式证据包封存（选材/保管前置未就绪 ⇒ 503 显式停止）"
+    },
+    {
+      "endpoint": "GET /service/exchange-archive/evidence-packages/{id}",
+      "purpose": "封存记录元数据（双哈希/生成器/密级/分享口径；不含 ZIP 字节）"
+    },
+    {
+      "endpoint": "GET /service/exchange-archive/evidence-packages/{id}/download",
+      "purpose": "授权下载（按封存规格确定性重建 ZIP；与回执双哈希比对）"
+    },
+    {
+      "endpoint": "GET /service/exchange-archive/evidence-packages/{id}/receipt",
+      "purpose": "服务端签发的封存回执 JSON（离线核验输入；含 format/包号/版本/双哈希/封存元数据）"
+    },
+    {
+      "endpoint": "POST /service/exchange-archive/evidence-packages/{id}/verify",
+      "purpose": "与服务端封存记录比对的核验结论（verified/internal-consistent/failed）"
+    }
+  ]
+}

@@ -1,0 +1,105 @@
+{
+  "contractsSha256": "2e962b6df6ef796bb42d66198d6de6d7e22bf6b275fe344f5fcdea12f7260593",
+  "declarations": [
+    {
+      "confirmation": null,
+      "endpoint": "POST /service/terminal-management/cluster/members",
+      "handler": "cluster_member_op",
+      "inputContractRef": "MemberOpRequest",
+      "operationId": "terminal.cluster.members",
+      "outputContractRef": "MemberOpResponse"
+    },
+    {
+      "confirmation": null,
+      "endpoint": "GET /service/terminal-management/cluster",
+      "handler": "service_cluster",
+      "inputContractRef": null,
+      "operationId": "terminal.cluster.read",
+      "outputContractRef": "ClusterResponse"
+    },
+    {
+      "confirmation": null,
+      "endpoint": "POST /service/terminal-management/terminals",
+      "handler": "create_terminal",
+      "inputContractRef": "CreateTerminalRequest",
+      "operationId": "terminal.create",
+      "outputContractRef": "TerminalResponse"
+    },
+    {
+      "confirmation": null,
+      "endpoint": "DELETE /service/terminal-management/terminals/{id}",
+      "handler": "soft_delete_terminal",
+      "inputContractRef": null,
+      "operationId": "terminal.delete",
+      "outputContractRef": "TerminalDeleteResponse"
+    },
+    {
+      "confirmation": null,
+      "endpoint": "GET /service/terminal-management/terminals/{id}",
+      "handler": "get_terminal",
+      "inputContractRef": null,
+      "operationId": "terminal.get",
+      "outputContractRef": "TerminalResponse"
+    },
+    {
+      "confirmation": null,
+      "endpoint": "GET /service/terminal-management/health",
+      "handler": "service_health",
+      "inputContractRef": null,
+      "operationId": "terminal.health",
+      "outputContractRef": "HealthResponse"
+    },
+    {
+      "confirmation": null,
+      "endpoint": "GET /service/terminal-management/links",
+      "handler": "service_links",
+      "inputContractRef": null,
+      "operationId": "terminal.links",
+      "outputContractRef": "LinksResponse"
+    },
+    {
+      "confirmation": null,
+      "endpoint": "GET /service/terminal-management/terminals",
+      "handler": "list_terminals",
+      "inputContractRef": null,
+      "operationId": "terminal.list",
+      "outputContractRef": "TerminalListResponse"
+    },
+    {
+      "confirmation": null,
+      "endpoint": "GET /service/terminal-management/topology",
+      "handler": "service_topology",
+      "inputContractRef": null,
+      "operationId": "terminal.topology",
+      "outputContractRef": "TopologyResponse"
+    },
+    {
+      "confirmation": null,
+      "endpoint": "PATCH /service/terminal-management/terminals/{id}",
+      "handler": "update_terminal",
+      "inputContractRef": "UpdateTerminalRequest",
+      "operationId": "terminal.update",
+      "outputContractRef": "TerminalResponse"
+    }
+  ],
+  "schema": 1,
+  "serviceJsonSha256": "66c3122fbc5ca6459135a9fe76d051e9460194504567ce81e349fa55fdc24bed",
+  "sources": [
+    {
+      "path": "backend/src/lib.rs",
+      "sha256": "05f8fa40061db002e7724b26f1ed52d46b71633df6d8950ca5b368aa072413dc"
+    },
+    {
+      "path": "backend/src/live.rs",
+      "sha256": "c3891f0424bd7e4f2a41a51686b738e4e815d9cc9dfd66940437dacf742a1285"
+    },
+    {
+      "path": "backend/src/ops.rs",
+      "sha256": "b2915e48469181970acb816e8b028606aad69aef31625e1ca1be54e0379b0c7e"
+    },
+    {
+      "path": "backend/src/store.rs",
+      "sha256": "ade08dc7569ef3a018d29518f4d99bdc3af3a93c17b25cba9b065a076e6501ac"
+    }
+  ]
+}

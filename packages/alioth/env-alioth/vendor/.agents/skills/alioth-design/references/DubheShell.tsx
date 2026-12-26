@@ -2,7 +2,8 @@
  * DubheShell.tsx — DubheAgent 原型壳（prototype-only 适配器）。
  *
  * 对齐生产 `DubheAgent/frontend/src/framework/DubheShell.tsx` 的宿主语义：
- * 工作区导航由注册表派生、标准态保留侧栏、`shell: "command"` 为无侧栏 + 常驻 AI 指挥 Dock。
+ * 工作区导航由注册表派生、标准态保留侧栏、`shell: "command"` 为无侧栏 + 悬浮入口 AI 指挥抽屉
+ * （对齐生产 `AiCommandDock`：入口按钮右上悬浮、面板默认收起可展开，不占工作区 flex 宽度）。
  * 本文件只服务离线设计产物，不依赖生产路由、认证、i18n 或 registry；生产前端 MUST NOT 导入。
  *
  * App 源默认导出 AppLayout 并使用 `DubheShell`；Module/Block 源经裸标识符
@@ -40,7 +41,7 @@ export interface DubheShellProps {
   onSelect?: (id: string) => void;
   moduleTabs?: DubheModuleTab[];
   onModuleTabChange?: (id: string) => void;
-  /** `standard` = 侧栏工作区；`command` = 无侧栏 + AI 指挥 Dock。 */
+  /** `standard` = 侧栏工作区；`command` = 无侧栏 + 悬浮 AI 指挥抽屉（默认收起）。 */
   mode?: "standard" | "command";
   userName?: string;
   children: ReactNode;
@@ -63,7 +64,7 @@ export function DubheSidebar({
   return (
     <aside
       data-slot="dubhe-sidebar"
-      className="hidden w-60 shrink-0 flex-col border-r border-border bg-card md:flex"
+      className="hidden w-[232px] shrink-0 flex-col border-r border-border bg-card md:flex"
     >
       <nav className="flex flex-1 flex-col gap-4 overflow-y-auto px-3 py-4">
         {navGroups.map((group, groupIndex) => (
@@ -104,32 +105,56 @@ export function DubheSidebar({
   );
 }
 
-/** AI 指挥 Dock：仅 command 模式常驻。 */
+/** AI 指挥 Dock：仅 command 模式挂载（组件常驻、入口按钮悬浮、面板默认收起可展开）。 */
 export function DubheCommandDock() {
   const [command, setCommand] = useState("");
+  const [open, setOpen] = useState(false);
   return (
-    <aside
-      data-slot="ai-command-dock"
-      aria-label="AI 指挥 Dock"
-      className="flex w-80 shrink-0 flex-col gap-3 border-l border-border bg-card p-4"
-    >
-      <div className="text-sm font-semibold">AI 指挥</div>
-      <textarea
-        rows={6} className="resize-none rounded-md border border-input bg-background p-3 text-sm" style={{ minHeight: "8rem" }}
-        placeholder="向 DubheAgent 下达指挥…"
-        value={command}
-        onChange={(event) => setCommand(event.target.value)}
-      />
+    <>
       <button
         type="button"
-        className="rounded-md bg-primary px-4 py-2 text-sm font-medium text-primary-foreground"
+        onClick={() => setOpen((value) => !value)}
+        aria-expanded={open}
+        aria-controls="ai-command-dock"
+        className={cn(
+          "fixed right-4 top-20 z-40 flex h-12 shrink-0 items-center justify-center whitespace-nowrap rounded-full px-4 text-sm font-medium shadow-lg",
+          open
+            ? "bg-secondary text-secondary-foreground"
+            : "bg-primary text-primary-foreground",
+        )}
       >
-        执行指挥
+        AI 指挥
       </button>
-      <div className="text-xs text-muted-foreground">
-        指挥结果按工作区上下文回流，不形成第二套业务状态。
-      </div>
-    </aside>
+      <aside
+        id="ai-command-dock"
+        data-slot="ai-command-dock"
+        aria-label="AI 指挥 Dock"
+        aria-hidden={!open}
+        className={cn(
+          "fixed bottom-4 right-4 top-36 z-40 w-[360px] max-w-[calc(100vw-2rem)] flex-col gap-3 overflow-hidden rounded-[10px] border border-border bg-card p-4 shadow-2xl",
+          open ? "flex" : "hidden",
+        )}
+      >
+        <div className="text-sm font-semibold">AI 指挥</div>
+        <textarea
+          rows={6}
+          className="resize-none rounded-md border border-input bg-background p-3 text-sm"
+          style={{ minHeight: "8rem" }}
+          placeholder="向 DubheAgent 下达指挥…"
+          value={command}
+          onChange={(event) => setCommand(event.target.value)}
+        />
+        <button
+          type="button"
+          className="rounded-md bg-primary px-4 py-2 text-sm font-medium text-primary-foreground"
+        >
+          执行指挥
+        </button>
+        <div className="text-xs text-muted-foreground">
+          指挥结果按工作区上下文回流，不形成第二套业务状态。
+        </div>
+      </aside>
+    </>
   );
 }
 
@@ -159,20 +184,22 @@ export function DubheShell({
         />
       )}
       <div className="flex min-w-0 flex-1 flex-col overflow-hidden">
-        <header className="flex h-14 shrink-0 items-center justify-between border-b border-border bg-background px-5">
+        <header className="flex h-[72px] shrink-0 items-center justify-between border-b border-border bg-background px-5">
           <div className="flex min-w-0 items-center gap-3">
             <span className="flex h-8 w-8 items-center justify-center rounded-lg bg-primary text-sm font-bold text-primary-foreground">
               {brandMark ?? markOf(brand)}
             </span>
             <span className="truncate text-sm font-semibold">{brand}</span>
             {command ? (
-              <span className="rounded-md bg-primary/10 px-2 py-0.5 text-[11px] font-medium text-primary">
+              <span className="hidden shrink-0 whitespace-nowrap rounded-md bg-primary/10 px-2 py-0.5 text-[11px] font-medium text-primary sm:inline-flex">
                 指挥模式
               </span>
             ) : null}
           </div>
           <div className="flex items-center gap-2 text-xs text-muted-foreground">
-            {userName ? <span className="truncate">{userName}</span> : null}
+            {userName ? (
+              <span className="hidden max-w-40 truncate md:inline">{userName}</span>
+            ) : null}
             <span className="flex h-7 w-7 items-center justify-center rounded-md bg-primary/10 text-[11px] font-bold text-primary">
               {markOf(userName ?? "D")}
             </span>
@@ -201,7 +228,7 @@ export function DubheShell({
             ))}
           </nav>
         ) : null}
-        <main className="flex min-h-0 flex-1 overflow-hidden bg-muted/30">
+        <main className="flex min-w-0 flex-1 flex-col overflow-hidden bg-muted/30">
           {children}
         </main>
       </div>

@@ -36,7 +36,7 @@
       {
         "name": "Identity",
         "table": "isahl.zc_id_subjects",
-        "inherits": "zc_id_subjects",
+        "inherits": "zc_id_entity",
         "coordinates": {
           "factor": "FJA",
           "function": "↑_DA",
@@ -174,7 +174,7 @@
       {
         "name": "SubjectMinistry",
         "table": "isahl.zc_id_subj-ministry",
-        "inherits": "zc_id_subj-hierarchy",
+        "inherits": "zc_id_orga-legal",
         "coordinates": {
           "factor": "LNC",
           "function": "↓_DA",
@@ -216,7 +216,7 @@
       {
         "name": "SubjectSupranational",
         "table": "isahl.zc_id_subj-supranational",
-        "inherits": "zc_id_subjects",
+        "inherits": "zc_id_subj-sovereign",
         "coordinates": {
           "factor": "LNC",
           "function": "↓_DA",
@@ -236,6 +236,895 @@
       }
     ]
   },
-  "services": [],
+  "services": [
+    {
+      "endpoint": "GET /service/isahl-db/identities",
+      "purpose": "/service/isahl-db/identities"
+    },
+    {
+      "endpoint": "POST /service/isahl-db/identities",
+      "purpose": "/service/isahl-db/identities"
+    },
+    {
+      "endpoint": "GET /service/isahl-db/identities/{id}",
+      "purpose": "/service/isahl-db/identities/{id}"
+    },
+    {
+      "endpoint": "PUT /service/isahl-db/identities/{id}",
+      "purpose": "/service/isahl-db/identities/{id}"
+    },
+    {
+      "endpoint": "DELETE /service/isahl-db/identities/{id}",
+      "purpose": "/service/isahl-db/identities/{id}"
+    },
+    {
+      "endpoint": "POST /service/isahl-db/org-scheme/publish",
+      "purpose": "/service/isahl-db/org-scheme/publish"
+    },
+    {
+      "endpoint": "GET /service/isahl-db/org-scheme/active",
+      "purpose": "/service/isahl-db/org-scheme/active"
+    },
+    {
+      "endpoint": "POST /service/isahl-db/org-scheme",
+      "purpose": "/service/isahl-db/org-scheme"
+    },
+    {
+      "endpoint": "GET /service/isahl-db/org-scheme/{id}",
+      "purpose": "/service/isahl-db/org-scheme/{id}"
+    },
+    {
+      "endpoint": "PATCH /service/isahl-db/org-scheme/{id}",
+      "purpose": "/service/isahl-db/org-scheme/{id}"
+    },
+    {
+      "endpoint": "POST /service/isahl-db/org-scheme/{id}/activate",
+      "purpose": "/service/isahl-db/org-scheme/{id}/activate"
+    },
+    {
+      "endpoint": "GET /service/isahl-db/vehicles/{id}/plates",
+      "purpose": "/service/isahl-db/vehicles/{id}/plates"
+    },
+    {
+      "endpoint": "POST /service/isahl-db/vehicles/{id}/plates",
+      "purpose": "/service/isahl-db/vehicles/{id}/plates"
+    },
+    {
+      "endpoint": "DELETE /service/isahl-db/vehicles/{id}/plates/{relId}",
+      "purpose": "/service/isahl-db/vehicles/{id}/plates/{relId}"
+    },
+    {
+      "endpoint": "GET /service/isahl-db/identity-categories",
+      "purpose": "/service/isahl-db/identity-categories"
+    },
+    {
+      "endpoint": "GET /service/isahl-db/subjects/{id}/identities",
+      "purpose": "/service/isahl-db/subjects/{id}/identities"
+    },
+    {
+      "endpoint": "POST /service/isahl-db/subjects/{id}/identities",
+      "purpose": "/service/isahl-db/subjects/{id}/identities"
+    },
+    {
+      "endpoint": "PUT /service/isahl-db/subjects/{id}/identities/{relId}",
+      "purpose": "/service/isahl-db/subjects/{id}/identities/{relId}"
+    },
+    {
+      "endpoint": "DELETE /service/isahl-db/subjects/{id}/identities/{relId}",
+      "purpose": "/service/isahl-db/subjects/{id}/identities/{relId}"
+    },
+    {
+      "endpoint": "GET /service/isahl-db/users",
+      "purpose": "/service/isahl-db/users"
+    },
+    {
+      "endpoint": "GET /service/isahl-db/employees/{subjectId}/positions",
+      "purpose": "/service/isahl-db/employees/{subjectId}/positions"
+    },
+    {
+      "endpoint": "GET /service/isahl-db/departments",
+      "purpose": "/service/isahl-db/departments"
+    },
+    {
+      "endpoint": "POST /service/isahl-db/departments",
+      "purpose": "/service/isahl-db/departments"
+    },
+    {
+      "endpoint": "GET /service/isahl-db/departments/{id}",
+      "purpose": "/service/isahl-db/departments/{id}"
+    },
+    {
+      "endpoint": "PUT /service/isahl-db/departments/{id}",
+      "purpose": "/service/isahl-db/departments/{id}"
+    },
+    {
+      "endpoint": "DELETE /service/isahl-db/departments/{id}",
+      "purpose": "/service/isahl-db/departments/{id}"
+    },
+    {
+      "endpoint": "GET /service/isahl-db/departments/{id}/positions",
+      "purpose": "/service/isahl-db/departments/{id}/positions"
+    },
+    {
+      "endpoint": "POST /service/isahl-db/departments/{id}/positions",
+      "purpose": "/service/isahl-db/departments/{id}/positions"
+    },
+    {
+      "endpoint": "DELETE /service/isahl-db/departments/{id}/positions/{relId}",
+      "purpose": "/service/isahl-db/departments/{id}/positions/{relId}"
+    },
+    {
+      "endpoint": "GET /service/isahl-db/positions",
+      "purpose": "/service/isahl-db/positions"
+    },
+    {
+      "endpoint": "POST /service/isahl-db/positions",
+      "purpose": "/service/isahl-db/positions"
+    },
+    {
+      "endpoint": "POST /service/isahl-db/positions/templates",
+      "purpose": "/service/isahl-db/positions/templates"
+    },
+    {
+      "endpoint": "POST /service/isahl-db/positions/templates/{id}/instantiate",
+      "purpose": "/service/isahl-db/positions/templates/{id}/instantiate"
+    },
+    {
+      "endpoint": "DELETE /service/isahl-db/positions/templates/{id}",
+      "purpose": "/service/isahl-db/positions/templates/{id}"
+    },
+    {
+      "endpoint": "GET /service/isahl-db/positions/{id}",
+      "purpose": "/service/isahl-db/positions/{id}"
+    },
+    {
+      "endpoint": "PUT /service/isahl-db/positions/{id}",
+      "purpose": "/service/isahl-db/positions/{id}"
+    },
+    {
+      "endpoint": "DELETE /service/isahl-db/positions/{id}",
+      "purpose": "/service/isahl-db/positions/{id}"
+    },
+    {
+      "endpoint": "POST /service/isahl-db/positions/{id}/employees",
+      "purpose": "/service/isahl-db/positions/{id}/employees"
+    },
+    {
+      "endpoint": "DELETE /service/isahl-db/positions/{id}/employees/{subjectId}",
+      "purpose": "/service/isahl-db/positions/{id}/employees/{subjectId}"
+    },
+    {
+      "endpoint": "POST /service/isahl-db/organizations/{id}/employees",
+      "purpose": "/service/isahl-db/organizations/{id}/employees"
+    },
+    {
+      "endpoint": "DELETE /service/isahl-db/organizations/{id}/employees/{subjectId}",
+      "purpose": "/service/isahl-db/organizations/{id}/employees/{subjectId}"
+    },
+    {
+      "endpoint": "POST /service/isahl-db/org-tree/{id}/children",
+      "purpose": "/service/isahl-db/org-tree/{id}/children"
+    },
+    {
+      "endpoint": "DELETE /service/isahl-db/org-tree/{id}/children/{childId}",
+      "purpose": "/service/isahl-db/org-tree/{id}/children/{childId}"
+    },
+    {
+      "endpoint": "GET /service/isahl-db/org-tree/{id}/subtree",
+      "purpose": "/service/isahl-db/org-tree/{id}/subtree"
+    },
+    {
+      "endpoint": "POST /service/isahl-db/groups/{id}/members",
+      "purpose": "/service/isahl-db/groups/{id}/members"
+    },
+    {
+      "endpoint": "DELETE /service/isahl-db/groups/{id}/members/{subjectId}",
+      "purpose": "/service/isahl-db/groups/{id}/members/{subjectId}"
+    },
+    {
+      "endpoint": "GET /service/isahl-db/contacts",
+      "purpose": "/service/isahl-db/contacts"
+    },
+    {
+      "endpoint": "POST /service/isahl-db/contacts",
+      "purpose": "/service/isahl-db/contacts"
+    },
+    {
+      "endpoint": "GET /service/isahl-db/contacts/{id}",
+      "purpose": "/service/isahl-db/contacts/{id}"
+    },
+    {
+      "endpoint": "PUT /service/isahl-db/contacts/{id}",
+      "purpose": "/service/isahl-db/contacts/{id}"
+    },
+    {
+      "endpoint": "DELETE /service/isahl-db/contacts/{id}",
+      "purpose": "/service/isahl-db/contacts/{id}"
+    },
+    {
+      "endpoint": "GET /service/isahl-db/subjects/{subject_id}/cooperation-evaluations",
+      "purpose": "/service/isahl-db/subjects/{subject_id}/cooperation-evaluations"
+    },
+    {
+      "endpoint": "POST /service/isahl-db/subjects/{subject_id}/cooperation-evaluations",
+      "purpose": "/service/isahl-db/subjects/{subject_id}/cooperation-evaluations"
+    },
+    {
+      "endpoint": "GET /service/isahl-db/subjects/{id}/invoice-info",
+      "purpose": "/service/isahl-db/subjects/{id}/invoice-info"
+    },
+    {
+      "endpoint": "POST /service/isahl-db/seals/batch",
+      "purpose": "/service/isahl-db/seals/batch"
+    },
+    {
+      "endpoint": "DELETE /service/isahl-db/seals/batch",
+      "purpose": "/service/isahl-db/seals/batch"
+    },
+    {
+      "endpoint": "GET /service/isahl-db/org-levels",
+      "purpose": "/service/isahl-db/org-levels"
+    },
+    {
+      "endpoint": "GET /service/isahl-db/post-responsibilities",
+      "purpose": "/service/isahl-db/post-responsibilities"
+    },
+    {
+      "endpoint": "DELETE /service/isahl-db/entities/{entity_id}/attachments/{file_id}",
+      "purpose": "/service/isahl-db/entities/{entity_id}/attachments/{file_id}"
+    },
+    {
+      "endpoint": "PUT /service/isahl-db/natural-persons/{id}/status",
+      "purpose": "/service/isahl-db/natural-persons/{id}/status"
+    },
+    {
+      "endpoint": "GET /service/isahl-db/natural-persons/enriched",
+      "purpose": "/service/isahl-db/natural-persons/enriched"
+    },
+    {
+      "endpoint": "GET /service/isahl-db/subjects/{id}/bank-cards",
+      "purpose": "/service/isahl-db/subjects/{id}/bank-cards"
+    },
+    {
+      "endpoint": "POST /service/isahl-db/subjects/{id}/bank-cards",
+      "purpose": "/service/isahl-db/subjects/{id}/bank-cards"
+    },
+    {
+      "endpoint": "PUT /service/isahl-db/subjects/{id}/bank-cards/{cardId}",
+      "purpose": "/service/isahl-db/subjects/{id}/bank-cards/{cardId}"
+    },
+    {
+      "endpoint": "DELETE /service/isahl-db/subjects/{id}/bank-cards/{cardId}",
+      "purpose": "/service/isahl-db/subjects/{id}/bank-cards/{cardId}"
+    },
+    {
+      "endpoint": "GET /service/isahl-db/environments",
+      "purpose": "/service/isahl-db/environments"
+    },
+    {
+      "endpoint": "POST /service/isahl-db/environments",
+      "purpose": "/service/isahl-db/environments"
+    },
+    {
+      "endpoint": "GET /service/isahl-db/environments/{id}",
+      "purpose": "/service/isahl-db/environments/{id}"
+    },
+    {
+      "endpoint": "PUT /service/isahl-db/environments/{id}",
+      "purpose": "/service/isahl-db/environments/{id}"
+    },
+    {
+      "endpoint": "DELETE /service/isahl-db/environments/{id}",
+      "purpose": "/service/isahl-db/environments/{id}"
+    },
+    {
+      "endpoint": "DELETE /service/isahl-db/environments/batch",
+      "purpose": "/service/isahl-db/environments/batch"
+    },
+    {
+      "endpoint": "GET /service/isahl-db/licenses",
+      "purpose": "/service/isahl-db/licenses"
+    },
+    {
+      "endpoint": "POST /service/isahl-db/licenses",
+      "purpose": "/service/isahl-db/licenses"
+    },
+    {
+      "endpoint": "GET /service/isahl-db/licenses/{id}",
+      "purpose": "/service/isahl-db/licenses/{id}"
+    },
+    {
+      "endpoint": "PUT /service/isahl-db/licenses/{id}",
+      "purpose": "/service/isahl-db/licenses/{id}"
+    },
+    {
+      "endpoint": "DELETE /service/isahl-db/licenses/{id}",
+      "purpose": "/service/isahl-db/licenses/{id}"
+    },
+    {
+      "endpoint": "DELETE /service/isahl-db/licenses/batch",
+      "purpose": "/service/isahl-db/licenses/batch"
+    },
+    {
+      "endpoint": "GET /service/isahl-db/vehicles",
+      "purpose": "/service/isahl-db/vehicles"
+    },
+    {
+      "endpoint": "POST /service/isahl-db/vehicles",
+      "purpose": "/service/isahl-db/vehicles"
+    },
+    {
+      "endpoint": "GET /service/isahl-db/vehicles/{id}",
+      "purpose": "/service/isahl-db/vehicles/{id}"
+    },
+    {
+      "endpoint": "PUT /service/isahl-db/vehicles/{id}",
+      "purpose": "/service/isahl-db/vehicles/{id}"
+    },
+    {
+      "endpoint": "DELETE /service/isahl-db/vehicles/{id}",
+      "purpose": "/service/isahl-db/vehicles/{id}"
+    },
+    {
+      "endpoint": "DELETE /service/isahl-db/vehicles/batch",
+      "purpose": "/service/isahl-db/vehicles/batch"
+    },
+    {
+      "endpoint": "GET /service/isahl-db/transport-tracking",
+      "purpose": "/service/isahl-db/transport-tracking"
+    },
+    {
+      "endpoint": "POST /service/isahl-db/transport-tracking",
+      "purpose": "/service/isahl-db/transport-tracking"
+    },
+    {
+      "endpoint": "GET /service/isahl-db/transport-tracking/{id}",
+      "purpose": "/service/isahl-db/transport-tracking/{id}"
+    },
+    {
+      "endpoint": "PUT /service/isahl-db/transport-tracking/{id}",
+      "purpose": "/service/isahl-db/transport-tracking/{id}"
+    },
+    {
+      "endpoint": "DELETE /service/isahl-db/transport-tracking/{id}",
+      "purpose": "/service/isahl-db/transport-tracking/{id}"
+    },
+    {
+      "endpoint": "DELETE /service/isahl-db/transport-tracking/batch",
+      "purpose": "/service/isahl-db/transport-tracking/batch"
+    },
+    {
+      "endpoint": "GET /service/isahl-db/trade-orders",
+      "purpose": "/service/isahl-db/trade-orders"
+    },
+    {
+      "endpoint": "POST /service/isahl-db/trade-orders",
+      "purpose": "/service/isahl-db/trade-orders"
+    },
+    {
+      "endpoint": "GET /service/isahl-db/trade-orders/{id}",
+      "purpose": "/service/isahl-db/trade-orders/{id}"
+    },
+    {
+      "endpoint": "PUT /service/isahl-db/trade-orders/{id}",
+      "purpose": "/service/isahl-db/trade-orders/{id}"
+    },
+    {
+      "endpoint": "DELETE /service/isahl-db/trade-orders/{id}",
+      "purpose": "/service/isahl-db/trade-orders/{id}"
+    },
+    {
+      "endpoint": "DELETE /service/isahl-db/trade-orders/batch",
+      "purpose": "/service/isahl-db/trade-orders/batch"
+    },
+    {
+      "endpoint": "GET /service/isahl-db/bill-checks",
+      "purpose": "/service/isahl-db/bill-checks"
+    },
+    {
+      "endpoint": "POST /service/isahl-db/bill-checks",
+      "purpose": "/service/isahl-db/bill-checks"
+    },
+    {
+      "endpoint": "GET /service/isahl-db/bill-checks/{id}",
+      "purpose": "/service/isahl-db/bill-checks/{id}"
+    },
+    {
+      "endpoint": "PUT /service/isahl-db/bill-checks/{id}",
+      "purpose": "/service/isahl-db/bill-checks/{id}"
+    },
+    {
+      "endpoint": "DELETE /service/isahl-db/bill-checks/{id}",
+      "purpose": "/service/isahl-db/bill-checks/{id}"
+    },
+    {
+      "endpoint": "DELETE /service/isahl-db/bill-checks/batch",
+      "purpose": "/service/isahl-db/bill-checks/batch"
+    },
+    {
+      "endpoint": "GET /service/isahl-db/deta-bill-checks",
+      "purpose": "/service/isahl-db/deta-bill-checks"
+    },
+    {
+      "endpoint": "POST /service/isahl-db/deta-bill-checks",
+      "purpose": "/service/isahl-db/deta-bill-checks"
+    },
+    {
+      "endpoint": "GET /service/isahl-db/deta-bill-checks/{id}",
+      "purpose": "/service/isahl-db/deta-bill-checks/{id}"
+    },
+    {
+      "endpoint": "PUT /service/isahl-db/deta-bill-checks/{id}",
+      "purpose": "/service/isahl-db/deta-bill-checks/{id}"
+    },
+    {
+      "endpoint": "DELETE /service/isahl-db/deta-bill-checks/{id}",
+      "purpose": "/service/isahl-db/deta-bill-checks/{id}"
+    },
+    {
+      "endpoint": "DELETE /service/isahl-db/deta-bill-checks/batch",
+      "purpose": "/service/isahl-db/deta-bill-checks/batch"
+    },
+    {
+      "endpoint": "GET /service/isahl-db/invoices",
+      "purpose": "/service/isahl-db/invoices"
+    },
+    {
+      "endpoint": "POST /service/isahl-db/invoices",
+      "purpose": "/service/isahl-db/invoices"
+    },
+    {
+      "endpoint": "GET /service/isahl-db/invoices/{id}",
+      "purpose": "/service/isahl-db/invoices/{id}"
+    },
+    {
+      "endpoint": "PUT /service/isahl-db/invoices/{id}",
+      "purpose": "/service/isahl-db/invoices/{id}"
+    },
+    {
+      "endpoint": "DELETE /service/isahl-db/invoices/{id}",
+      "purpose": "/service/isahl-db/invoices/{id}"
+    },
+    {
+      "endpoint": "DELETE /service/isahl-db/invoices/batch",
+      "purpose": "/service/isahl-db/invoices/batch"
+    },
+    {
+      "endpoint": "GET /service/isahl-db/invoice-details",
+      "purpose": "/service/isahl-db/invoice-details"
+    },
+    {
+      "endpoint": "POST /service/isahl-db/invoice-details",
+      "purpose": "/service/isahl-db/invoice-details"
+    },
+    {
+      "endpoint": "GET /service/isahl-db/invoice-details/{id}",
+      "purpose": "/service/isahl-db/invoice-details/{id}"
+    },
+    {
+      "endpoint": "PUT /service/isahl-db/invoice-details/{id}",
+      "purpose": "/service/isahl-db/invoice-details/{id}"
+    },
+    {
+      "endpoint": "DELETE /service/isahl-db/invoice-details/{id}",
+      "purpose": "/service/isahl-db/invoice-details/{id}"
+    },
+    {
+      "endpoint": "DELETE /service/isahl-db/invoice-details/batch",
+      "purpose": "/service/isahl-db/invoice-details/batch"
+    },
+    {
+      "endpoint": "GET /service/isahl-db/payments",
+      "purpose": "/service/isahl-db/payments"
+    },
+    {
+      "endpoint": "POST /service/isahl-db/payments",
+      "purpose": "/service/isahl-db/payments"
+    },
+    {
+      "endpoint": "GET /service/isahl-db/payments/{id}",
+      "purpose": "/service/isahl-db/payments/{id}"
+    },
+    {
+      "endpoint": "PUT /service/isahl-db/payments/{id}",
+      "purpose": "/service/isahl-db/payments/{id}"
+    },
+    {
+      "endpoint": "DELETE /service/isahl-db/payments/{id}",
+      "purpose": "/service/isahl-db/payments/{id}"
+    },
+    {
+      "endpoint": "DELETE /service/isahl-db/payments/batch",
+      "purpose": "/service/isahl-db/payments/batch"
+    },
+    {
+      "endpoint": "GET /service/isahl-db/settlement-banks",
+      "purpose": "/service/isahl-db/settlement-banks"
+    },
+    {
+      "endpoint": "POST /service/isahl-db/settlement-banks",
+      "purpose": "/service/isahl-db/settlement-banks"
+    },
+    {
+      "endpoint": "GET /service/isahl-db/settlement-banks/{id}",
+      "purpose": "/service/isahl-db/settlement-banks/{id}"
+    },
+    {
+      "endpoint": "PUT /service/isahl-db/settlement-banks/{id}",
+      "purpose": "/service/isahl-db/settlement-banks/{id}"
+    },
+    {
+      "endpoint": "DELETE /service/isahl-db/settlement-banks/{id}",
+      "purpose": "/service/isahl-db/settlement-banks/{id}"
+    },
+    {
+      "endpoint": "DELETE /service/isahl-db/settlement-banks/batch",
+      "purpose": "/service/isahl-db/settlement-banks/batch"
+    },
+    {
+      "endpoint": "GET /service/isahl-db/settlement-cashes",
+      "purpose": "/service/isahl-db/settlement-cashes"
+    },
+    {
+      "endpoint": "POST /service/isahl-db/settlement-cashes",
+      "purpose": "/service/isahl-db/settlement-cashes"
+    },
+    {
+      "endpoint": "GET /service/isahl-db/settlement-cashes/{id}",
+      "purpose": "/service/isahl-db/settlement-cashes/{id}"
+    },
+    {
+      "endpoint": "PUT /service/isahl-db/settlement-cashes/{id}",
+      "purpose": "/service/isahl-db/settlement-cashes/{id}"
+    },
+    {
+      "endpoint": "DELETE /service/isahl-db/settlement-cashes/{id}",
+      "purpose": "/service/isahl-db/settlement-cashes/{id}"
+    },
+    {
+      "endpoint": "DELETE /service/isahl-db/settlement-cashes/batch",
+      "purpose": "/service/isahl-db/settlement-cashes/batch"
+    },
+    {
+      "endpoint": "GET /service/isahl-db/settlement-channels",
+      "purpose": "/service/isahl-db/settlement-channels"
+    },
+    {
+      "endpoint": "POST /service/isahl-db/settlement-channels",
+      "purpose": "/service/isahl-db/settlement-channels"
+    },
+    {
+      "endpoint": "GET /service/isahl-db/settlement-channels/{id}",
+      "purpose": "/service/isahl-db/settlement-channels/{id}"
+    },
+    {
+      "endpoint": "PUT /service/isahl-db/settlement-channels/{id}",
+      "purpose": "/service/isahl-db/settlement-channels/{id}"
+    },
+    {
+      "endpoint": "DELETE /service/isahl-db/settlement-channels/{id}",
+      "purpose": "/service/isahl-db/settlement-channels/{id}"
+    },
+    {
+      "endpoint": "DELETE /service/isahl-db/settlement-channels/batch",
+      "purpose": "/service/isahl-db/settlement-channels/batch"
+    },
+    {
+      "endpoint": "GET /service/isahl-db/inve-sales",
+      "purpose": "/service/isahl-db/inve-sales"
+    },
+    {
+      "endpoint": "POST /service/isahl-db/inve-sales",
+      "purpose": "/service/isahl-db/inve-sales"
+    },
+    {
+      "endpoint": "GET /service/isahl-db/inve-sales/{id}",
+      "purpose": "/service/isahl-db/inve-sales/{id}"
+    },
+    {
+      "endpoint": "PUT /service/isahl-db/inve-sales/{id}",
+      "purpose": "/service/isahl-db/inve-sales/{id}"
+    },
+    {
+      "endpoint": "DELETE /service/isahl-db/inve-sales/{id}",
+      "purpose": "/service/isahl-db/inve-sales/{id}"
+    },
+    {
+      "endpoint": "DELETE /service/isahl-db/inve-sales/batch",
+      "purpose": "/service/isahl-db/inve-sales/batch"
+    },
+    {
+      "endpoint": "GET /service/isahl-db/fences",
+      "purpose": "/service/isahl-db/fences"
+    },
+    {
+      "endpoint": "POST /service/isahl-db/fences",
+      "purpose": "/service/isahl-db/fences"
+    },
+    {
+      "endpoint": "GET /service/isahl-db/fences/{id}",
+      "purpose": "/service/isahl-db/fences/{id}"
+    },
+    {
+      "endpoint": "PUT /service/isahl-db/fences/{id}",
+      "purpose": "/service/isahl-db/fences/{id}"
+    },
+    {
+      "endpoint": "DELETE /service/isahl-db/fences/{id}",
+      "purpose": "/service/isahl-db/fences/{id}"
+    },
+    {
+      "endpoint": "DELETE /service/isahl-db/fences/batch",
+      "purpose": "/service/isahl-db/fences/batch"
+    },
+    {
+      "endpoint": "GET /service/isahl-db/seals",
+      "purpose": "/service/isahl-db/seals"
+    },
+    {
+      "endpoint": "POST /service/isahl-db/seals",
+      "purpose": "/service/isahl-db/seals"
+    },
+    {
+      "endpoint": "GET /service/isahl-db/seals/{id}",
+      "purpose": "/service/isahl-db/seals/{id}"
+    },
+    {
+      "endpoint": "PUT /service/isahl-db/seals/{id}",
+      "purpose": "/service/isahl-db/seals/{id}"
+    },
+    {
+      "endpoint": "DELETE /service/isahl-db/seals/{id}",
+      "purpose": "/service/isahl-db/seals/{id}"
+    },
+    {
+      "endpoint": "GET /service/isahl-db/transit-routes",
+      "purpose": "/service/isahl-db/transit-routes"
+    },
+    {
+      "endpoint": "POST /service/isahl-db/transit-routes",
+      "purpose": "/service/isahl-db/transit-routes"
+    },
+    {
+      "endpoint": "GET /service/isahl-db/transit-routes/{id}",
+      "purpose": "/service/isahl-db/transit-routes/{id}"
+    },
+    {
+      "endpoint": "PUT /service/isahl-db/transit-routes/{id}",
+      "purpose": "/service/isahl-db/transit-routes/{id}"
+    },
+    {
+      "endpoint": "DELETE /service/isahl-db/transit-routes/{id}",
+      "purpose": "/service/isahl-db/transit-routes/{id}"
+    },
+    {
+      "endpoint": "DELETE /service/isahl-db/transit-routes/batch",
+      "purpose": "/service/isahl-db/transit-routes/batch"
+    },
+    {
+      "endpoint": "GET /service/isahl-db/traffic-lines",
+      "purpose": "/service/isahl-db/traffic-lines"
+    },
+    {
+      "endpoint": "POST /service/isahl-db/traffic-lines",
+      "purpose": "/service/isahl-db/traffic-lines"
+    },
+    {
+      "endpoint": "GET /service/isahl-db/traffic-lines/{id}",
+      "purpose": "/service/isahl-db/traffic-lines/{id}"
+    },
+    {
+      "endpoint": "PUT /service/isahl-db/traffic-lines/{id}",
+      "purpose": "/service/isahl-db/traffic-lines/{id}"
+    },
+    {
+      "endpoint": "DELETE /service/isahl-db/traffic-lines/{id}",
+      "purpose": "/service/isahl-db/traffic-lines/{id}"
+    },
+    {
+      "endpoint": "DELETE /service/isahl-db/traffic-lines/batch",
+      "purpose": "/service/isahl-db/traffic-lines/batch"
+    },
+    {
+      "endpoint": "GET /service/isahl-db/freight-products",
+      "purpose": "/service/isahl-db/freight-products"
+    },
+    {
+      "endpoint": "POST /service/isahl-db/freight-products",
+      "purpose": "/service/isahl-db/freight-products"
+    },
+    {
+      "endpoint": "GET /service/isahl-db/freight-products/{id}",
+      "purpose": "/service/isahl-db/freight-products/{id}"
+    },
+    {
+      "endpoint": "PUT /service/isahl-db/freight-products/{id}",
+      "purpose": "/service/isahl-db/freight-products/{id}"
+    },
+    {
+      "endpoint": "DELETE /service/isahl-db/freight-products/{id}",
+      "purpose": "/service/isahl-db/freight-products/{id}"
+    },
+    {
+      "endpoint": "DELETE /service/isahl-db/freight-products/batch",
+      "purpose": "/service/isahl-db/freight-products/batch"
+    },
+    {
+      "endpoint": "GET /service/isahl-db/pricing-agreements",
+      "purpose": "/service/isahl-db/pricing-agreements"
+    },
+    {
+      "endpoint": "POST /service/isahl-db/pricing-agreements",
+      "purpose": "/service/isahl-db/pricing-agreements"
+    },
+    {
+      "endpoint": "GET /service/isahl-db/pricing-agreements/{id}",
+      "purpose": "/service/isahl-db/pricing-agreements/{id}"
+    },
+    {
+      "endpoint": "PUT /service/isahl-db/pricing-agreements/{id}",
+      "purpose": "/service/isahl-db/pricing-agreements/{id}"
+    },
+    {
+      "endpoint": "DELETE /service/isahl-db/pricing-agreements/{id}",
+      "purpose": "/service/isahl-db/pricing-agreements/{id}"
+    },
+    {
+      "endpoint": "DELETE /service/isahl-db/pricing-agreements/batch",
+      "purpose": "/service/isahl-db/pricing-agreements/batch"
+    },
+    {
+      "endpoint": "GET /service/isahl-db/natural-persons",
+      "purpose": "/service/isahl-db/natural-persons"
+    },
+    {
+      "endpoint": "POST /service/isahl-db/natural-persons",
+      "purpose": "/service/isahl-db/natural-persons"
+    },
+    {
+      "endpoint": "GET /service/isahl-db/natural-persons/{id}",
+      "purpose": "/service/isahl-db/natural-persons/{id}"
+    },
+    {
+      "endpoint": "PUT /service/isahl-db/natural-persons/{id}",
+      "purpose": "/service/isahl-db/natural-persons/{id}"
+    },
+    {
+      "endpoint": "DELETE /service/isahl-db/natural-persons/{id}",
+      "purpose": "/service/isahl-db/natural-persons/{id}"
+    },
+    {
+      "endpoint": "DELETE /service/isahl-db/natural-persons/batch",
+      "purpose": "/service/isahl-db/natural-persons/batch"
+    },
+    {
+      "endpoint": "GET /service/isahl-db/vehicle-types",
+      "purpose": "/service/isahl-db/vehicle-types"
+    },
+    {
+      "endpoint": "GET /service/isahl-db/transport-tracking/{id}/points",
+      "purpose": "/service/isahl-db/transport-tracking/{id}/points"
+    },
+    {
+      "endpoint": "GET /service/isahl-db/subjects/{id}/places",
+      "purpose": "/service/isahl-db/subjects/{id}/places"
+    },
+    {
+      "endpoint": "POST /service/isahl-db/subjects/{id}/places",
+      "purpose": "/service/isahl-db/subjects/{id}/places"
+    },
+    {
+      "endpoint": "DELETE /service/isahl-db/subjects/{id}/places/{relId}",
+      "purpose": "/service/isahl-db/subjects/{id}/places/{relId}"
+    },
+    {
+      "endpoint": "GET /service/isahl-db/subjects/{id}/containers",
+      "purpose": "/service/isahl-db/subjects/{id}/containers"
+    },
+    {
+      "endpoint": "POST /service/isahl-db/subjects/{id}/containers",
+      "purpose": "/service/isahl-db/subjects/{id}/containers"
+    },
+    {
+      "endpoint": "DELETE /service/isahl-db/subjects/{id}/containers/{relId}",
+      "purpose": "/service/isahl-db/subjects/{id}/containers/{relId}"
+    },
+    {
+      "endpoint": "GET /service/isahl-db/subjects/{subject_id}/certificates",
+      "purpose": "/service/isahl-db/subjects/{subject_id}/certificates"
+    },
+    {
+      "endpoint": "POST /service/isahl-db/subjects/{subject_id}/certificates",
+      "purpose": "/service/isahl-db/subjects/{subject_id}/certificates"
+    },
+    {
+      "endpoint": "GET /service/isahl-db/subjects",
+      "purpose": "/service/isahl-db/subjects"
+    },
+    {
+      "endpoint": "POST /service/isahl-db/subjects",
+      "purpose": "/service/isahl-db/subjects"
+    },
+    {
+      "endpoint": "GET /service/isahl-db/subjects/types",
+      "purpose": "/service/isahl-db/subjects/types"
+    },
+    {
+      "endpoint": "GET /service/isahl-db/subjects/{id}",
+      "purpose": "/service/isahl-db/subjects/{id}"
+    },
+    {
+      "endpoint": "PUT /service/isahl-db/subjects/{id}",
+      "purpose": "/service/isahl-db/subjects/{id}"
+    },
+    {
+      "endpoint": "DELETE /service/isahl-db/subjects/{id}",
+      "purpose": "/service/isahl-db/subjects/{id}"
+    },
+    {
+      "endpoint": "GET /service/isahl-db/subjects/{id}/view-tags",
+      "purpose": "/service/isahl-db/subjects/{id}/view-tags"
+    },
+    {
+      "endpoint": "PUT /service/isahl-db/subjects/{id}/view-tags",
+      "purpose": "/service/isahl-db/subjects/{id}/view-tags"
+    },
+    {
+      "endpoint": "GET /service/isahl-db/subjects/{id}/accounts",
+      "purpose": "/service/isahl-db/subjects/{id}/accounts"
+    },
+    {
+      "endpoint": "POST /service/isahl-db/subjects/{id}/accounts",
+      "purpose": "/service/isahl-db/subjects/{id}/accounts"
+    },
+    {
+      "endpoint": "DELETE /service/isahl-db/subjects/{id}/accounts/{relId}",
+      "purpose": "/service/isahl-db/subjects/{id}/accounts/{relId}"
+    },
+    {
+      "endpoint": "GET /service/isahl-db/subjects/{id}/contacts",
+      "purpose": "/service/isahl-db/subjects/{id}/contacts"
+    },
+    {
+      "endpoint": "POST /service/isahl-db/subjects/{id}/contacts",
+      "purpose": "/service/isahl-db/subjects/{id}/contacts"
+    },
+    {
+      "endpoint": "DELETE /service/isahl-db/subjects/{id}/contacts/{contactId}",
+      "purpose": "/service/isahl-db/subjects/{id}/contacts/{contactId}"
+    },
+    {
+      "endpoint": "GET /service/isahl-db/traffic-lines/{id}/stops",
+      "purpose": "/service/isahl-db/traffic-lines/{id}/stops"
+    },
+    {
+      "endpoint": "PUT /service/isahl-db/traffic-lines/{id}/stops",
+      "purpose": "/service/isahl-db/traffic-lines/{id}/stops"
+    },
+    {
+      "endpoint": "GET /service/isahl-db/dict/tables",
+      "purpose": "/service/isahl-db/dict/tables"
+    },
+    {
+      "endpoint": "GET /service/isahl-db/dict/leaf/{table}",
+      "purpose": "/service/isahl-db/dict/leaf/{table}"
+    },
+    {
+      "endpoint": "POST /service/isahl-db/dict/leaf/{table}",
+      "purpose": "/service/isahl-db/dict/leaf/{table}"
+    },
+    {
+      "endpoint": "GET /service/isahl-db/dict/leaf/{table}/{id}",
+      "purpose": "/service/isahl-db/dict/leaf/{table}/{id}"
+    },
+    {
+      "endpoint": "PUT /service/isahl-db/dict/leaf/{table}/{id}",
+      "purpose": "/service/isahl-db/dict/leaf/{table}/{id}"
+    },
+    {
+      "endpoint": "DELETE /service/isahl-db/dict/leaf/{table}/{id}",
+      "purpose": "/service/isahl-db/dict/leaf/{table}/{id}"
+    }
+  ],
   "aliothVersion": "0.7.0"
 }

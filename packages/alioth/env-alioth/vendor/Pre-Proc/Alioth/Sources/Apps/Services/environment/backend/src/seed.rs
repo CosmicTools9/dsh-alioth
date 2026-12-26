@@ -212,16 +212,8 @@ pub async fn seed_environments(pool: &PgPool) -> Result<usize, AliothError> {
         .await
         .map_err(AliothError::from)?;
 
-        sqlx::query(
-            r#"INSERT INTO isahl."zc_id_lifecycle_r_primary-status" (ref_left, ref_right, created_by_id)
-               VALUES ($1, $2, $3)"#,
-        )
-        .bind(env_id)
-        .bind(status_id)
-        .bind(SEED_USER_ID)
-        .execute(&mut *tx)
-        .await
-        .map_err(AliothError::from)?;
+        // 主状态桥写径（唯一通道 = common::status::upsert_status_tx）
+        common::status::upsert_status_tx(&mut tx, env_id, status_id, SEED_USER_ID).await?;
 
         tx.commit().await.map_err(AliothError::from)?;
         inserted += 1;

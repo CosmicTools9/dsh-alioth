@@ -1,0 +1,24 @@
+[package]
+name = "alioth-service-investigation-case"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+
+[dependencies]
+actix-web.workspace = true
+sqlx.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+chrono.workspace = true
+rust_decimal.workspace = true
+async-trait.workspace = true
+common = { path = "../../../../../../../Framework/backend/common" }
+ontology-binding = { path = "../../../../../../../Framework/backend/ontology-binding" }
+crud = { path = "../../../../../../../Framework/backend/crud" }
+alioth-service-exchange-ingest = { path = "../../exchange-ingest/backend" }
+# ext_cta_source 夹具自愈（change migrate-extraction-store-to-ext-adapter）
+alioth-service-exchange-source = { path = "../../exchange-source/backend" }
+
+[dev-dependencies]
+tokio.workspace = true

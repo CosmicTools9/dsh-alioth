@@ -92,6 +92,7 @@ async fn version_crud_and_chain_maintenance() {
             filter_value: None,
             sort_field: None,
             sort_order: None,
+            search: None,
         })
         .await
         .unwrap();

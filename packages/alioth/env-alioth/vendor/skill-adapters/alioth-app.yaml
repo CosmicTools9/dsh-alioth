@@ -48,7 +48,9 @@ tracks:
             args: ["scripts/check/check-prototype-render.ts", "--changed", "--fail"]
             timeout_sec: 300
 source:
-  content_sha256: f48bc963ef6de5f8a18a6812dfd48a5cc9625d9b73b9d2c67456d134c85d22ea
+  content_sha256: 425a994c4f8eca78de28b175b3dc07ba0f878243ad6ed040fc9f1f094ae1c14b
+  # 2026-12-26 重记：SKILL.md 绑定宿主设计规约、写准 Profile 壳导入通道与预检契约并补最小可过示例
+  #   （change bind-host-design-specs-to-prototypes）；SKILL version 1.3 → 1.4
   # 2026-12-07 重记 + fix round 1/2：SKILL.md 增宿主分派/原生/ID 条款（upgrade-design-host-surfaces），
   #   并明确 OA app.json MUST NOT 写 host: "openactivity"（canonical schema 仅 gateway|dubhe-agent；
   #   OA 由 Prototypes/Open/Apps 路径派生）。typed 链仅保留 Gateway/Dubhe 路径；OA/native 在 preflight

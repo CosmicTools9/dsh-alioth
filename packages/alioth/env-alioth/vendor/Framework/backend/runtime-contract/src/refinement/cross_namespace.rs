@@ -148,3 +148,320 @@ impl CrossNamespaceDivergenceReport {
         self.is_valid() && self.divergent_key_count == 0
     }
 }
+
+/// Nested `(credential, coordinates) -> (target credential, target coordinates)`
+/// map. Lookup borrows row keys directly so validation allocates nothing.
+type NestedKeyMap = BTreeMap<String, BTreeMap<String, (String, String)>>;
+
+/// Cross-namespace interpretation alignment over metadata rows.
+///
+/// An alignment is scoped to exactly one `(from_namespace, to_namespace)` pair.
+/// `map_row` maps only rows whose namespace equals `from_namespace`; all other
+/// namespaces return `None` and are never rewritten. Facts (`fact_source`,
+/// `fact_digest`) are preserved verbatim. Identity alignments preserve keys;
+/// explicit alignments may translate `(credential, coordinates)` keys.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CrossNamespaceAlignment {
+    from_namespace: String,
+    to_namespace: String,
+    identity_keys: bool,
+    key_map: NestedKeyMap,
+}
+
+impl CrossNamespaceAlignment {
+    fn identity(namespace: &str) -> Self {
+        Self {
+            from_namespace: namespace.to_string(),
+            to_namespace: namespace.to_string(),
+            identity_keys: true,
+            key_map: BTreeMap::new(),
+        }
+    }
+
+    fn translation(
+        from_namespace: &str,
+        to_namespace: &str,
+        pairs: &[(&str, &str, &str, &str)],
+    ) -> Self {
+        let mut key_map: NestedKeyMap = BTreeMap::new();
+        for (source_credential, source_coordinates, target_credential, target_coordinates) in pairs
+        {
+            key_map
+                .entry((*source_credential).to_string())
+                .or_default()
+                .insert(
+                    (*source_coordinates).to_string(),
+                    (
+                        (*target_credential).to_string(),
+                        (*target_coordinates).to_string(),
+                    ),
+                );
+        }
+        Self {
+            from_namespace: from_namespace.to_string(),
+            to_namespace: to_namespace.to_string(),
+            identity_keys: false,
+            key_map,
+        }
+    }
+
+    /// Source namespace this alignment is declared for.
+    pub fn source_namespace(&self) -> &str {
+        &self.from_namespace
+    }
+
+    /// Target namespace this alignment maps into.
+    pub fn target_namespace(&self) -> &str {
+        &self.to_namespace
+    }
+
+    fn mapped_key<'a>(&'a self, row: &'a CrossNamespaceRow) -> Option<(&'a str, &'a str)> {
+        if row.namespace != self.from_namespace {
+            return None;
+        }
+        if self.identity_keys {
+            return Some((row.credential.as_str(), row.coordinates.as_str()));
+        }
+        let target = self
+            .key_map
+            .get(&row.credential)
+            .and_then(|inner| inner.get(&row.coordinates))?;
+        Some((target.0.as_str(), target.1.as_str()))
+    }
+
+    /// Point mapping for one metadata row.
+    ///
+    /// Returns `None` for any row outside `from_namespace` (namespace locality)
+    /// or for a key missing from an explicit key map (fail-closed).
+    pub fn map_row(&self, row: &CrossNamespaceRow) -> Option<CrossNamespaceRow> {
+        let (credential, coordinates) = self.mapped_key(row)?;
+        Some(CrossNamespaceRow {
+            namespace: self.to_namespace.clone(),
+            credential: credential.to_string(),
+            coordinates: coordinates.to_string(),
+            fact_source: row.fact_source.clone(),
+            fact_digest: row.fact_digest.clone(),
+        })
+    }
+
+    /// Compose this alignment with `next`, requiring
+    /// `self.to_namespace == next.from_namespace`; otherwise `None`.
+    pub fn compose(&self, next: &CrossNamespaceAlignment) -> Option<CrossNamespaceAlignment> {
+        if self.to_namespace != next.from_namespace {
+            return None;
+        }
+        if self.identity_keys && next.identity_keys {
+            return Some(CrossNamespaceAlignment {
+                from_namespace: self.from_namespace.clone(),
+                to_namespace: next.to_namespace.clone(),
+                identity_keys: true,
+                key_map: BTreeMap::new(),
+            });
+        }
+        if next.identity_keys {
+            return Some(CrossNamespaceAlignment {
+                from_namespace: self.from_namespace.clone(),
+                to_namespace: next.to_namespace.clone(),
+                identity_keys: false,
+                key_map: self.key_map.clone(),
+            });
+        }
+        if self.identity_keys {
+            return Some(CrossNamespaceAlignment {
+                from_namespace: self.from_namespace.clone(),
+                to_namespace: next.to_namespace.clone(),
+                identity_keys: false,
+                key_map: next.key_map.clone(),
+            });
+        }
+        let mut key_map: NestedKeyMap = BTreeMap::new();
+        for (source_credential, source_coordinates) in &self.key_map {
+            for (source_coordinate, middle) in source_coordinates {
+                if let Some(target) = next
+                    .key_map
+                    .get(&middle.0)
+                    .and_then(|inner| inner.get(&middle.1))
+                {
+                    key_map
+                        .entry(source_credential.clone())
+                        .or_default()
+                        .insert(source_coordinate.clone(), target.clone());
+                }
+            }
+        }
+        Some(CrossNamespaceAlignment {
+            from_namespace: self.from_namespace.clone(),
+            to_namespace: next.to_namespace.clone(),
+            identity_keys: false,
+            key_map,
+        })
+    }
+}
+
+/// Migration/merge certificate over authorized metadata rows.
+///
+/// The certificate binds an explicit namespace alignment, source rows, and
+/// target rows. Validity is fail-closed: source rows must be scoped to
+/// `from_namespace`, target rows to `to_namespace`, every source row must map
+/// through the alignment, and the merged candidate (target rows plus migrated
+/// source rows) must not contain same-key rows with differing
+/// `(fact_source, fact_digest)`. Conflicts are rejected, never adjudicated.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CrossNamespaceMigrationCertificate {
+    alignment: CrossNamespaceAlignment,
+    source_rows: Vec<CrossNamespaceRow>,
+    target_rows: Vec<CrossNamespaceRow>,
+}
+
+impl CrossNamespaceMigrationCertificate {
+    fn new(
+        alignment: CrossNamespaceAlignment,
+        source_rows: Vec<CrossNamespaceRow>,
+        target_rows: Vec<CrossNamespaceRow>,
+    ) -> Self {
+        Self {
+            alignment,
+            source_rows,
+            target_rows,
+        }
+    }
+
+    /// Alignment carried by this certificate.
+    pub fn alignment(&self) -> &CrossNamespaceAlignment {
+        &self.alignment
+    }
+
+    /// Source rows bound to the certificate.
+    pub fn source_rows(&self) -> &[CrossNamespaceRow] {
+        &self.source_rows
+    }
+
+    /// Target rows bound to the certificate.
+    pub fn target_rows(&self) -> &[CrossNamespaceRow] {
+        &self.target_rows
+    }
+
+    /// Namespace locality: every source row is in `from_namespace` and every
+    /// target row is in `to_namespace`.
+    pub fn scope_valid(&self) -> bool {
+        self.source_rows
+            .iter()
+            .all(|row| row.namespace == self.alignment.from_namespace)
+            && self
+                .target_rows
+                .iter()
+                .all(|row| row.namespace == self.alignment.to_namespace)
+    }
+
+    /// Alignment completeness: every source row has a mapped key in the
+    /// declared namespace pair. Explicit key maps missing a key fail here.
+    pub fn alignment_complete(&self) -> bool {
+        self.source_rows
+            .iter()
+            .all(|row| self.alignment.mapped_key(row).is_some())
+    }
+
+    fn fact_conflict_inner(&self) -> bool {
+        let mut first_by_key: BTreeMap<(&str, &str), (&str, &str)> = BTreeMap::new();
+        for row in &self.target_rows {
+            let key = (row.credential.as_str(), row.coordinates.as_str());
+            let fact = (row.fact_source.as_str(), row.fact_digest.as_str());
+            if let Some(existing) = first_by_key.get(&key) {
+                if *existing != fact {
+                    return true;
+                }
+            } else {
+                first_by_key.insert(key, fact);
+            }
+        }
+        for row in &self.source_rows {
+            let Some(key) = self.alignment.mapped_key(row) else {
+                return true;
+            };
+            let fact = (row.fact_source.as_str(), row.fact_digest.as_str());
+            if let Some(existing) = first_by_key.get(&key) {
+                if *existing != fact {
+                    return true;
+                }
+            } else {
+                first_by_key.insert(key, fact);
+            }
+        }
+        false
+    }
+
+    /// Same-key fact conflict among target rows plus migrated source rows.
+    /// Returns `false` when scope or alignment completeness already fails (see
+    /// `is_valid`/`conflict` for the fail-closed aggregate).
+    pub fn merged_fact_conflict(&self) -> bool {
+        self.scope_valid() && self.alignment_complete() && self.fact_conflict_inner()
+    }
+
+    /// Valid certificate: namespace-local, alignment-complete, conflict-free.
+    pub fn is_valid(&self) -> bool {
+        self.scope_valid() && self.alignment_complete() && !self.fact_conflict_inner()
+    }
+
+    /// Any rejection reason, fail-closed.
+    pub fn conflict(&self) -> bool {
+        !self.is_valid()
+    }
+
+    /// Migrate source rows into the target namespace. Fail-closed: `None`
+    /// unless the certificate is valid.
+    pub fn try_migrate(&self) -> Option<Vec<CrossNamespaceRow>> {
+        if !self.is_valid() {
+            return None;
+        }
+        self.source_rows
+            .iter()
+            .map(|row| self.alignment.map_row(row))
+            .collect()
+    }
+
+    /// Merge target rows with migrated source rows. Fail-closed: `None` unless
+    /// the certificate is valid.
+    pub fn try_merge(&self) -> Option<Vec<CrossNamespaceRow>> {
+        let migrated = self.try_migrate()?;
+        let mut merged = Vec::with_capacity(self.target_rows.len() + migrated.len());
+        merged.extend(self.target_rows.iter().cloned());
+        merged.extend(migrated);
+        Some(merged)
+    }
+
+    /// Reuse the existing divergence report over the merged rows.
+    /// `None` when the certificate is invalid; otherwise the recomputed report
+    /// must be valid and (for same-namespace merged rows) zero-divergence.
+    pub fn merged_report(&self) -> Option<CrossNamespaceDivergenceReport> {
+        self.try_merge()
+            .map(CrossNamespaceDivergenceReport::recompute)
+    }
+}
+
+impl CrossNamespaceRow {
+    /// Construct the identity alignment for one namespace (keys and facts
+    /// preserved; namespace remains the same).
+    pub fn identity_alignment(namespace: &str) -> CrossNamespaceAlignment {
+        CrossNamespaceAlignment::identity(namespace)
+    }
+
+    /// Construct an explicit key-translation alignment between two namespaces.
+    /// Each tuple is `(source credential, source coordinates, target
+    /// credential, target coordinates)`.
+    pub fn translation_alignment(
+        from_namespace: &str,
+        to_namespace: &str,
+        pairs: &[(&str, &str, &str, &str)],
+    ) -> CrossNamespaceAlignment {
+        CrossNamespaceAlignment::translation(from_namespace, to_namespace, pairs)
+    }
+
+    /// Construct a migration/merge certificate bound to its input rows.
+    pub fn migration_certificate(
+        alignment: CrossNamespaceAlignment,
+        source_rows: Vec<CrossNamespaceRow>,
+        target_rows: Vec<CrossNamespaceRow>,
+    ) -> CrossNamespaceMigrationCertificate {
+        CrossNamespaceMigrationCertificate::new(alignment, source_rows, target_rows)
+    }
+}

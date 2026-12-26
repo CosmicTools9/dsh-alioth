@@ -663,7 +663,7 @@ function dubhePreviewMarkup(mode: 'standard' | 'command', name: string, content?
   const command = mode === 'command';
   const sidebar = command
     ? ''
-    : `<aside data-slot="dubhe-sidebar" class="flex w-60 shrink-0 flex-col border-r border-border bg-card">
+    : `<aside data-slot="dubhe-sidebar" class="flex w-[232px] shrink-0 flex-col border-r border-border bg-card">
   <nav class="flex flex-1 flex-col gap-4 overflow-y-auto px-3 py-4">
     <div>
       <div class="px-2 pb-1 text-[10px] font-bold uppercase tracking-[0.06em] text-muted-foreground/60">工作区</div>
@@ -679,7 +679,8 @@ function dubhePreviewMarkup(mode: 'standard' | 'command', name: string, content?
   </nav>
 </aside>`;
   const dock = command
-    ? `<aside data-slot="ai-command-dock" aria-label="AI 指挥 Dock" class="flex w-80 shrink-0 flex-col gap-3 border-l border-border bg-card p-4">
+    ? `<button type="button" aria-controls="ai-command-dock" class="fixed right-4 top-20 z-40 flex h-12 shrink-0 items-center justify-center whitespace-nowrap rounded-full bg-primary px-4 text-sm font-medium text-primary-foreground shadow-lg">AI 指挥</button>
+<aside id="ai-command-dock" data-slot="ai-command-dock" aria-label="AI 指挥 Dock" aria-hidden="true" class="fixed bottom-4 right-4 top-36 z-40 hidden w-[360px] max-w-[calc(100vw-2rem)] flex-col gap-3 overflow-hidden rounded-[10px] border border-border bg-card p-4 shadow-2xl">
   <div class="text-sm font-semibold">AI 指挥</div>
   <div class="rounded-md border border-input bg-background p-3 text-sm text-muted-foreground" style="min-height:8rem">向 DubheAgent 下达指挥…</div>
   <div class="rounded-md bg-primary px-4 py-2 text-center text-sm font-medium text-primary-foreground">执行指挥</div>
@@ -688,11 +689,11 @@ function dubhePreviewMarkup(mode: 'standard' | 'command', name: string, content?
   return `<div class="flex h-screen min-h-0 w-full bg-background text-foreground" data-dubhe-mode="${mode}">
 ${sidebar}
   <div class="flex min-w-0 flex-1 flex-col overflow-hidden">
-    <header class="flex h-14 shrink-0 items-center justify-between border-b border-border bg-background px-5">
+    <header class="flex h-[72px] shrink-0 items-center justify-between border-b border-border bg-background px-5">
       <span class="truncate text-sm font-semibold">${escapeHtml(name)}</span>
       <span class="text-xs text-muted-foreground">DubheAgent</span>
     </header>
-    <main class="flex min-h-0 flex-1 overflow-hidden bg-muted/30">
+    <main class="flex min-w-0 flex-1 flex-col overflow-hidden bg-muted/30">
       <div class="flex-1 p-6">${content ?? '<div class="rounded-xl border border-border bg-card p-5 text-sm text-muted-foreground">工作区内容区</div>'}</div>
     </main>
   </div>

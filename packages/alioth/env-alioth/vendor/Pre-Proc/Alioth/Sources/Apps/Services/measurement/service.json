@@ -68,7 +68,7 @@
             "json_path": "formatter"
           }
         ],
-        "inherits": "zc_id_unit",
+        "inherits": ["zc_ad_scalar", "zc_id_object"],
         "name": "MeasurementUnit",
         "notes": "量纲单位，按 dimension 路由到 zc_id_unit-{dimension} 叶表；市制需要扩展 system enum 或作为独立分类处理",
         "relationships": [],
@@ -130,7 +130,7 @@
             "json_path": "uncertainty"
           }
         ],
-        "inherits": "zc_id_rate",
+        "inherits": "zc_id_eval-calculable",
         "name": "UnitConversionRate",
         "notes": "原型中的 unit.mult（相对于基本单位的乘数）通过 left→base 单位的 Rate 记录表达",
         "relationships": [
@@ -206,7 +206,7 @@
             "json_path": "source_fk_source"
           }
         ],
-        "inherits": "zc_ad_scalar",
+        "inherits": "zc_id_rate",
         "name": "ExchangeRate",
         "notes": "货币汇率配对：原型 rate.bidPrice/askPrice 分别映射到 multiply/division",
         "relationships": [
@@ -279,7 +279,116 @@
     "measurement.unit.updated",
     "measurement.rate.updated"
   ],
-  "services": [],
+  "services": [
+    {
+      "endpoint": "GET /service/measurement/exchange-rates",
+      "purpose": "/service/measurement/exchange-rates"
+    },
+    {
+      "endpoint": "POST /service/measurement/exchange-rates",
+      "purpose": "/service/measurement/exchange-rates"
+    },
+    {
+      "endpoint": "GET /service/measurement/exchange-rates/{id}",
+      "purpose": "/service/measurement/exchange-rates/{id}"
+    },
+    {
+      "endpoint": "PUT /service/measurement/exchange-rates/{id}",
+      "purpose": "/service/measurement/exchange-rates/{id}"
+    },
+    {
+      "endpoint": "DELETE /service/measurement/exchange-rates/{id}",
+      "purpose": "/service/measurement/exchange-rates/{id}"
+    },
+    {
+      "endpoint": "GET /service/measurement/scalars/{id}",
+      "purpose": "/service/measurement/scalars/{id}"
+    },
+    {
+      "endpoint": "PUT /service/measurement/scalars/{id}",
+      "purpose": "/service/measurement/scalars/{id}"
+    },
+    {
+      "endpoint": "DELETE /service/measurement/scalars/{id}",
+      "purpose": "/service/measurement/scalars/{id}"
+    },
+    {
+      "endpoint": "GET /service/measurement/scalars",
+      "purpose": "/service/measurement/scalars"
+    },
+    {
+      "endpoint": "POST /service/measurement/scalars",
+      "purpose": "/service/measurement/scalars"
+    },
+    {
+      "endpoint": "GET /service/measurement/units/{id}/detail",
+      "purpose": "/service/measurement/units/{id}/detail"
+    },
+    {
+      "endpoint": "GET /service/measurement/units/{id}",
+      "purpose": "/service/measurement/units/{id}"
+    },
+    {
+      "endpoint": "PUT /service/measurement/units/{id}",
+      "purpose": "/service/measurement/units/{id}"
+    },
+    {
+      "endpoint": "DELETE /service/measurement/units/{id}",
+      "purpose": "/service/measurement/units/{id}"
+    },
+    {
+      "endpoint": "GET /service/measurement/units/dimensions",
+      "purpose": "/service/measurement/units/dimensions"
+    },
+    {
+      "endpoint": "GET /service/measurement/units",
+      "purpose": "/service/measurement/units"
+    },
+    {
+      "endpoint": "POST /service/measurement/units",
+      "purpose": "/service/measurement/units"
+    },
+    {
+      "endpoint": "GET /service/measurement/conversion-rates",
+      "purpose": "/service/measurement/conversion-rates"
+    },
+    {
+      "endpoint": "POST /service/measurement/conversion-rates",
+      "purpose": "/service/measurement/conversion-rates"
+    },
+    {
+      "endpoint": "GET /service/measurement/conversion-rates/{id}",
+      "purpose": "/service/measurement/conversion-rates/{id}"
+    },
+    {
+      "endpoint": "PUT /service/measurement/conversion-rates/{id}",
+      "purpose": "/service/measurement/conversion-rates/{id}"
+    },
+    {
+      "endpoint": "DELETE /service/measurement/conversion-rates/{id}",
+      "purpose": "/service/measurement/conversion-rates/{id}"
+    },
+    {
+      "endpoint": "DELETE /service/measurement/conversion-rates/batch",
+      "purpose": "/service/measurement/conversion-rates/batch"
+    },
+    {
+      "endpoint": "GET /service/measurement/evaluation/formulas",
+      "purpose": "评估公式清单（生效窗口内）"
+    },
+    {
+      "endpoint": "POST /service/measurement/evaluation/evaluations",
+      "purpose": "按公式求值并写入战术效果值"
+    },
+    {
+      "endpoint": "GET /service/measurement/evaluation/evaluations/{id}",
+      "purpose": "按 id 读回战术效果值（需 effect 参数）"
+    },
+    {
+      "endpoint": "GET /service/measurement/evaluation/effect-summary",
+      "purpose": "/service/measurement/evaluation/effect-summary"
+    }
+  ],
   "subscribes": [],
   "version": "0.1.0"
 }

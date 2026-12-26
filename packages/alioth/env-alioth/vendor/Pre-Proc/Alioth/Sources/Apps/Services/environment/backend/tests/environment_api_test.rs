@@ -115,6 +115,7 @@ async fn environment_seed_and_stats() {
             filter_value: None,
             sort_field: None,
             sort_order: None,
+            search: None,
         })
         .await
         .unwrap();
@@ -211,6 +212,7 @@ async fn environment_list_filters_out_language_records() {
             filter_value: None,
             sort_field: None,
             sort_order: None,
+            search: None,
         })
         .await
         .unwrap();

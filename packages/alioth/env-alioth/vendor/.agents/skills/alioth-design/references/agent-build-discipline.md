@@ -118,6 +118,7 @@ bun scripts/prototype-blueprint.ts check Pre-Proc/{ns}/Prototypes/Modules/{m}/ll
 
 交付报告行格式（机器不可检，保留提示词约束）：`问题 | 根因 | 修复 | 验证命令 + rc`；
 本轮不修的项 MUST 附决策单选项，禁止只写「剩余 N 项」。「已修复?」的正确答案 = 下表命令**当前**输出，不是上一轮记忆。
+**实现驱动变更（MUST，`DESIGN_CONTRACT_SPEC` DC-9.3/DC-9.4）**：修改 `frontend/src` 的可感知 UI/交互/字段/指标/审计源后，同一变更/交付闭环内反向同步原型源（`llm-tsx`/共享组件）并由 `prototype-tool.js build` 重建新版本原型（或给出纯逻辑/无呈现影响证明）；设计报告（`evidence_kind=design`）与实现证据（`evidence_kind=implementation`，真实前端运行面）分开保存，`check-prototype-drift` 的 `comparable:false` / `audit-field-coverage` 的 `skipped` 只能记 `Not verified / N/A(不可比)`，不得写成通过。详见 `.omp/rules/frontend-visual-verify.md` 与原规则。
 
 链路残留扫描（取本链路实际产出的最小判据，全绿才算闭合）：
 
@@ -139,3 +140,5 @@ bun scripts/prototype-blueprint.ts check Pre-Proc/{ns}/Prototypes/Modules/{m}/ll
 - [ ] 未手改构建产物（产物一律由源重建）
 - [ ] 方案步只写其声明的方案产物；落地写全部在 apply 步
 - [ ] 改已有 Module 前跑过 `prototype-blueprint.ts check`，并处理 PB1–PB3（或记录为未覆盖）
+- [ ] 实现驱动可感知变更：已反向同步原型源并重建（或显式给出无呈现影响证明）；未把旧原型报告当实现证据（DC-9）
+- [ ] 证据分层已注明：设计报告 `evidence_kind=design` / 实现证据 `evidence_kind=implementation`（真实前端运行面）；skipped/`comparable:false` 已记 `Not verified`

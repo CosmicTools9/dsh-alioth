@@ -61,7 +61,9 @@ tracks:
             args: ["scripts/check/check-prototype-render.ts", "--changed", "--fail"]
             timeout_sec: 300
 source:
-  content_sha256: 8ef534835388c7535a926905745c7ada3dfce77e01d56336f39e4a2f3a23272a
+  content_sha256: 5c0e7e786371de665fa18ab9e0f899d0483148048113e9b31735dc4f63c5abe4
+  # 2026-12-26 重记：SKILL.md 绑定宿主设计规约、写准 Block 预览壳分派与预检契约
+  #   （change bind-host-design-specs-to-prototypes）；SKILL version 0.8 → 0.9
   # 2026-12-22 typed 内容修复（change fix-skill-adapter-config-drift；SKILL.md 未动，content_sha256 值不变）：
   #   step 1.1 gate `check-block-json.ts --only` → `--scope`——检查层基座对 `--only` 无条件抛错
   #   （scripts/check/lib/check-interface.ts，2026-10-04 收敛），该 gate 自写入后从未通过

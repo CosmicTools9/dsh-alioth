@@ -1,0 +1,31 @@
+[package]
+name = "alioth-service-exchange-spacetime"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+
+[dependencies]
+actix-web = { workspace = true }
+sqlx = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+chrono = { workspace = true }
+async-trait = { workspace = true }
+common = { path = "../../../../../../../Framework/backend/common" }
+# canonical 常量/宏的唯一来源（Task 1 Wave B1：跨 crate 单源，禁 per-crate 文本副本）
+alioth-service-exchange-ingest = { path = "../../exchange-ingest/backend" }
+# ext_cta_source 夹具自愈（change migrate-extraction-store-to-ext-adapter）
+alioth-service-exchange-source = { path = "../../exchange-source/backend" }
+ontology-binding = { path = "../../../../../../../Framework/backend/ontology-binding" }
+crud = { path = "../../../../../../../Framework/backend/crud" }
+
+log = { workspace = true }
+
+[lib]
+name = "alioth_service_exchange_spacetime"
+path = "src/lib.rs"
+crate-type = ["lib"]
+
+[dev-dependencies]
+tokio = { workspace = true }
