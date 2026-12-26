@@ -252,6 +252,11 @@
   - 未修复基线（`--memory=2g --memory-swap=2g`）：**12.5s 即被内核 OOM SIGKILL（exit 137）**，`BUILD_OK` 从未输出。
   - 修复后 `--memory=2g`（默认 `node` uid=1000 用户、非 root）：**rc=0，85.9s 建完 15,678 条索引，`maxRSS=447MB`，cgroup `memory.peak=0.534GiB`（约 547MB），`memory.events` 的 `oom=0 oom_kill=0`**；二次打开缓存命中 `93ms` 返回，`maxRSS` 稳定。
   - 修复后 **`--memory=1g`（仅给 1GB 内存硬上限）**：**rc=0，84.7s 建完，`maxRSS=409MB`，cgroup `memory.peak=0.392GiB`（约 401MB），`oom_kill=0`**；5 个检索探针全部在 15–47ms 返回。
+  - 最终修订版（`maxChars` 字符截断 + `fingerprint` 缓存指纹 + Dockerfile ENV 持久卷缓存路径）在 **`--memory=1g` + `/data` 真实命名卷拓扑**下三连续进程复测：
+    ① 首次冷建索引 **48.2s**、`maxRSS=421MB`、cgroup 峰值 **`0.527GiB`**、`oomKill=0`，模型权重落盘 `/data/alioth/embedding-cache`（属主 `node:node`），`meta.json` 含完整指纹；
+    ② 人为抹掉 `meta.json` 的 `fingerprint` 模拟旧版无指纹缓存 → **自动重建（42.4s）** 并写回指纹（不会拿旧 fp32 向量给新 q8 查询用），`maxRSS=397MB`；
+    ③ 第三次进程直接命中磁盘缓存 → **耗时 <0.1s**、`maxRSS=230MB`，两次检索 top-1 与新描述示例逐字一致（`采购申请 → zc_id_appr-purchase(审批-采购申请)`、`inventory balance → zc_id_stus-inventory(状态-库存)`）。
+    （注：曾误把卷直接挂到镜像内尚不存在的 `/data/alioth` 子目录导致 Docker 创建 root 属主挂载点 EACCES——按真实 `VOLUME ["/data"]` 整卷挂载即正常；`Dockerfile` 的 `chown -R node:node /data` 保证 `/data` 可写。）
 
 #### 2. 守卫 `repair-wall` 自恢复治理
 
