@@ -229,7 +229,35 @@
     * 首轮与次轮预置输入为 `app.json`（声明模块）与单个 `module.tsx`（设备列表组件）作为 App 组装输入；App 壳 `app.tsx`、构建产物、方向批准、后端代码均为模型/工具现生成。
     * `alioth_sources_scaffold` 要求目标实体表为**无子表叶表**：对 `isahl.zc_id_device`（8 个继承子表）报 `ParentTableEntity` 属上游本体硬门禁，换真叶表即成功。
     * `prototype-tool.js` `preCheckApp` 用字符串包含判定：`embedded={true}` 与 `navGroups=` 必须字面存在，JSX 简写 `<ModuleLayout embedded />` 会被拒。
-    * **`alioth_schema_semantic_search` 容器 OOM 风险（未修，需后续专项）**：首轮调用该工具导致 Node RSS 峰值达 ~11.78GB（cgroup `memory.peak=11783446528`、
-      `memory.events oom_kill=1`），进程被内核 SIGKILL（headless exit 137）。容器内做应用生成应避免调用该工具或另行治理其内存上界。
-    * 守卫 `repair-wall` 对同工具重复错误签名会升级并拒绝后续调用（含 `wait_agent`/部分元工具）；`bash` 在非白名单步骤或 Landlock 沙箱外路径访问会被守卫拦截——
-      干净会话+明确参数下全流程 2 分钟内一次跑通，而陷入 `repair-wall` 后模型难以自行脱困，后续可评估对只读元工具豁免的收敛策略。
+    * ~~`alioth_schema_semantic_search` 容器 OOM 风险~~ 与 ~~守卫 `repair-wall` 难自恢复~~：**两项均已于 2026-12-26 后续收口修复并完成容器实测**（见下节实测证据），原「避免调用语义搜索 / 换干净会话脱困」规避建议作废。
+      预期保留的策略约束不变：`bash` 在步骤工具面白名单外或 Landlock 沙箱外路径访问仍会被对应守卫规则拒绝。
+
+### 语义搜索 OOM 与修复墙自恢复治理实测（2026-12-26 风险收口）
+
+#### 1. `alioth_schema_semantic_search` OOM 根因与修复
+
+- 根因（`tool-alioth-meta/src/embedding.ts` 原实现）：对约 1.57 万条实体+字段词条只调用**一次** `embedder.embed(texts)`，内部将全部词条原样传给单次 `extract([...texts], { pooling: 'mean', normalize: false })`（`dtype: 'fp32'`），ONNX 在单巨批上做最长句填充并物化注意力分数矩阵，单批激活内存即达十余 GB。另有 3 个伴随问题：
+  ① 每次工具调用 `new TransformersEmbedder()` 都新建一个 `pipeline` 并重新加载 ONNX session（缓存命中后的每次查询也重载模型）；
+  ② 默认 `cacheDir` 落在包目录 `node_modules/.../.cache`，镜像内属 root，而运行身份是 `node`(uid=1000)；
+  ③ `ensureSemanticIndex` 先写 `meta.json` 再写向量文件，崩溃可留下「元数据有效但向量半写」坏缓存；`DSH_EMBEDDING_MODEL` 改变时缓存 `model` 标签硬编码默认值导致跨模型误命中。
+- 修复后行为：
+  - `TransformersEmbedder` 固定按 `batchSize`（默认 16，`DSH_EMBEDDING_BATCH_SIZE` 可调）切批 + `truncation: true, max_length: 128`（`DSH_EMBEDDING_MAX_LENGTH` 可调）执行 ONNX；
+    所有批在同一共享 session 上经 promise 链**串行**执行，并发调用也不会叠批；默认 `dtype: 'q8'`（量化模型 24MB vs fp32 95MB，若镜像/本地只有 `model.onnx` 自动回退一次 `fp32`；`DSH_EMBEDDING_DTYPE` 可覆盖）。
+  - ONNX session 按 `(model, endpoint, dtype, cacheDir)` 进程内复用；`cacheDir` 默认 `~/.cache/dsh-alioth-embeddings`（`DSH_EMBEDDING_CACHE_DIR` 可覆盖，`pipeline` 传 `cache_dir`）。
+  - 缓存 `model` 标签取 `embedder.model`；读缓存校验 `entries.length` 与 `vectors.bin` 字节数严格匹配；写入采用 `.tmp` + `rename` 且 `meta.json` 最后落盘；并发 miss 构建经 `inFlightBuilds` 去重共享同一 Promise；检索用有界 top-K 插入替代每次分配+排序 1.5 万个对象。
+- 容器 A/B 实测（同一干净镜像 `dsh-alioth:align-e2e`，真实模型 `Xenova/bge-small-zh-v1.5` 实时下载，真实 `aliothstudio_dev` 的 **15,678 条词条**，空 `dataRoot` 从零建索引）：
+  - 未修复基线（`--memory=2g --memory-swap=2g`）：**12.5s 即被内核 OOM SIGKILL（exit 137）**，`BUILD_OK` 从未输出。
+  - 修复后 `--memory=2g`（默认 `node` uid=1000 用户、非 root）：**rc=0，85.9s 建完 15,678 条索引，`maxRSS=447MB`，cgroup `memory.peak=0.534GiB`（约 547MB），`memory.events` 的 `oom=0 oom_kill=0`**；二次打开缓存命中 `93ms` 返回，`maxRSS` 稳定。
+  - 修复后 **`--memory=1g`（仅给 1GB 内存硬上限）**：**rc=0，84.7s 建完，`maxRSS=409MB`，cgroup `memory.peak=0.392GiB`（约 401MB），`oom_kill=0`**；5 个检索探针全部在 15–47ms 返回。
+
+#### 2. 守卫 `repair-wall` 自恢复治理
+
+- 根因（`guard-alioth/src/index.ts` + `RetryBudget.decide()`）：
+  ① 第 2 次同错误签名时 `decide()` 返回 `trim-retry`，守卫却把它当作「下一次调用前置拒绝」，且返回文案谎称「上下文已裁剪」（宿主上下文根本未裁剪）；`decide()` 是纯查询不清零，一旦进入 `trim-retry`/`escalate` 状态，整个 turn（直到用户再发消息）拒绝包括 `read`/`write`/`alioth_workflow_*` 在内的**全部工具**；
+  ② 守卫自己的拒绝结果（`tool/result` `isError=true` 且正文带 `[rule:repair-wall]` / `[rule:tool-outside-declared-surface]` 等规则码）又回流 `recordError`，守卫拒绝自我喂养错误预算形成永久死锁；
+  ③ 错误签名仅按 `tool:ruleId` 聚合不看参数差异，不同修复尝试只要撞同一规则码 3 次即全局锁死。
+- 修复后语义（对齐上游 `retry_budget.rs` 的豁免表与「只阻断同构重试、汇报交还人工」本意）：
+  - **只精确拦截两类特定调用**（拒绝信封 `ruleId=repair-wall`，带 `repairClass=retryable`）：连续重复同一 `(tool, args)` 达到 `maxRepeatCall`（默认 3，ping-pong）；以及**完全相同 `(tool, args)` 已真实失败 ≥ max(2, maxRepeatError-1) 次**后的原样重发。改参数或换工具在**同一 turn 内立即放行**，不重建会话也不清空产物。
+  - **第 2 次 / 第 N 次同错误签名改为 `agent/pre-step` 一次性文本引导**：由 `RetryBudget.takeWallSignals()` 按阈值抽取并消费（同一阈值只触发一次，绝不每步重发）；第 2 次提示「禁止原样重发、读证据换方法」，第 3 次提示「停止同构重试、必要时向用户汇报根因并结束本轮等待人工（可用 `ask_user_question`）」。不再做任何未实际执行的「已裁剪上下文」虚假声明。
+  - **结构化拒绝身份切断自反馈**：守卫拒绝统一返回 `ToolGuardDenial` 结构体 `{ reason, info: { name: 'GuardDenial', code: 'ALIOTH_GUARD_DENIAL', reason: ruleId } }`（宿主 `tools.guard` 官方契约，写入 `tool/result.error.code`）；`shouldCountToolFailure` 据此豁免守卫拒绝，同时按上游豁免 `ABORTED`/`ABORTED_BEFORE_DISPATCH` 中断、`meta.failure_kind === 'navigation_miss'`、只读工具 `ENOENT` 导航 miss、以及任何 `GUARD_RULE_IDS` 规则码信封。`callToolNames`/`callToolArgs` 有界（1024 条 FIFO），`RetryBudget` 内部签名统计表亦全部有界。
+- 回归证据：三包（guard/skill/tool-alioth-meta）新增 8 个针对性单测覆盖：不同参数同根因错误第 3 次仍放行 `read`/`write`/`workflow`、非连续原样重发第 2 次失败后精确拦截、连续 ping-pong 拦截后同 turn 换参数立即恢复、守卫拒绝码/`ABORTED`/`ENOENT` 豁免不计入预算、一次性 `takeWallSignals` 消费不重复、16 条切批 + `max_length` 截断、并发 `embed` 串行不叠批、并发缓存 miss 仅 embed 一次、损坏 `vectors.bin` 自动重建。

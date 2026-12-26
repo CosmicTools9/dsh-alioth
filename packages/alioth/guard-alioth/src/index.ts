@@ -11,9 +11,12 @@
  *    - plan 写面收窄——plan 步的写入必须命中该步 `output_glob`；
  *    - 读围栏——读类调用的路径必须落在 `Pre-Proc/{ns}/` 或模型源目录内（`readFence`）。
  *    无 ns 可解析（headless / 未选工作区）时**不猜**：放行并留一条显式降级证据。
- * 2. 修复墙：`RetryBudget` 记调用/错误签名（调用签名在裁决内、错误签名在
- *    `session/event` 的 tool/result 观察面），三档动作（trim-retry / escalate /
- *    terminate）收敛为「下一次调用前置拒绝」+ 带规则码前缀的纠正反馈。
+ * 2. 修复墙（自恢复口径）：`RetryBudget` 记调用/错误签名（调用签名在裁决内、错误签名在
+ *    `session/event` 的 tool/result 观察面）。守卫前置只拒绝「连续重复同一调用」（ping-pong）
+ *    与「已失败过 N 次的完全相同参数调用」两种特定调用，拒绝结果带 `ALIOTH_GUARD_DENIAL`
+ *    结构化 code 不再回喂错误计数；第 2 次 / 第 maxRepeatError 次同错误签名改为在
+ *    `agent/pre-step` 注入一次性换方法/汇报阻塞提示。绝不因某工具反复失败而全局锁死
+ *    read/write/workflow 等所有工具的下一步（原实现 trim-retry 即拒一切且文案谎称已裁剪）。
  * 3. `agent/pre-step`：闭环证据追问（上限 1 次/turn，与澄清提问/终态汇报互斥）与
  *    turn 预算超限后的下一步阻断（`reject`，原因带规则码前缀）。
  *
@@ -33,8 +36,8 @@ import { Context } from '@deepseek-ai/cordis'
 import z from '@deepseek-ai/schemastery'
 import { createUserMessage } from '@deepseek-ai/dsh-llm'
 import type { Session } from '@deepseek-ai/dsh-session'
-import type { ToolExecution } from '@deepseek-ai/dsh-tools'
-import { RetryBudget, type RetryDecision } from '@dsh-alioth/skill-alioth'
+import type { ToolExecution, ToolGuardDenial } from '@deepseek-ai/dsh-tools'
+import { MAX_REPEAT_CALL, MAX_REPEAT_ERROR, RetryBudget, ruleIdFromError } from '@dsh-alioth/skill-alioth'
 import type { PriceTable, UsageSummary } from '@dsh-alioth/verify-alioth'
 import { SessionLedger, type TurnViolation } from './ledger.ts'
 import { AccountMeter, type MeteringSink } from './metering.ts'
@@ -177,37 +180,46 @@ declare module '@deepseek-ai/cordis' {
   }
 }
 
-/** 修复墙三档动作 → 纠正反馈文本（规则码前缀 + 明确的下一步）。 */
-function wallFeedback(
-  decision: Exclude<RetryDecision, 'allow'>,
-  tool: string,
-  target: string,
-): string {
-  if (decision === 'terminate') {
+/** 守卫拒绝结果的结构化错误 code：使 `session/event` 观察面 100% 区分「守卫拦截」与「工具真实执行失败」。 */
+export const GUARD_DENIAL_CODE = 'ALIOTH_GUARD_DENIAL'
+
+const GUARD_RULE_ID_SET = new Set<string>(Object.values(GUARD_RULE_IDS))
+const NAVIGATION_MISS_TOOLS = new Set(['read', 'read_file', 'glob', 'grep', 'search_files', 'ls', 'list_dir'])
+
+function denyWithReason(reason: string, ruleId: string): ToolGuardDenial {
+  return { reason, info: { name: 'GuardDenial', code: GUARD_DENIAL_CODE, reason: ruleId } }
+}
+
+/** 修复墙特定调用拒绝 → 纠正反馈文本（只拒绝这一条特定调用，不锁死后续其它工具）。 */
+function wallFeedback(kind: 'loop' | 'repeat-failed', tool: string, target: string, failures?: number): string {
+  if (kind === 'loop') {
     return guardFeedback({
       ruleId: GUARD_RULE_IDS.repairWall,
-      repairClass: 'not-fixable',
-      message: `检测到重复调用死循环：${tool} 的同一调用签名已连续重复达到上限`,
-      action: '停止重复该调用：改变参数或换工具；确认无法推进时转人工',
-      evidence: target,
-    })
-  }
-  if (decision === 'escalate') {
-    return guardFeedback({
-      ruleId: GUARD_RULE_IDS.repairWall,
-      repairClass: 'not-fixable',
-      message: `已达修复墙：同一错误签名重复达到上限（${tool}）`,
-      action: '停止自动修复：列出未完成项与阻塞点转人工',
+      repairClass: 'retryable',
+      message: `检测到重复调用死循环：${tool} 的同一参数调用已连续重复达到上限（本条重复调用已拦截）`,
+      action: '仅本条重复调用被拒：请立即换不同参数或换其它工具（如 read/write/alioth_workflow_step）继续推进，本 turn 不会被锁死',
       evidence: target,
     })
   }
   return guardFeedback({
     ruleId: GUARD_RULE_IDS.repairWall,
     repairClass: 'retryable',
-    message: `上下文已裁剪：${tool} 的同一错误签名已重复出现`,
-    action: '重读该错误的完整文本，换策略后再试；同一路径连续失败即触发裁剪重试',
+    message: `${tool} 的完全相同参数调用已真实失败 ${String(failures ?? 2)} 次，禁止原样重复发送`,
+    action: '本条原样重发被拒：请修改参数或换用其它工具/方法（可先 read/读证据定位根因），其余工具调用不受影响',
     evidence: target,
   })
+}
+
+/** 判断一条工具失败结果是否应计入错误签名修复墙（对齐上游豁免 guard 拒绝 / interrupted / navigation_miss）。 */
+function shouldCountToolFailure(tool: string, text: string, errorCode: string | undefined, meta: unknown): boolean {
+  if (errorCode === GUARD_DENIAL_CODE || errorCode === 'ABORTED' || errorCode === 'ABORTED_BEFORE_DISPATCH') return false
+  if (typeof meta === 'object' && meta !== null && (meta as { failure_kind?: unknown }).failure_kind === 'navigation_miss') return false
+  if (errorCode === 'ENOENT' && NAVIGATION_MISS_TOOLS.has(tool)) return false
+  if (text.startsWith('Error: tool call aborted')) return false
+  const ruleId = ruleIdFromError(text)
+  // 任何守卫自身策略拒绝（工具面/写沙箱/读围栏/修复墙等）都不是被守卫工具的真实执行缺陷，不喂修复墙。
+  if (ruleId !== null && GUARD_RULE_ID_SET.has(ruleId)) return false
+  return true
 }
 
 export function apply(ctx: Context, config: Config): void {
@@ -328,6 +340,20 @@ export function apply(ctx: Context, config: Config): void {
   void ctx.aliothEnv.ready().then(env => { modelDirCache = env.modelDir }, () => {})
   const sessionNamespace = new Map<string, string>()
   const callToolNames = new Map<string, string>()
+  const callToolArgs = new Map<string, unknown>()
+  const MAX_TRACKED_CALL_IDS = 1024
+
+  function rememberCall(callId: string, name: string, args: unknown): void {
+    if (!callToolNames.has(callId) && callToolNames.size >= MAX_TRACKED_CALL_IDS) {
+      const oldest = callToolNames.keys().next().value
+      if (oldest !== undefined) {
+        callToolNames.delete(oldest)
+        callToolArgs.delete(oldest)
+      }
+    }
+    callToolNames.set(callId, name)
+    callToolArgs.set(callId, args)
+  }
 
   function budgetFor(sessionId: string): RetryBudget {
     const existing = budgets.get(sessionId)
@@ -394,18 +420,28 @@ export function apply(ctx: Context, config: Config): void {
     }
     if (event.type === 'tool/call') {
       resolver.observeCall(sessionId, event.data.name, parseArguments(event.data.arguments))
-      if (event.data.callId !== undefined) callToolNames.set(String(event.data.callId), event.data.name)
+      if (event.data.callId !== undefined) rememberCall(String(event.data.callId), event.data.name, parseArguments(event.data.arguments))
       if (WORKFLOW_SCOPE_TOOLS.includes(event.data.name)) {
         void resolver.refresh(sessionId)
       }
     }
     if (event.type === 'tool/result') {
-      // 修复墙的错误签名记账（观察面）：判定面在 tools.guard() 里同步 decide。
-      const message = (event.data as { message?: { toolCallId?: string; isError?: boolean; content?: unknown } }).message
+      // 修复墙的错误签名记账（观察面）：只记真实工具执行失败，排除守卫拒绝/中断/只读导航缺路径。
+      const data = event.data as {
+        error?: { code?: string }
+        meta?: unknown
+        message?: { toolCallId?: string; isError?: boolean; content?: unknown }
+      }
+      const message = data.message
       if (message?.isError === true) {
-        const tool = message.toolCallId !== undefined ? callToolNames.get(String(message.toolCallId)) : undefined
+        const callId = message.toolCallId !== undefined ? String(message.toolCallId) : undefined
+        const tool = callId !== undefined ? callToolNames.get(callId) : undefined
         if (tool !== undefined) {
-          budgetFor(sessionId).recordError(tool, errorTextOf(message.content))
+          const text = errorTextOf(message.content)
+          if (shouldCountToolFailure(tool, text, data.error?.code, data.meta)) {
+            const args = callId !== undefined ? callToolArgs.get(callId) : undefined
+            budgetFor(sessionId).recordError(tool, text, args)
+          }
         }
       }
     }
@@ -446,13 +482,14 @@ export function apply(ctx: Context, config: Config): void {
       : `未完成项：${scope.namespace}/${scope.app} 的当前步骤 ${scope.stepId} 仍未通过`
   }
 
-  /** 同步裁决一次工具调用；返回拒绝理由（单行规则信封）或 undefined 放行。 */
-  function adjudicate(exec: ToolExecution): string | undefined {
+  /** 同步裁决一次工具调用；返回拒绝对象（含结构化 code）或 undefined 放行。 */
+  function adjudicate(exec: ToolExecution): ToolGuardDenial | undefined {
+    rememberCall(String(exec.callId), exec.name, exec.arguments)
     // 共享在线空间：完全控制的单次升级在参数层直接拒绝，审批卡不会渲染。
     const escalation = fullAccessVerdict(exec.name, exec.arguments)
     if (!escalation.ok) {
       ctx.logger.warn(`guard-alioth: 拒绝 ${exec.name}（完全控制升级）`)
-      return escalation.reason
+      return denyWithReason(escalation.reason, ruleIdFromError(escalation.reason) ?? GUARD_RULE_IDS.fullAccessEscalation)
     }
     const sessionId = exec.agent === undefined ? null : String(exec.agent.id)
     if (sessionId === null) {
@@ -463,14 +500,23 @@ export function apply(ctx: Context, config: Config): void {
       )
       return undefined
     }
-    // 修复墙记账与判定（同步面）。
+    // 修复墙精确拦截（同步面）：只拦「连续重复同签名」与「已失败 N 次的完全相同参数调用」，
+    // 绝不因错误预算 aggregate 为 trim-retry/escalate 而全局拒绝其它工具（保持自恢复通道畅通）。
     const budget = budgetFor(sessionId)
+    const maxRepeatCall = config.maxRepeatCall ?? MAX_REPEAT_CALL
+    const maxRepeatError = config.maxRepeatError ?? MAX_REPEAT_ERROR
+    if (budget.wouldBeConsecutive(exec.name, exec.arguments) >= maxRepeatCall) {
+      const evidence = `${wallTarget(sessionId)}；触发：同一调用参数连续重复`
+      ctx.logger.warn(`guard-alioth: 修复墙拦截连续重复调用（${exec.name}）`)
+      return denyWithReason(wallFeedback('loop', exec.name, evidence), GUARD_RULE_IDS.repairWall)
+    }
     budget.recordCall(exec.name, exec.arguments)
-    const decision = budget.decide()
-    if (decision !== 'allow') {
-      const evidence = `${wallTarget(sessionId)}；触发：同一调用签名连续重复或同一错误签名达到上限`
-      ctx.logger.warn(`guard-alioth: 修复墙 ${decision}（${exec.name}）`)
-      return wallFeedback(decision, exec.name, evidence)
+    const failures = budget.callFailures(exec.name, exec.arguments)
+    const repeatFailedLimit = Math.max(2, maxRepeatError - 1)
+    if (failures >= repeatFailedLimit) {
+      const evidence = `${wallTarget(sessionId)}；触发：同一参数调用真实失败 ${String(failures)} 次`
+      ctx.logger.warn(`guard-alioth: 修复墙拦截原样重发（${exec.name}，已失败 ${String(failures)} 次）`)
+      return denyWithReason(wallFeedback('repeat-failed', exec.name, evidence, failures), GUARD_RULE_IDS.repairWall)
     }
     const writePath = writePathOf(exec.name, exec.arguments)
     if (writePath === undefined && !enforceToolSurface) {
@@ -491,7 +537,7 @@ export function apply(ctx: Context, config: Config): void {
               const fence = readVerdict(readPaths, namespace, preProcRoot, path.resolve(modelDirCache), contentRoot)
               if (!fence.ok) {
                 ctx.logger.warn(`guard-alioth: 拒绝 ${exec.name}（读围栏）`)
-                return fence.reason
+                return denyWithReason(fence.reason, ruleIdFromError(fence.reason) ?? GUARD_RULE_IDS.readFence)
               }
               return undefined
             }
@@ -516,7 +562,7 @@ export function apply(ctx: Context, config: Config): void {
         const fence = readVerdict(readPaths, scope.namespace, preProcRoot, path.resolve(modelDirCache), contentRoot)
         if (!fence.ok) {
           ctx.logger.warn(`guard-alioth: 拒绝 ${exec.name}（读围栏）`)
-          return fence.reason
+          return denyWithReason(fence.reason, ruleIdFromError(fence.reason) ?? GUARD_RULE_IDS.readFence)
         }
       }
     }
@@ -524,20 +570,20 @@ export function apply(ctx: Context, config: Config): void {
       const verdict = toolSurfaceVerdict(exec.name, scope.allowedTools)
       if (!verdict.ok) {
         ctx.logger.warn(`guard-alioth: 拒绝 ${exec.name}（工具面）`)
-        return verdict.reason
+        return denyWithReason(verdict.reason, ruleIdFromError(verdict.reason) ?? GUARD_RULE_IDS.toolSurface)
       }
     }
     if (writePath !== undefined) {
       const sandbox = sandboxVerdict(writePath, scope.namespace, preProcRoot)
       if (!sandbox.ok) {
         ctx.logger.warn(`guard-alioth: 拒绝 ${exec.name}（写沙箱）`)
-        return sandbox.reason
+        return denyWithReason(sandbox.reason, ruleIdFromError(sandbox.reason) ?? GUARD_RULE_IDS.writeSandbox)
       }
       if (scope.stepId !== null && scope.phase === 'plan') {
         const plan = planWriteVerdict(writePath, scope.namespace, preProcRoot, scope.planWriteGlobs)
         if (!plan.ok) {
           ctx.logger.warn(`guard-alioth: 拒绝 ${exec.name}（plan 写面）`)
-          return plan.reason
+          return denyWithReason(plan.reason, ruleIdFromError(plan.reason) ?? GUARD_RULE_IDS.planWriteScope)
         }
       }
     }
@@ -610,6 +656,17 @@ export function apply(ctx: Context, config: Config): void {
           ctx.logger.info(`guard-alioth: 压缩后确定性重注任务锚（session ${sessionId}）`)
         }
       }
+    }
+    const wallSignals = budgets.get(sessionId)?.takeWallSignals() ?? []
+    if (wallSignals.length > 0) {
+      const lines = wallSignals.slice(0, 2).map(signal => signal.tier === 'escalate'
+        ? `• 已达修复墙阈值（${signal.tool}，同一错误签名第 ${String(signal.count)} 次）：${signal.detail}\n  下一步：停止同构重试；若无新的证据支持新方法，请向用户汇报阻塞根因、已完成产物与证据并结束本轮等待人工指示（可用 ask_user_question 提问）。`
+        : `• 同一错误签名第 ${String(signal.count)} 次出现（${signal.tool}）：${signal.detail}\n  下一步：禁止原样重发相同参数调用（守卫会拦截）；请先读证据定位根因，换不同参数或不同工具/方法推进。`)
+      ctx.logger.info(`guard-alioth: 注入修复墙一次性纠正提示（session ${sessionId}，${String(wallSignals.length)} 条信号）`)
+      messages.push(createUserMessage({
+        content: [{ type: 'text', text: `[修复墙提示（单次注入，不阻断其它工具调用）]\n${lines.join('\n')}` }],
+        source: { kind: 'alioth-guard' },
+      }))
     }
     if (decision.nudge) {
       ledger.markNudged(sessionId, turn)

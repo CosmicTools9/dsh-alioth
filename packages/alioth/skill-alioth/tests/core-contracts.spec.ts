@@ -342,6 +342,30 @@ describe('retry budget', () => {
     expect(errors.decide()).toBe('escalate')
     expect(() => new RetryBudget({ maxRepeatCall: 0 })).toThrow(/integer >= 1/)
   })
+
+  it('emits one-shot wall signals per threshold and tracks exact-call failures by args', () => {
+    const budget = new RetryBudget()
+    budget.recordCall('bash', { cmd: 'a' })
+    expect(budget.wouldBeConsecutive('bash', { cmd: 'a' })).toBe(2)
+    expect(budget.wouldBeConsecutive('bash', { cmd: 'b' })).toBe(1)
+
+    budget.recordError('bash', RULE_ERROR, { cmd: 'a' })
+    expect(budget.callFailures('bash', { cmd: 'a' })).toBe(1)
+    expect(budget.callFailures('bash', { cmd: 'b' })).toBe(0)
+    budget.recordError('bash', RULE_ERROR, { cmd: 'b' })
+    expect(budget.callFailures('bash', { cmd: 'b' })).toBe(1)
+    const first = budget.takeWallSignals()
+    expect(first).toHaveLength(1)
+    expect(first[0]?.tier).toBe('trim')
+    expect(budget.takeWallSignals()).toEqual([]) // consumed once
+
+    budget.recordError('bash', RULE_ERROR, { cmd: 'c' })
+    const second = budget.takeWallSignals()
+    expect(second).toHaveLength(1)
+    expect(second[0]?.tier).toBe('escalate')
+    expect(second[0]?.count).toBe(3)
+    expect(budget.takeWallSignals()).toEqual([])
+  })
 })
 
 describe('adapter tool mapping completeness', () => {

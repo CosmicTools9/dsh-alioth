@@ -34,6 +34,26 @@ export interface RetryBudgetOptions {
   readonly maxRepeatError?: number
 }
 
+/** 一次性阈值信号（`takeWallSignals()` 抽取后即消费，不会在后续每次调用重复触发）。 */
+export interface WallSignal {
+  readonly signature: string
+  readonly count: number
+  readonly tool: string
+  readonly detail: string
+  readonly tier: 'trim' | 'escalate'
+}
+
+/** 签名统计表有界上限（防止长会话错误签名无限增长吃内存）。 */
+const MAX_TRACKED_SIGNATURES = 512
+
+function putBounded<V>(map: Map<string, V>, key: string, value: V, max: number = MAX_TRACKED_SIGNATURES): void {
+  if (!map.has(key) && map.size >= max) {
+    const oldest = map.keys().next().value
+    if (oldest !== undefined) map.delete(oldest)
+  }
+  map.set(key, value)
+}
+
 /** sha256 十六进制前 16 位（上游 `result_digest` 的等价摘要口径）。 */
 function digest(input: string): string {
   return createHash('sha256').update(input, 'utf8').digest('hex').slice(0, 16)
@@ -84,6 +104,9 @@ export class RetryBudget {
   private readonly maxRepeatCall: number
   private readonly maxRepeatError: number
   private readonly errorCounts = new Map<string, number>()
+  private readonly callErrorCounts = new Map<string, number>()
+  private readonly errorMeta = new Map<string, { tool: string; detail: string }>()
+  private readonly signaledTier = new Map<string, number>()
   private lastCallSignature: string | null = null
   private consecutiveCalls = 0
 
@@ -103,15 +126,56 @@ export class RetryBudget {
     }
   }
 
-  /** 登记一次工具失败，返回该签名（规则码优先）的累计次数。 */
-  recordError(tool: string, errorText: string): number {
+  /**
+   * 登记一次真实执行失败的工具结果，返回该签名（规则码优先）的累计次数。
+   * `args` 可选提供时同时登记到「精确调用签名」失败计数，供守卫只拦截原样重发而非全局锁死。
+   */
+  recordError(tool: string, errorText: string, args?: unknown): number {
     const signature = errorSignature(tool, errorText)
     const count = (this.errorCounts.get(signature) ?? 0) + 1
-    this.errorCounts.set(signature, count)
+    putBounded(this.errorCounts, signature, count)
+    const callSig = callSignature(tool, args)
+    putBounded(this.callErrorCounts, callSig, (this.callErrorCounts.get(callSig) ?? 0) + 1, MAX_TRACKED_SIGNATURES * 2)
+    const detail = errorText.replace(/\s+/g, ' ').trim().slice(0, 240)
+    putBounded(this.errorMeta, signature, { tool, detail })
     return count
   }
 
-  /** 当前动作：terminate > escalate > trim-retry > allow（纯查询，不消费计数）。 */
+  /** 若本次调用执行，它将成为连续第几次相同签名调用（1 = 新序列首个）。 */
+  wouldBeConsecutive(tool: string, args: unknown): number {
+    return callSignature(tool, args) === this.lastCallSignature ? this.consecutiveCalls + 1 : 1
+  }
+
+  /** 这一完全相同 `(tool, args)` 调用此前真实失败过的次数。 */
+  callFailures(tool: string, args: unknown): number {
+    return this.callErrorCounts.get(callSignature(tool, args)) ?? 0
+  }
+
+  /**
+   * 抽取自上次调用以来**新跨过**阈值的错误墙信号并标记已消费（纯阈值触发一次，不随重复查询重发）。
+   * - 第 2 次同错误签名 → `trim`（一次性换方法纠正提示；本层不做虚假上下文裁剪声明）；
+   * - 第 `maxRepeatError` 次 → `escalate`（一次性汇报阻塞/转人工引导提示）。
+   */
+  takeWallSignals(): readonly WallSignal[] {
+    const signals: WallSignal[] = []
+    const trimThreshold = Math.min(2, this.maxRepeatError)
+    for (const [signature, count] of this.errorCounts) {
+      const tier = count >= this.maxRepeatError ? 2 : (trimThreshold < this.maxRepeatError && count >= trimThreshold ? 1 : 0)
+      if (tier === 0 || tier <= (this.signaledTier.get(signature) ?? 0)) continue
+      this.signaledTier.set(signature, tier)
+      const meta = this.errorMeta.get(signature)
+      signals.push({
+        signature,
+        count,
+        tool: meta?.tool ?? 'unknown',
+        detail: meta?.detail ?? '',
+        tier: tier === 2 ? 'escalate' : 'trim',
+      })
+    }
+    return signals
+  }
+
+  /** 当前动作：terminate > escalate > trim-retry > allow（纯查询，不消费计数；供单轮聚合视图使用）。 */
   decide(): RetryDecision {
     if (this.consecutiveCalls >= this.maxRepeatCall) return 'terminate'
     let worst = 0

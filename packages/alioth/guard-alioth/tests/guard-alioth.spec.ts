@@ -370,6 +370,84 @@ describe('修复墙', () => {
     expect(ruleIdFromError(terminated)).toBe(guard.GUARD_RULE_IDS.repairWall)
     expect(terminated).toContain('死循环')
   })
+
+  it('连续重复被拒后无需新 turn 立即换参数/换工具即可恢复（无全局锁死）', async () => {
+    const agent = fakeAgent('loop-recover-session')
+    emit('loop-recover-session', 'turn/start', { turn: 1 }, Date.now())
+    await callTool('bash', { command: 'same' }, agent)
+    await callTool('bash', { command: 'same' }, agent)
+    const denied = denyMessage(await callTool('bash', { command: 'same' }, agent))
+    expect(ruleIdFromError(denied)).toBe(guard.GUARD_RULE_IDS.repairWall)
+    // 下一次立即改参数 → 放行（bash 桩自身会抛 FAIL_TEXT，但绝不是修复墙拦截）。
+    const changed = await callTool('bash', { command: 'same --changed' }, agent)
+    expect(changed.isError).toBe(true)
+    expect(changed.error?.message).toContain('fixture 失败')
+    // 换工具（workflow 元工具 / read）立即放行。
+    expect((await callTool('alioth_workflow_step', { namespace: 'Alioth', app: 'plan-app' }, agent)).isError).toBe(false)
+    expect((await callTool('read', { file_path: `${preProcRoot}/Alioth/Sources/a.ts` }, agent)).isError).toBe(false)
+  })
+
+  it('不同参数的同根因错误第 3 次触发一次性 pre-step 提示而非全局锁死；原样重发精确拦截', async () => {
+    const agent = fakeAgent('wall-recover-session')
+    emit('wall-recover-session', 'turn/start', { turn: 1 }, Date.now())
+    const gateErr = 'bun gate exit 1: TS2304 Cannot find name SensorTable'
+    // 三次不同参数的调用、相同错误文本（原实现在第 2 次 trim-retry 就全局拒绝一切工具）。
+    for (let i = 0; i < 3; i += 1) {
+      await callTool('bash', { command: `build --attempt ${i}` }, agent)
+      emit('wall-recover-session', 'tool/result', {
+        message: { toolCallId: `guard-${counter}`, isError: true, content: [{ type: 'text', text: gateErr }] },
+      }, Date.now() + i)
+    }
+
+    // 非连续的原样重发（中间隔了 read）失败满 2 次后，下一次原样重发被精确拦截为 repair-wall。
+    await callTool('read', { file_path: `${preProcRoot}/Alioth/Sources/a.ts` }, agent)
+    await callTool('bash', { command: 'build --attempt 0' }, agent)
+    emit('wall-recover-session', 'tool/result', {
+      message: { toolCallId: `guard-${counter}`, isError: true, content: [{ type: 'text', text: gateErr }] },
+    }, Date.now() + 5)
+    await callTool('read', { file_path: `${preProcRoot}/Alioth/Sources/a.ts` }, agent)
+    const verbatimBlocked = denyMessage(await callTool('bash', { command: 'build --attempt 0' }, agent))
+    expect(ruleIdFromError(verbatimBlocked)).toBe(guard.GUARD_RULE_IDS.repairWall)
+
+    // 任意其它工具、read/write、workflow 元工具仍全部放行（未被锁死）。
+    expect((await callTool('read', { file_path: `${preProcRoot}/Alioth/Sources/a.ts` }, agent)).isError).toBe(false)
+    expect((await callTool('alioth_workflow_step', { namespace: 'Alioth', app: 'plan-app' }, agent)).isError).toBe(false)
+
+    const firstStep = injectedTexts(await stepDecision(agent, 1))
+    expect(firstStep.some(text => text.includes('[修复墙提示') && text.includes('已达修复墙阈值'))).toBe(true)
+    // 一次性提示消费后不再重复注入。
+    const secondStep = injectedTexts(await stepDecision(agent, 1))
+    expect(secondStep.some(text => text.includes('[修复墙提示'))).toBe(false)
+  })
+
+  it('守卫自身策略拒绝、interrupted 中止与 ENOENT 导航 miss 均不喂错误预算', async () => {
+    const agent = fakeAgent('exempt-session')
+    emit('exempt-session', 'turn/start', { turn: 1 }, Date.now())
+    for (let i = 0; i < 5; i += 1) {
+      await callTool('bash', { command: `outside-${i}` }, agent)
+      // 1) 结构化 ALIOTH_GUARD_DENIAL 拒绝码
+      emit('exempt-session', 'tool/result', {
+        message: { toolCallId: `guard-${counter}`, isError: true, content: [{ type: 'text', text: '[rule:repair-wall] denied' }] },
+        error: { name: 'GuardDenial', code: guard.GUARD_DENIAL_CODE, reason: 'repair-wall' },
+      }, Date.now() + i)
+      // 2) ABORTED 中断码（无文本 rule 头）
+      emit('exempt-session', 'tool/result', {
+        message: { toolCallId: `guard-${counter}`, isError: true, content: [{ type: 'text', text: 'Error: tool call aborted' }] },
+        error: { name: 'AbortError', code: 'ABORTED' },
+      }, Date.now() + 10 + i)
+    }
+    // 只读 ENOENT 缺路径 5 次也豁免（navigation_miss 语义）
+    for (let i = 0; i < 5; i += 1) {
+      await callTool('read', { file_path: `missing-${i}.ts` }, agent)
+      emit('exempt-session', 'tool/result', {
+        message: { toolCallId: `guard-${counter}`, isError: true, content: [{ type: 'text', text: `ENOENT: no such file missing-${i}.ts` }] },
+        error: { name: 'Error', code: 'ENOENT' },
+      }, Date.now() + 20 + i)
+    }
+    // 三种豁免源都不应产生修复墙拒绝或 pre-step 修复墙提示。
+    expect((await callTool('write', { file_path: `${preProcRoot}/Alioth/Sources/recover.ts` }, agent)).isError).toBe(false)
+    expect(injectedTexts(await stepDecision(agent, 1)).some(text => text.includes('[修复墙提示'))).toBe(false)
+  })
 })
 
 describe('闭环证据追问', () => {

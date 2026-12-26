@@ -1,10 +1,11 @@
 import { describe, expect, it, beforeAll, afterAll } from 'vitest'
-import { mkdtemp, readFile, rm } from 'node:fs/promises'
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import {
   ensureSemanticIndex,
   entryText,
+  TransformersEmbedder,
   type Embedder,
   type SemanticEntry,
 } from '../src/embedding.ts'
@@ -109,5 +110,82 @@ describe('semantic embedding index', () => {
     expect(embedCalls).toBe(1) // cache hit: no re-embed
     await ensureSemanticIndex(dataRoot, ENTRIES, counting, 'fake-model', true)
     expect(embedCalls).toBe(2) // force: re-embed regardless of the cache
+  })
+
+  it('concurrent cache-miss builds share one in-flight embedding run', async () => {
+    let embedCalls = 0
+    const counting: Embedder = {
+      model: 'concurrent-model',
+      embed: async texts => {
+        embedCalls += 1
+        await new Promise(resolve => setTimeout(resolve, 20))
+        return new FakeEmbedder().embed(texts)
+      },
+    }
+    const [a, b] = await Promise.all([
+      ensureSemanticIndex(dataRoot, ENTRIES, counting, undefined, false),
+      ensureSemanticIndex(dataRoot, ENTRIES, counting, undefined, false),
+    ])
+    expect(a.meta.model).toBe('concurrent-model')
+    expect(b.meta.model).toBe('concurrent-model')
+    expect(embedCalls).toBe(1)
+  })
+
+  it('rebuilds when cached vectors.bin byte length is corrupt instead of throwing', async () => {
+    await ensureSemanticIndex(dataRoot, ENTRIES, new FakeEmbedder(), 'fake-model')
+    const meta = JSON.parse(await readFile(path.join(dataRoot, 'semantic', 'meta.json'), 'utf8')) as { entriesHash: string }
+    await writeFile(path.join(dataRoot, 'semantic', 'vectors.bin'), Buffer.alloc(8)) // truncated/corrupt
+    const rebuilt = await ensureSemanticIndex(dataRoot, ENTRIES, new FakeEmbedder(), 'fake-model')
+    expect(rebuilt.meta.entriesHash).toBe(meta.entriesHash)
+    expect(rebuilt.vectors.length).toBe(ENTRIES.length * rebuilt.meta.dimension)
+    expect((await rebuilt.search('库存', 2)).length).toBe(2)
+  })
+})
+
+describe('TransformersEmbedder memory bounding', () => {
+  it('chunks large text sets into bounded batches with token-length truncation', async () => {
+    const calls: Array<{ size: number; maxLength: number; truncation: boolean }> = []
+    const model = `fake-chunk-model-${Date.now()}`
+    const embedder = new TransformersEmbedder(model, 'https://example.invalid', {
+      batchSize: 16,
+      maxLength: 64,
+      extractor: async (texts, opts) => {
+        calls.push({ size: texts.length, maxLength: opts.max_length, truncation: opts.truncation })
+        const data = new Float32Array(texts.length * 4)
+        for (let i = 0; i < texts.length; i++) data[i * 4] = (texts[i]?.length ?? 1) + 1
+        return { data, dims: [texts.length, 4] }
+      },
+    })
+    expect(embedder.model).toBe(model)
+    const texts = Array.from({ length: 1000 }, (_, i) => `term-${i}`)
+    const vectors = await embedder.embed(texts)
+    expect(vectors).toHaveLength(1000)
+    expect(calls.length).toBe(Math.ceil(1000 / 16))
+    expect(calls.every(call => call.size <= 16 && call.maxLength === 64 && call.truncation)).toBe(true)
+    const norm = Math.sqrt(vectors[0]!.reduce((sum, v) => sum + v * v, 0))
+    expect(norm).toBeCloseTo(1, 6)
+    expect(await embedder.embed([])).toEqual([])
+  })
+
+  it('serializes concurrent embed() calls so ONNX batches never overlap', async () => {
+    let active = 0
+    let maxActive = 0
+    const embedder = new TransformersEmbedder(`fake-serial-model-${Date.now()}`, 'https://example.invalid', {
+      batchSize: 8,
+      extractor: async texts => {
+        active += 1
+        maxActive = Math.max(maxActive, active)
+        await new Promise(resolve => setTimeout(resolve, 5))
+        active -= 1
+        const data = new Float32Array(texts.length * 2).fill(1)
+        return { data, dims: [texts.length, 2] }
+      },
+    })
+    const a = Array.from({ length: 24 }, (_, i) => `a-${i}`)
+    const b = Array.from({ length: 24 }, (_, i) => `b-${i}`)
+    const [va, vb] = await Promise.all([embedder.embed(a), embedder.embed(b)])
+    expect(va).toHaveLength(24)
+    expect(vb).toHaveLength(24)
+    expect(maxActive).toBe(1)
   })
 })

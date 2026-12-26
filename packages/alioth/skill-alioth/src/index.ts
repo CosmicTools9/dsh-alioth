@@ -98,6 +98,7 @@ export {
   errorSignature,
   type RetryBudgetOptions,
   type RetryDecision,
+  type WallSignal,
 } from './retry-budget.ts'
 export {
   createProgramRunner,
