@@ -60,6 +60,23 @@ for (const key of required) {
     errors.push(`缺少必填字段: ${key}`);
   }
 }
+// module.json#names（多语显示名）：可选；存在时形状 + zh-CN 与 name 单源同值
+if (type === 'module' && conf.names !== undefined) {
+  if (typeof conf.names !== 'object' || conf.names === null || Array.isArray(conf.names)) {
+    errors.push('names MUST 为 locale → 显示名 对象');
+  } else {
+    for (const [locale, value] of Object.entries(conf.names)) {
+      if (typeof value !== 'string' || value.trim() === '') {
+        errors.push(`names.${locale} MUST 为非空字符串`);
+      }
+    }
+    if (!('zh-CN' in conf.names)) {
+      errors.push('names 缺 zh-CN 键（names["zh-CN"] MUST 与 name 同值）');
+    } else if (conf.names['zh-CN'] !== conf.name) {
+      errors.push(`names["zh-CN"] 与 name 不一致：${String(conf.names['zh-CN'])} ≠ ${String(conf.name)}`);
+    }
+  }
+}
 // aliothVersion：仅 Alioth/AVIC-CAASEC 必填（SERVICE_SPEC §2.2——WZ 暂不设置）
 if (
   type === 'service' &&

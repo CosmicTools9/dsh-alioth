@@ -82,55 +82,44 @@ async fn ensure_user(pool: &PgPool, email: &str) -> i64 {
 
 /// 清理全部 mmx-* 测试数据（起点 + 终点各调用一次）。
 async fn cleanup(pool: &PgPool) {
-    sqlx::query(
-        "DELETE FROM isahl_auth.ngac_user_rr_attribute \
-         WHERE fk_user IN (SELECT fk_user FROM isahl_auth.auth_user_emails WHERE email LIKE 'mmx-%@test.local')",
-    )
-    .execute(pool)
-    .await
+    ::common::testing::cleanup_exec!(pool, "DELETE FROM isahl_auth.ngac_user_rr_attribute \
+     WHERE fk_user IN (SELECT fk_user FROM isahl_auth.auth_user_emails WHERE email LIKE 'mmx-%@test.local')")
     .ok();
     // 邮箱行（唯一存储）先行；主行按 username（由同一 email 派生，1:1 句柄）删——入边 FK 不阻断
-    sqlx::query("DELETE FROM isahl_auth.auth_user_emails WHERE email LIKE 'mmx-%@test.local'")
-        .execute(pool)
-        .await
-        .ok();
-    sqlx::query("DELETE FROM isahl_auth.auth_users WHERE username LIKE 'mmx\\_%'")
-        .execute(pool)
-        .await
-        .ok();
-    sqlx::query(
-        "DELETE FROM isahl_auth.ngac_prohibition \
-         WHERE fk_user_attribute IN (SELECT id FROM isahl_auth.ngac_user_attribute WHERE o_name LIKE 'mmx-%')",
+    ::common::testing::cleanup_exec!(
+        pool,
+        "DELETE FROM isahl_auth.auth_user_emails WHERE email LIKE 'mmx-%@test.local'"
     )
-    .execute(pool)
-    .await
     .ok();
-    sqlx::query(
-        "DELETE FROM isahl_auth.ngac_association \
-         WHERE fk_user_attribute IN (SELECT id FROM isahl_auth.ngac_user_attribute WHERE o_name LIKE 'mmx-%')",
+    ::common::testing::cleanup_exec!(
+        pool,
+        "DELETE FROM isahl_auth.auth_users WHERE username LIKE 'mmx\\_%'"
     )
-    .execute(pool)
-    .await
     .ok();
-    sqlx::query(
+    ::common::testing::cleanup_exec!(pool, "DELETE FROM isahl_auth.ngac_prohibition \
+     WHERE fk_user_attribute IN (SELECT id FROM isahl_auth.ngac_user_attribute WHERE o_name LIKE 'mmx-%')")
+    .ok();
+    ::common::testing::cleanup_exec!(pool, "DELETE FROM isahl_auth.ngac_association \
+     WHERE fk_user_attribute IN (SELECT id FROM isahl_auth.ngac_user_attribute WHERE o_name LIKE 'mmx-%')")
+    .ok();
+    ::common::testing::cleanup_exec!(
+        pool,
         "DELETE FROM isahl_auth.ngac_association \
          WHERE fk_object_attribute IN (SELECT id FROM isahl_auth.ngac_object_attribute \
-                                       WHERE resource_type IN ('mmxmod','mmxmod2','mmxinst'))",
+                               WHERE resource_type IN ('mmxmod','mmxmod2','mmxinst'))"
     )
-    .execute(pool)
-    .await
     .ok();
-    sqlx::query(
+    ::common::testing::cleanup_exec!(
+        pool,
         "DELETE FROM isahl_auth.ngac_object_attribute \
-         WHERE resource_type IN ('mmxmod','mmxmod2','mmxinst')",
+         WHERE resource_type IN ('mmxmod','mmxmod2','mmxinst')"
     )
-    .execute(pool)
-    .await
     .ok();
-    sqlx::query("DELETE FROM isahl_auth.ngac_user_attribute WHERE o_name LIKE 'mmx-%'")
-        .execute(pool)
-        .await
-        .ok();
+    ::common::testing::cleanup_exec!(
+        pool,
+        "DELETE FROM isahl_auth.ngac_user_attribute WHERE o_name LIKE 'mmx-%'"
+    )
+    .ok();
 }
 
 /// 幂等 seed：admin 用户（绑定真实 `admin` UA，供 require_admin + PEP 决策）、

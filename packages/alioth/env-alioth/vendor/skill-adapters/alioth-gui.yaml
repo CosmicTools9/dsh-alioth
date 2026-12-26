@@ -1,6 +1,6 @@
 name: alioth-gui
 description: "前端业务代码开发 — 类型 → API hooks → 页面组件 → 路由 → 视觉验证"
-version: "2.3"
+version: "3.0"
 default_tools: [todo]
 reference_paths:
   - ".agents/skills/alioth-design/references/gateway-shell.tsx"
@@ -9,44 +9,81 @@ tracks:
   - name: 前端开发
     steps:
       - id: "1.1"
-        instruction: Track 0 — 模块分析，读取 module.json/block.json → 数据模型文档
+        instruction: "preflight（宿主门，MUST）— 按 Host Profile 判定宿主；native 不在本链。Track 0 — module/block/service 声明已通过 inputs 注入，MUST NOT 修改 module.json、block.json 或 service.json，MUST NOT 添加 dataModel/pages 等第二事实源。仅把真实 Service entities/field_mappings 与 Block 场景整理成数据模型文档，并立即用 write_file 写 Pre-Proc/{ns}/Prototypes/Modules/{module}/frontend-data-model.md；禁止虚构实体、表或字段。"
         tools: [read_file, write_file, search_content, list_dir, run_code]
-        schema: {type: object, required: [data_model_doc]}
+        inputs:
+          - "Pre-Proc/{ns}/Sources/Apps/Modules/{module}/module.json"
+          - "Pre-Proc/{ns}/Sources/Apps/Blocks/{block}/block.json"
+          - "Pre-Proc/{ns}/Sources/Apps/Services/{service}/service.json"
+        optional_inputs:
+          - "Pre-Proc/{ns}/Sources/Apps/Services/{service}/backend/src/models.rs"
+        forbid_overwrite: true
+        schema: {type: object, required: [data_model_doc, completed]}
         gates:
           - output_glob: "Pre-Proc/{ns}/Sources/Apps/Modules/{module}/module.json"
+          - output_glob: "Pre-Proc/{ns}/Prototypes/Modules/{module}/frontend-data-model.md"
       - id: "1.2"
-        instruction: Track 1 — 类型定义 + API hooks + mapper 函数
+        instruction: "Track 1 — module/block/service 已通过 inputs 注入。三个目标文件均存在时 MUST 只读确认，MUST NOT 覆盖；仅缺失文件才用 write_file 生成。禁止探索或只返回计划：frontend/src/types/index.ts（按 block/services 的业务字段定义 string ID 类型与 DTO）、frontend/src/api/hooks.ts（按 module.serviceBindings 与注入 service.json 的真实 entities/field_mappings/endpoints 写 CRUD API hooks（MUST NOT 虚构实体、表或字段；传输 MUST 使用 @alioth/api 的 createApiFetch + getApiBaseURL，禁止裸 fetch 或写死 /api 基址；若注入 backend/src/models.rs，Rust DTO 是字段唯一正本且 MUST 解包标准 {success,data} 响应））、frontend/src/api/mappers.ts（DTO ↔ 页面模型 mapper）。目标根 = Pre-Proc/{ns}/Sources/Apps/Modules/{module}/frontend/src/。完成后输出 types_api_hooks 路径与 completed: true。"
         tools: [read_file, write_file, search_files, code_intel, search_content, lint_file]
-        schema: {type: object, required: [types_api_hooks]}
+        inputs:
+          - "Pre-Proc/{ns}/Sources/Apps/Modules/{module}/module.json"
+          - "Pre-Proc/{ns}/Sources/Apps/Blocks/{block}/block.json"
+          - "Pre-Proc/{ns}/Sources/Apps/Services/{service}/service.json"
+        optional_inputs:
+          - "Pre-Proc/{ns}/Sources/Apps/Services/{service}/backend/src/models.rs"
+        forbid_overwrite: true
+        schema: {type: object, required: [types_api_hooks, completed]}
         gates:
           - output_glob: "Pre-Proc/{ns}/Sources/Apps/Modules/{module}/frontend/src/types/*.ts"
+          - output_glob: "Pre-Proc/{ns}/Sources/Apps/Modules/{module}/frontend/src/api/*.ts"
       - id: "1.3"
-        instruction: Track 2 — 页面组件：列表页 → 表单页 → 详情页 → 通用组件
+        instruction: "Track 2 — 已有 pages/**/*.tsx 时 MUST 只读确认，MUST NOT 覆盖或重生成；只读确认且门禁通过即输出 completed: true，禁止因无需写入而标记 false；仅缺失时写页面组件。列表页 → 表单页 → 详情页 → 通用组件；UI 组件 MUST 使用 @alioth/components 与仓内既有 composables，MUST NOT 导入 antd 或引入第二套 UI kit；tsconfig MUST NOT 添加 ignoreDeprecations。同一对象的同级集合列表 MUST 共享一个内容井 + 可访问 tabs，不得以全宽卡上下堆叠（每表仍可读时才可并排）"
         tools: [read_file, write_file, search_files, code_intel, search_content, lint_file]
-        schema: {type: object, required: [page_components]}
+        inputs:
+          - "Pre-Proc/{ns}/Sources/Apps/Modules/{module}/module.json"
+          - "Pre-Proc/{ns}/Sources/Apps/Blocks/{block}/block.json"
+          - "Pre-Proc/{ns}/Sources/Apps/Services/{service}/service.json"
+        optional_inputs:
+          - "Pre-Proc/{ns}/Sources/Apps/Services/{service}/backend/src/models.rs"
+          - "Pre-Proc/{ns}/Prototypes/Apps/{app}/direction-approved.md"
+        forbid_overwrite: true
+        schema: {type: object, required: [page_components, completed]}
         gates:
-          - output_glob: "Pre-Proc/{ns}/Sources/Apps/Modules/{module}/frontend/src/pages/*.tsx"
+          - output_glob: "Pre-Proc/{ns}/Sources/Apps/Modules/{module}/frontend/src/pages/**/*.tsx"
       - id: "1.4"
-        instruction: "Track 3 — 路由集成：App.tsx + ModuleLayout + i18n + theme.css。本步 MUST 同时补齐前端工程骨架（缺失才写，禁止覆盖已存在文件）：(A) package.json — 参照 Pre-Proc/WZ/Sources/Apps/Blocks/outgo-payment/frontend/package.json 的结构与依赖版本（react ^19.2.8、react-dom ^19.2.8、@tanstack/react-query ^5.101.4、jotai ^2.20.2、lucide-react、tailwind-merge、zod、react-router、single-spa、@alioth/{api,components,hooks,i18n,types} 先按 workspace:* 占位（随后由 ns-frontend-workspace.ts link --write 换轨为 link:<Framework>/frontend/<pkg>）；devDependencies 含 typescript、@types/react、@types/react-dom、vite、@vitejs/plugin-react、@alioth/config），name 用 @alioth/{module}-frontend，scripts.lint = tsc --noEmit；(B) tsconfig.json — compilerOptions.moduleResolution MUST 为 \"bundler\"（TS 7 已移除 node/node10 值，写 node 会触发 TS5108 门禁失败），其余选项参照 Framework/frontend/config/typescript/tsconfig.base.json（module ESNext、jsx react-jsx、strict、noEmit、isolatedModules、skipLibCheck、allowImportingTsExtensions、resolveJsonModule、include [\"src\"]）。完成后再写 App.tsx/ModuleLayout/i18n/theme.css。另（MUST — ADR D-045/D-046/D-047）：本前端目录为新落盘或改名时，MUST 登记 App 归属与平台 workspace 成员——bun scripts/ns/sync-app-block-ownership.ts {ns} --write → bun scripts/ns/ns-frontend-workspace.ts sync --write（+ link --write 换轨）→ ns 仓根 pnpm install --no-frozen-lockfile；MUST NOT 在本前端目录内执行 pnpm install（第二依赖 store）；登记链与禁止形态见 skill://alioth-gui §前端依赖供给与 App 隔离，判据门禁见步骤 1.6。"
+        instruction: "Track 3 — canonical 路由与生命周期集成：createModuleApp + createMicroAppLifecycle + locales + theme.css。参考 package、TS 配置与 module/block 声明已通过 inputs 注入；所有已存在的 package.json/tsconfig.json/vite.config.ts/App.tsx/src/main.tsx/src/single-spa.tsx/locales/theme.css MUST NOT 覆盖，仅缺失文件直接 write_file 新建。重跑时保留已修复源码；tsc 错误只对对应文件做最小 patch。只读确认且门禁通过即输出 completed: true，禁止因无需写入而标记 false。本步 MUST 同时补齐前端工程骨架（缺失才写，禁止覆盖已存在文件）：(A) package.json — 参照 Framework/frontend/examples/module-template/package.json 的结构与依赖版本（仅声明实际 imports 使用的包，禁止预留死依赖；catalog: 与 link:<Framework> 镜像由 workspace 工具维护）；devDependencies 含 typescript、@types/react、@types/react-dom、vite、@vitejs/plugin-react、@alioth/config），name 用 @alioth/{module}-frontend，scripts.lint = tsc --noEmit；(B) tsconfig.json — compilerOptions.moduleResolution MUST 为 \"bundler\"（TS 7 已移除 node/node10 值，写 node 会触发 TS5108 门禁失败）且 MUST NOT 包含 ignoreDeprecations，其余选项参照 Framework/frontend/config/typescript/tsconfig.base.json（module ESNext、jsx react-jsx、strict、noEmit、isolatedModules、skipLibCheck、allowImportingTsExtensions、resolveJsonModule、include [\"src\"]）。完成后再写 App.tsx/locales/theme.css/src/main.tsx/src/single-spa.tsx；App.tsx MUST 使用 @alioth/composables 的 createModuleApp 并 default export App，禁止手写第二套 ModuleLayout；single-spa.tsx MUST 使用 @alioth/api 的 createMicroAppLifecycle 且 moduleName 字面量等于 {module}，main.tsx 复用同一 App；vite.config.ts 的 port MUST 位于 Deploy/ports.conf 对应该 ns 的 dev 带内。package.json MUST 声明 @alioth/composables。另（MUST — ADR D-045/D-046/D-047）：本前端目录为新落盘或改名时，MUST 登记 App 归属与 ns 仓自持 workspace 成员——bun scripts/ns/sync-app-block-ownership.ts {ns} --write → bun scripts/ns/ns-frontend-workspace.ts sync --write（+ link --write 换轨）→ ns 仓根 pnpm install --no-frozen-lockfile；MUST NOT 在本前端目录内执行 pnpm install（第二依赖 store）；登记链与禁止形态见 skill://alioth-gui §前端依赖供给与 App 隔离，判据门禁见步骤 1.6。"
         tools: [read_file, write_file, patch_file, file_diff, lint_file, openspec_status, http_get, web_search]
-        schema: {type: object, required: [routing_integration]}
+        inputs:
+          - "Pre-Proc/{ns}/Sources/Apps/Modules/{module}/module.json"
+          - "Pre-Proc/{ns}/Sources/Apps/Blocks/{block}/block.json"
+          - "Framework/frontend/examples/module-template/package.json"
+          - "Framework/frontend/config/typescript/tsconfig.base.json"
+        optional_inputs:
+          - "Pre-Proc/{ns}/Prototypes/Apps/{app}/direction-approved.md"
+        forbid_overwrite: true
+        schema: {type: object, required: [routing_integration, completed]}
         gates:
+          - output_glob: "Pre-Proc/{ns}/Sources/Apps/Modules/{module}/frontend/package.json"
+          - output_glob: "Pre-Proc/{ns}/Sources/Apps/Modules/{module}/frontend/src/App.tsx"
+          - output_glob: "Pre-Proc/{ns}/Sources/Apps/Modules/{module}/frontend/src/theme.css"
           - program: "npx"
             args: ["tsc", "--noEmit"]
             timeout_sec: 180
       - id: "1.5"
-        instruction: "Track 4 — 原型代码对齐：差距分析 → Block 修正 → 视觉验证（调用 visual_verify 对最新 v{N}.html 执行截图评分；失败则修复后重跑）。本步骤工具面较宽（含调试/服务/图像工具），按需选用——常规对齐只需 read_file/patch_file/write_file/visual_verify/inspect_image，深调试与服务观察仅在页面不渲染或行为异常时使用。"
+        instruction: "Track 4 — 原型代码对齐：差距分析 → Block 修正 → 视觉验证（调用 visual_verify 对最新 v<N>.html 执行截图评分；失败则修复后重跑）。本步骤工具面较宽（含调试/服务/图像工具），按需选用——常规对齐只需 read_file/patch_file/write_file/visual_verify/inspect_image，深调试与服务观察仅在页面不渲染或行为异常时使用。"
         tools: [read_file, write_file, visual_verify, patch_file, file_diff, inspect_image, start_service, stop_service, service_logs, debug_start, debug_eval, debug_breakpoint, debug_resume, debug_stack, debug_stop, eval]
-        schema: {type: object, required: [alignment_report]}
+        optional_inputs:
+          - "Pre-Proc/{ns}/Prototypes/Apps/{app}/direction-approved.md"
+        schema: {type: object, required: [alignment_report, completed]}
         gates:
           - output_glob: "Pre-Proc/{ns}/Prototypes/Modules/{module}/visual-verify/report.json"
             # 产物存在 ≠ 内容合格：REVISE/FAIL 也写报告（add-step-gate-json-predicate）
             require_json_pointer: "/verdict"
             require_json_equals: "PASS"
       - id: "1.6"
-        instruction: "Track 5 构建验证 — 本步骤由门禁自动执行前端库构建（tsc 类型检查 + vite build → dist/single-spa.es.js），与原型链「组装构建」步骤同形：两链的验证都落在产出可验证产物。你【不需要】自己运行构建；构建失败时按门禁回灌的错误修复源码后重试。确认产物存在即输出 completed: true。"
+        instruction: "Track 5 构建验证 — 本步骤由门禁自动执行前端库构建（tsc 类型检查 + vite build → dist/single-spa.es.js），与原型链「组装构建」步骤同形：两链的验证都落在产出可验证产物。你【不需要】自己运行构建；构建失败时按门禁回灌的错误修复源码后重试。确认产物存在且门禁通过即输出 completed: true；禁止因无需写入而标记 false。"
         tools: [read_file, write_file]
-        schema: {type: object, required: [build_verified]}
+        schema: {type: object, required: [build_verified, completed]}
         gates:
           - program: "npx"
             args: ["vite", "build"]
@@ -59,7 +96,23 @@ tracks:
             args: ["scripts/check/check-app-frontend-isolation.ts", "--fail", "--ns", "{ns}"]
             timeout_sec: 120
 source:
-  content_sha256: 2510cb0581b2c61695ff8d432eeab68ca3b0b9397928fe4b3974e742e35331de
+  content_sha256: dfe7c369192695f8107954b683dc994e89414cca40599660fa08aaca46964acf
+  # 2026-12-22 typed 内容修复（change fix-skill-adapter-config-drift；SKILL.md 未动，content_sha256 值不变）：
+  #   step 1.5 指令 `v{N}.html` → `v<N>.html`——instruction 正文的字面花括号会被 run_skill::template_var_names
+  #   扫成模板变量并以 gate-unresolved-template-var 拦截整次调用；契约 =
+  #   skill-adapters :: adapter-template-vars-are-path-contract。version 2.7 → 2.8
+  # 2026-12-22 重记：SKILL.md 增 DataTable 外层包裹层 DS-11 指针（0e879d991e 漏同步重记，
+  #   reference-transaction skill-adapter-sync 门禁阻断后续 main 合并）；typed Track/Step/gate 未变。
+  # 2026-12-07 重记 + fix round 1：SKILL.md 增宿主边界 + ID 契约（upgrade-design-host-surfaces）；step 1.1
+  #   增加宿主门——仅 gateway/dubhe-* 进入 typed 链，OA/native 写前 fail-closed（OA → 人工 OA 链，
+  #   native → alioth-mobile）；typed 路径仍为 Gateway 前端面，不声称支持新宿主。ID wire string 正本
+  #   = ID_JSON_PRECISION；本 adapter 不复制宿主/ID 映射。version 2.5 → 2.7
+  # 2026-12-03 重记：SKILL.md 增「证据面与产物新鲜度（Track 4/5 MUST）」段（ns 证据 =
+  #   dev server / Deploy/{ns}/frontend，平台共享 Gateway/frontend/dist MUST NOT 作 ns 证据）
+  #   ——347e5c8d18（SE data-plane 作者增补，漏同步重记，push 门禁 skill-adapter-sync 阻断后代修）；
+  #   typed Track/Step/gate 内容未变，version 2.4 → 2.5
+  # 2026-11-29 重记：SKILL.md 同级集合列表 MUST（同一内容井 + tabs）——peer-list-layout
+  # 2026-10-25 重记：SKILL.md R-7 多数据面比例 + 高度锁定判据段——fe9143a9fa
   # 2026-10-11 重记：SKILL.md §OpenActivity 行改门禁归属（`check-activity-shell-sync.ts` 不存在 ⇒ 指向壳资产
   #   activity-shell.tsx + `shell-scroll-ownership` 门禁）——change fix-stale-skill-refs；typed Track/Step 未变
   # 2026-10-05 重记：SKILL.md 供给通道段改 ns 仓自持安装面（唯一通道 + 自愈单一实现 ns-fe-install.sh）——migrate-dev-selfheal-to-ns-store

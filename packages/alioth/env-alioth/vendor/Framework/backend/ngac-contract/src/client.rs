@@ -1,6 +1,6 @@
 use crate::types::{
     NgacError, PdpCheckRequest, PdpCheckResponse, PdpColumnsRequest, PdpColumnsResponse,
-    PdpListRequest, PdpListResponse,
+    PdpEvaluateRequest, PdpEvaluateResponse, PdpListRequest, PdpListResponse,
 };
 
 /// HTTP client for calling SSO NGAC decision endpoints.
@@ -15,8 +15,10 @@ impl HttpNgacClient {
         Self {
             base_url: base_url.into(),
             http_client: reqwest::Client::builder()
-                .timeout(std::time::Duration::from_secs(3))
-                .pool_max_idle_per_host(0)
+                // 30s：SSO PDP 在本库需扫 499 张继承子表（实测 5–19s/次），3s/10s 均会
+                // 假超时 → 门户 fail-closed「授权判定不可用」（2026-10-23 实证）。
+                .timeout(std::time::Duration::from_secs(30))
+                .pool_max_idle_per_host(16)
                 // NGAC PDP 目标恒为本地 SSO 回环——禁用 env 代理劫持
                 // （ALL_PROXY=socks5 等曾致本地 decide 连接失败，2026-09-08 实证）
                 .no_proxy()
@@ -85,6 +87,28 @@ impl HttpNgacClient {
         Ok(decision)
     }
 
+    /// 单次获取本请求所需的全部实时判定。
+    pub async fn evaluate(
+        &self,
+        request: &PdpEvaluateRequest,
+        auth_token: &str,
+    ) -> Result<PdpEvaluateResponse, NgacError> {
+        let url = format!("{}/api/ngac/pdp/evaluate", self.base_url);
+        let response = self.post_with_retry(&url, auth_token, request).await?;
+        let status = response.status();
+        if !status.is_success() {
+            let body = response.text().await.unwrap_or_default();
+            return Err(NgacError::ServiceUnavailable(format!(
+                "SSO returned {}: {}",
+                status, body
+            )));
+        }
+        response
+            .json::<PdpEvaluateResponse>()
+            .await
+            .map_err(|e| NgacError::InvalidResponse(e.to_string()))
+    }
+
     /// Call the SSO NGAC list endpoint to get visible resource IDs.
     pub async fn list(
         &self,
@@ -144,6 +168,10 @@ impl HttpNgacClient {
 mod tests {
     use super::*;
     use crate::types::PdpCheckRequest;
+    use std::sync::{
+        atomic::{AtomicUsize, Ordering},
+        Arc,
+    };
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::TcpListener;
 
@@ -177,6 +205,73 @@ mod tests {
             }
         });
         format!("http://{addr}")
+    }
+
+    async fn start_keepalive_server() -> (String, Arc<AtomicUsize>) {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let connections = Arc::new(AtomicUsize::new(0));
+        let accepted = Arc::clone(&connections);
+        tokio::spawn(async move {
+            loop {
+                let Ok((mut sock, _)) = listener.accept().await else {
+                    break;
+                };
+                accepted.fetch_add(1, Ordering::SeqCst);
+                tokio::spawn(async move {
+                    let mut buf = [0u8; 2048];
+                    while sock.read(&mut buf).await.unwrap_or(0) > 0 {
+                        let body = r#"{"permitted":true,"reason":"keepalive-ok"}"#;
+                        let resp = format!(
+                            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{}",
+                            body.len(),
+                            body
+                        );
+                        if sock.write_all(resp.as_bytes()).await.is_err() {
+                            break;
+                        }
+                    }
+                });
+            }
+        });
+        (format!("http://{addr}"), connections)
+    }
+
+    #[tokio::test]
+    async fn sequential_decides_reuse_one_connection() {
+        let (base, connections) = start_keepalive_server().await;
+        let client = HttpNgacClient::new(base);
+        let req = PdpCheckRequest {
+            user_id: 1,
+            resource: "r:1".into(),
+            action: "read".into(),
+        };
+        client.decide(&req, "t").await.expect("首次判定成功");
+        client.decide(&req, "t").await.expect("第二次判定成功");
+        assert_eq!(connections.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn warm_pdp_round_trips_stay_in_millisecond_range() {
+        let (base, connections) = start_keepalive_server().await;
+        let client = HttpNgacClient::new(base);
+        let req = PdpCheckRequest {
+            user_id: 1,
+            resource: "r:1".into(),
+            action: "read".into(),
+        };
+        let mut samples = Vec::new();
+        for _ in 0..32 {
+            let started = std::time::Instant::now();
+            client.decide(&req, "t").await.expect("热判定成功");
+            samples.push(started.elapsed());
+        }
+        samples.sort();
+        let p50 = samples[16];
+        let p95 = samples[30];
+        println!("PDP warm round-trip p50={p50:?} p95={p95:?}");
+        assert!(p95 < std::time::Duration::from_millis(250));
+        assert_eq!(connections.load(Ordering::SeqCst), 1);
     }
 
     #[tokio::test]

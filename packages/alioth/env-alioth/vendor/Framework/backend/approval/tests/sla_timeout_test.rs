@@ -8,7 +8,7 @@
 //! - 未超时实例不误伤
 //!
 //! 数据依赖：
-//! - zc_id_scal-duration（SLA 小时数，o_number）
+//! - zc_id_scal-duration（SLA 小时数，mark）
 //! - zc_id_even-approve（审批事件，qk_sla）
 //! - zc_id_oper-approve（审批实例）
 //! - zc_id_deta-opinion（审批意见）
@@ -74,7 +74,7 @@ async fn insert_instance(pool: &sqlx::PgPool, event_id: i64, created_hours_ago: 
     .unwrap();
     sqlx::query(
         r#"INSERT INTO isahl.zc_id_operation_rr_event (id, ref_left, ref_right, created_by_id)
-           VALUES (isahl.gen_next_uid(267), $1, $2, 1)"#,
+           VALUES (isahl.gen_next_uid(329), $1, $2, 1)"#,
     )
     .bind(instance_id)
     .bind(event_id)

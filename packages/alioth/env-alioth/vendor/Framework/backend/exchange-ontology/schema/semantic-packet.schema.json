@@ -1,0 +1,167 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://alioth.isahl.com/ontology/schema/semantic-packet.schema.json",
+  "title": "Alioth Exchange Semantic Packet",
+  "description": "Read-only semantic projection of the published exchange model. Concepts/fields/terms carry semantics; relations are structural constraints only.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "@context",
+    "@id",
+    "@type",
+    "packetVersion",
+    "modelVersion",
+    "baseIri",
+    "provenance",
+    "concepts",
+    "relations"
+  ],
+  "properties": {
+    "@context": {
+      "description": "JSON-LD context URL plus an inline @base object.",
+      "anyOf": [
+        { "type": "string", "minLength": 1 },
+        {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "anyOf": [{ "type": "string" }, { "type": "object" }]
+          }
+        },
+        { "type": "object" }
+      ]
+    },
+    "@id": { "type": "string", "pattern": "^[^\\s]+$" },
+    "@type": { "const": "alioth:SemanticPacket" },
+    "packetVersion": {
+      "type": "string",
+      "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+$"
+    },
+    "modelVersion": { "type": "string", "minLength": 1 },
+    "baseIri": {
+      "type": "string",
+      "format": "uri",
+      "pattern": "^https?://"
+    },
+    "packetId": {
+      "type": "string",
+      "pattern": "^sha256:[0-9a-f]{64}$"
+    },
+    "provenance": { "$ref": "#/$defs/Provenance" },
+    "concepts": {
+      "type": "array",
+      "minItems": 1,
+      "items": { "$ref": "#/$defs/Concept" }
+    },
+    "relations": {
+      "type": "array",
+      "items": { "$ref": "#/$defs/Relation" }
+    }
+  },
+  "$defs": {
+    "Provenance": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["snapshot", "relationIndex", "semanticIndex"],
+      "properties": {
+        "snapshot": { "type": "string", "minLength": 1 },
+        "relationIndex": { "type": "string", "minLength": 1 },
+        "semanticIndex": { "type": "string", "minLength": 1 }
+      }
+    },
+    "Concept": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["@id", "@type", "table", "label", "fields"],
+      "properties": {
+        "@id": { "type": "string", "pattern": "^[^\\s]+$" },
+        "@type": { "const": "alioth:Concept" },
+        "table": { "type": "string", "pattern": "^[A-Za-z0-9_.:-]+$" },
+        "label": { "type": "string", "minLength": 1 },
+        "definition": { "type": "string" },
+        "category": { "type": "string" },
+        "parents": {
+          "type": "array",
+          "items": { "type": "string", "pattern": "^[^\\s]+$" }
+        },
+        "fields": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/Field" }
+        }
+      }
+    },
+    "Field": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["@type", "name", "dataType", "nullable", "semantics"],
+      "properties": {
+        "@type": { "const": "alioth:Field" },
+        "name": { "type": "string", "minLength": 1 },
+        "dataType": { "type": "string", "minLength": 1 },
+        "nullable": { "type": "boolean" },
+        "semantics": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/SemanticAnnotation" }
+        }
+      }
+    },
+    "SemanticAnnotation": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["@type", "term"],
+      "properties": {
+        "@type": { "const": "alioth:SemanticAnnotation" },
+        "term": { "type": "string", "minLength": 1 },
+        "definition": { "type": "string" },
+        "synonyms": {
+          "type": "array",
+          "items": { "type": "string", "minLength": 1 }
+        },
+        "enums": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/EnumValue" }
+        }
+      }
+    },
+    "EnumValue": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["@type", "code"],
+      "properties": {
+        "@type": { "const": "alioth:EnumValue" },
+        "code": { "type": "string", "minLength": 1 },
+        "label": { "type": "string" }
+      }
+    },
+    "Relation": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "@id",
+        "@type",
+        "name",
+        "source",
+        "target",
+        "predicate",
+        "mechanism",
+        "role"
+      ],
+      "properties": {
+        "@id": { "type": "string", "pattern": "^[^\\s]+$" },
+        "@type": { "const": "alioth:Relation" },
+        "name": { "type": "string", "minLength": 1 },
+        "source": { "type": "string", "pattern": "^[^\\s]+$" },
+        "target": { "type": "string", "pattern": "^[^\\s]+$" },
+        "predicate": { "type": "string", "minLength": 1 },
+        "mechanism": { "enum": ["fk", "r", "rr"] },
+        "cardinality": { "type": ["string", "null"] },
+        "role": { "const": "structural" },
+        "junction": { "type": ["string", "null"] },
+        "localKey": { "type": ["string", "null"] },
+        "targetKey": { "type": ["string", "null"] },
+        "junctionLeftKey": { "type": ["string", "null"] },
+        "junctionRightKey": { "type": ["string", "null"] }
+      }
+    }
+  }
+}

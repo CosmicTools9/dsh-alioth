@@ -1,0 +1,8 @@
+# i18n 覆盖率门禁基线 —— fix-i18n-coverage-gaps 存量登记
+# 列：判据<TAB>文件<TAB>标识<TAB>理由；清除后删除对应行，清空后删除本文件
+# 2026-11-21 清零（10 条全部死亡）：MAT `Apps/Modules/crm` 前端已随模块退役删除（仅余 Sources/Apps/Services/crm）；
+#   当前活缺口 = Cosmic-Tools `inventory` 2 条（components.pagination.itemCount / range），未登记 ⇒ 仍判 FAIL（不合法化）。
+#   重生成：bun scripts/check/check-i18n-coverage.ts --emit-baseline（平台仓根；判据面不完整 ⇒ rc=2 拒写）。
+# 2026-12-07 raw-enum 首轮存量清零（11 条）：有限枚举补字典键（Gateway 任务 kind、合同状态、搜索对象 kind）；
+#   数据面/自由文本（todo.status、expression.phase、settlement/consignment status）改为显式
+#   t(`<前缀>.${value}`, undefined, { fallback: value })，不再裸插值，缺译时按原值兜底。

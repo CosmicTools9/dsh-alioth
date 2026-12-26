@@ -1,6 +1,7 @@
 #!/usr/bin/env bun
 /**
  * baseline-store.ts — 基线数据（ratchet 基线 / 存量登记）的**唯一读写入口**。
+ * 台账物理布局与发现面正本 = `openspec/specs/check-baseline-layout`。
  *
  * 背景（2026-09-24 namespace 拆分）：门禁基线是**共享可变状态**。ns 仓经 `scripts` 符号链接
  * 直接读写平台仓的 `scripts/check/**`，于是「在某个 ns 仓执行 `--write-baseline`」会整文件覆盖
@@ -85,11 +86,18 @@ export function ownerNs(root: string = "."): string | null {
   const key = resolve(root);
   const hit = ownerCache.get(key);
   if (hit !== undefined) return hit;
+  // `git -C <root>` 仍会被**继承**的 `GIT_DIR`/`GIT_INDEX_FILE`/`GIT_WORK_TREE` 劫持：ns 仓
+  // pre-commit 里跑平台脚本时，hook 环境带着提交仓的 GIT_* ⇒ 这里读到的是**提交仓索引** ⇒
+  // ownerNs(平台根) 误判成 ns 名（2026-11-03 实测：Cosmic 提交档把平台基线中 `Pre-Proc/MAT/*`
+  // 行按外 ns 过滤，误报 MAT 存量债 5 条）。归属判定 MUST NOT 受调用者 git 环境影响。
   const r = spawnSync(
     "git",
     ["-C", root, "ls-files", "-z", "Pre-Proc/*/Sources/*"],
     {
       encoding: "utf8",
+      env: Object.fromEntries(
+        Object.entries(process.env).filter(([k]) => !k.startsWith("GIT_")),
+      ),
     },
   );
   const names = new Set<string>();
@@ -260,6 +268,37 @@ export function filterForOwner(content: string, own: string | null): string {
   return content.split("\n").filter(keep).join("\n");
 }
 
+/**
+ * 基线数据目录（仓相对 POSIX 路径）——**物理布局唯一真源**（change `unify-baseline-layout`）。
+ *
+ * 全部基线台账 MUST 驻留于此；MUST NOT 在 `scripts/check/` 根下新增点文件（`.x-baseline.txt`）
+ * 或 `.ts` 数据台账。`check-ledger-inventory.ts` 的发现面 = 本目录枚举（不再全文反查）。
+ */
+export const BASELINE_DIR = "scripts/check/baselines";
+
+/** 基线数据格式（冻结枚举；`.ts` 等源码/数据混形一律不允许）。 */
+export type BaselineFmt = "json" | "txt" | "tsv";
+
+/** `key` 允许的形态：字母数字与 `_`/`-`（per-ns 模板 `__NS__` 亦在此列），禁路径分隔符。 */
+const BASELINE_KEY = /^[A-Za-z0-9][A-Za-z0-9_-]*$/;
+
+/**
+ * 基线的仓相对路径（布局单源）：`scripts/check/baselines/<key>.<fmt>`。
+ *
+ * 门禁/写入方 MUST 经此解析路径，MUST NOT 手拼目录或旧式扁平名。
+ */
+export function baselinePath(key: string, fmt: BaselineFmt): string {
+  if (!BASELINE_KEY.test(key)) {
+    throw new Error(`非法基线 key「${key}」：只允许字母数字与 _/-`);
+  }
+  return `${BASELINE_DIR}/${key}.${fmt}`;
+}
+
+/** 基线目录的绝对路径（`root` 默认 = cwd；读写仍以 `baselinePath` 的仓相对值传递）。 */
+export function baselineDir(root = "."): string {
+  return canonicalTarget(root, BASELINE_DIR);
+}
+
 /** 解析基线写入目标（供脚本构造常量；真正的越界拦截在 `writeBaseline`）。 */
 export function baselineTargetPath(root: string, rel: string): string {
   return canonicalTarget(root, rel);
@@ -342,6 +381,72 @@ export function readBaselineKeys(root: string, rel: string): Set<string> {
   );
 }
 
+// ── 死条目裁剪（`--prune-baseline` 的唯一实现）─────────────────────────────
+
+/** 一条**死条目**（基线里已不再命中的行长）：`key` 与行侧 `keyOf` 同口径，`desc` 供打印。 */
+export interface DeadBaselineEntry {
+  key: string;
+  desc: string;
+}
+
+/** 基线数据行的键：字段 = 该行按 `\t` 切分（与写侧同口径，调用方负责缺列补空）。 */
+export type BaselineKeyOf = (fields: readonly string[]) => string;
+
+export interface PruneBaselineSpec {
+  /** 基线仓相对路径（`baselinePath` 的产物） */
+  rel: string;
+  /** 报告 tag（如 `[openapi-surface-drift]`，逐字进消息前缀） */
+  tag: string;
+  /**
+   * 死条目**惰性**求值（仅在基线文件存在时调用——与旧实现同序：缺文件不跑扫描）。
+   * 数组顺序 = 打印顺序（重复条目照旧逐条打印；裁剪键集按去重后的数量计）。
+   */
+  dead: () => readonly DeadBaselineEntry[];
+  /** 基线数据行 → 键（缺列 MUST 补空串；多余列一律忽略） */
+  keyOf: BaselineKeyOf;
+  /** 每条消息尾部附加空行（旧 `check-openapi-doc-coverage` 的 `\n` 逐字行为；默认 false） */
+  blankLineAfter?: boolean;
+  /** 输出面（默认 = `process.stdout.write`；自测注入用） */
+  io?: (text: string) => void;
+}
+
+/**
+ * `--prune-baseline` 的**唯一实现**：只删除不再命中的行长（**MUST NOT 新增条目**），
+ * 打印清单后返回 0；保留头注释 / 空行 / 每行原有 reason 语义。
+ *
+ * 写径经 `writeBaseline`（INV-1/INV-1b 守卫的唯一入口），MUST NOT 自行 `writeFileSync`。
+ */
+export function pruneBaseline(root: string, spec: PruneBaselineSpec): number {
+  const say =
+    spec.io ??
+    ((text: string): void => {
+      process.stdout.write(text);
+    });
+  const file = canonicalTarget(root, spec.rel);
+  const blank = spec.blankLineAfter === true ? "\n" : "";
+  if (!existsSync(file)) {
+    say(`${spec.tag} 无基线条目（${spec.rel}）——无需裁剪${blank}\n`);
+    return 0;
+  }
+  const dead = spec.dead();
+  if (dead.length === 0) {
+    say(`${spec.tag} 基线条目全部命中——无死条目${blank}\n`);
+    return 0;
+  }
+  const drop = new Set(dead.map((e) => e.key));
+  const kept = readFileSync(file, "utf8")
+    .split("\n")
+    .filter((line) => {
+      const t = line.trim();
+      if (t === "" || t.startsWith("#")) return true;
+      return !drop.has(spec.keyOf(t.split("\t")));
+    });
+  writeBaseline(root, spec.rel, kept.join("\n").replace(/\n+$/, "\n"));
+  say(`${spec.tag} 已裁剪 ${drop.size} 条死条目：${blank}\n`);
+  for (const e of dead) say(`  - ${e.desc}${blank}\n`);
+  return 0;
+}
+
 // ── CLI ────────────────────────────────────────────────────────────────────
 
 function usage(): never {
@@ -393,6 +498,24 @@ function selfTest(): number {
   const check = (name: string, ok: boolean, detail = ""): void => {
     if (!ok) failures.push(`${name}${detail ? ` — ${detail}` : ""}`);
   };
+
+  // 布局单源（change `unify-baseline-layout`）：全部基线路径一律 baselines/<key>.<fmt>
+  check(
+    "baselinePath 单一布局",
+    baselinePath("visual-layout", "txt") ===
+      "scripts/check/baselines/visual-layout.txt",
+  );
+  check(
+    "baselineDir 绝对化",
+    baselineDir("/repo") === join("/repo", BASELINE_DIR),
+  );
+  let badKey = false;
+  try {
+    baselinePath("../escape", "txt");
+  } catch {
+    badKey = true;
+  }
+  check("baselinePath 拒绝路径穿越", badKey);
 
   // INV-2：过滤只保留本 ns 行 + 无 ns 引用的行
   const mixed = [
@@ -592,6 +715,92 @@ function selfTest(): number {
       .join("|") === "c/d.rs|R1|detail",
   );
   check("归一化：幂等", normalizeBaselineText(norm) === norm);
+
+  // 死条目裁剪（`--prune-baseline` 唯一实现）：只删死键、注释/空行保留、MUST NOT 新增
+  {
+    const dir = mkdtempSync(join(tmpdir(), "baseline-prune-"));
+    try {
+      const rel = baselinePath("prune-probe", "tsv");
+      mkdirSync(join(dir, BASELINE_DIR), { recursive: true });
+      const fixture = [
+        "# 头注释",
+        "Alpha\ta\t/items\t理由1",
+        "Beta\tb\t/items\t理由2",
+        "",
+        "Gamma\tc\t/items\t理由3",
+        "",
+      ].join("\n");
+      writeFileSync(join(dir, rel), fixture);
+      const say: string[] = [];
+      const io = (text: string): void => {
+        say.push(text);
+      };
+      const keyOf = (f: readonly string[]): string =>
+        [f[0] ?? "", f[1] ?? "", f[2] ?? "", f[3] ?? ""].join("\u0000");
+      let code = -1;
+      code = pruneBaseline(dir, {
+        rel,
+        tag: "[probe]",
+        io,
+        dead: () => [
+          {
+            key: ["Beta", "b", "/items", "理由2"].join("\u0000"),
+            desc: "Beta b /items",
+          },
+        ],
+        keyOf,
+      });
+      const kept = readFileSync(join(dir, rel), "utf8");
+      check("pruneBaseline 返回 0", code === 0, String(code));
+      check("pruneBaseline 只删死行", !kept.includes("理由2"));
+      check(
+        "pruneBaseline 保留注释/空行/其余行",
+        kept.includes("# 头注释") &&
+          kept.includes("Alpha") &&
+          kept.includes("Gamma"),
+      );
+      check(
+        "pruneBaseline MUST NOT 新增条目",
+        kept
+          .split("\n")
+          .filter((l) => l.trim() !== "" && !l.trimStart().startsWith("#"))
+          .length === 2,
+      );
+      check(
+        "pruneBaseline 打印裁剪清单",
+        say.join("").includes("已裁剪 1 条死条目") &&
+          say.join("").includes("  - Beta b /items"),
+      );
+      // 零死条目 ⇒ 文件逐字不变（不重写）
+      const before = readFileSync(join(dir, rel), "utf8");
+      code = pruneBaseline(dir, {
+        rel,
+        tag: "[probe]",
+        io,
+        dead: () => [],
+        keyOf,
+      });
+      check(
+        "pruneBaseline 零死条目不重写",
+        code === 0 && readFileSync(join(dir, rel), "utf8") === before,
+      );
+      // 缺基线文件 ⇒ 0，且 dead() 不被求值（与旧实现同序）
+      let called = false;
+      code = pruneBaseline(dir, {
+        rel: baselinePath("absent-probe", "tsv"),
+        tag: "[probe]",
+        io,
+        dead: () => {
+          called = true;
+          return [];
+        },
+        keyOf,
+      });
+      check("pruneBaseline 缺文件 ⇒ 0 且不扫描", code === 0 && !called);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }
 
   if (failures.length > 0) {
     console.error("❌ baseline-store 自测失败：");

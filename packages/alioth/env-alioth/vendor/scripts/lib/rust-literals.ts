@@ -11,7 +11,8 @@
  * 两个 API（同一词法实现）:
  *   - `rustStringLiterals(src)` → 字面量**内容**列表（按出现顺序；既有消费者用）
  *   - `extractRustLiterals(src)` → 带 `line` / `start` / `end` 的定位信息（新增消费者用，
- *     如 `check-dynamic-table-name.ts` / `check-knowledge-domains.ts` 的相邻 token 判定）
+ *     如 `check-knowledge-domains.ts` 的相邻 token 判定；原 `check-dynamic-table-name.ts`
+ *     已于 2026-10-12 退役——change `retire-dynamic-table-name`）
  */
 
 /** 字符串字面量（含定位） */
@@ -33,32 +34,32 @@ export function extractRustLiterals(src: string): RustLiteral[] {
   const n = src.length;
   /** 行号推进（切分区间内的换行计数） */
   const bump = (from: number, to: number) => {
-    for (let k = from; k < to && k < n; k++) if (src[k] === '\n') line++;
+    for (let k = from; k < to && k < n; k++) if (src[k] === "\n") line++;
   };
   while (i < n) {
     const c = src[i];
     const next = src[i + 1];
-    if (c === '\n') {
+    if (c === "\n") {
       line++;
       i++;
       continue;
     }
-    if (c === '/' && next === '/') {
-      while (i < n && src[i] !== '\n') i++;
+    if (c === "/" && next === "/") {
+      while (i < n && src[i] !== "\n") i++;
       continue;
     }
-    if (c === '/' && next === '*') {
+    if (c === "/" && next === "*") {
       i += 2;
       let depth = 1;
       while (i < n && depth > 0) {
-        if (src[i] === '/' && src[i + 1] === '*') {
+        if (src[i] === "/" && src[i + 1] === "*") {
           depth++;
           i += 2;
-        } else if (src[i] === '*' && src[i + 1] === '/') {
+        } else if (src[i] === "*" && src[i + 1] === "/") {
           depth--;
           i += 2;
         } else {
-          if (src[i] === '\n') line++;
+          if (src[i] === "\n") line++;
           i++;
         }
       }
@@ -68,7 +69,7 @@ export function extractRustLiterals(src: string): RustLiteral[] {
     if (rawStart) {
       const start = i;
       const startLine = line;
-      const hashes = rawStart[1] ?? '';
+      const hashes = rawStart[1] ?? "";
       const bodyStart = i + rawStart[0].length;
       const terminator = `"${hashes}`;
       const end = src.indexOf(terminator, bodyStart);
@@ -85,16 +86,16 @@ export function extractRustLiterals(src: string): RustLiteral[] {
       const start = i;
       const startLine = line;
       let j = i + normalStart[0].length;
-      let buf = '';
+      let buf = "";
       while (j < n) {
-        if (src[j] === '\\') {
-          if (src[j + 1] === '\n') line++;
-          buf += src[j + 1] ?? '';
+        if (src[j] === "\\") {
+          if (src[j + 1] === "\n") line++;
+          buf += src[j + 1] ?? "";
           j += 2;
           continue;
         }
         if (src[j] === '"') break;
-        if (src[j] === '\n') line++;
+        if (src[j] === "\n") line++;
         buf += src[j];
         j++;
       }

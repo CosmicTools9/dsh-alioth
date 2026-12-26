@@ -1,0 +1,3111 @@
+{
+  "contract": {
+    "$defs": {
+      "BindingStatus": {
+        "description": "Binding outcome for one record or sub-graph.",
+        "oneOf": [
+          {
+            "const": "bound",
+            "description": "Every required target, field and relation has model evidence.",
+            "type": "string"
+          },
+          {
+            "const": "partial",
+            "description": "Only non-required parts remain unresolved.",
+            "type": "string"
+          },
+          {
+            "const": "unresolved",
+            "description": "The record could not be resolved.",
+            "type": "string"
+          },
+          {
+            "const": "rejected",
+            "description": "The record is explicitly rejected.",
+            "type": "string"
+          }
+        ]
+      },
+      "BoundPackage": {
+        "additionalProperties": false,
+        "description": "L-MAP / Resolver output: explicit bindings, typed values, evidence and gaps.",
+        "properties": {
+          "contract_version": {
+            "description": "Exchange structure version; never inferred from the model or producer version.",
+            "type": "string"
+          },
+          "model_version": {
+            "description": "Model version the bindings target. Required on the bound side.",
+            "type": "string"
+          },
+          "observed_package_id": {
+            "description": "External package these bindings derive from (lineage).",
+            "type": "string"
+          },
+          "package_id": {
+            "description": "Stable bound package identity.",
+            "type": "string"
+          },
+          "producer": {
+            "$ref": "#/$defs/Producer",
+            "description": "L-MAP or Knowledge Resolver implementation identity."
+          },
+          "records": {
+            "description": "Closed bound record profiles.",
+            "items": {
+              "$ref": "#/$defs/BoundRecord"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "contract_version",
+          "model_version",
+          "package_id",
+          "producer",
+          "observed_package_id",
+          "records"
+        ],
+        "type": "object"
+      },
+      "BoundRecord": {
+        "anyOf": [
+          {
+            "$ref": "#/$defs/BusinessRecord",
+            "description": "Bound business record."
+          },
+          {
+            "$ref": "#/$defs/KnowledgeUnit",
+            "description": "Bound knowledge unit."
+          }
+        ],
+        "description": "Closed bound record profiles."
+      },
+      "BusinessRecord": {
+        "additionalProperties": false,
+        "description": "One bound business record.",
+        "properties": {
+          "binding": {
+            "$ref": "#/$defs/SemanticBinding",
+            "description": "Explicit binding status, coordinates, evidence and gaps."
+          },
+          "external_record_key": {
+            "description": "External record key inside the observed package.",
+            "type": "string"
+          },
+          "fields": {
+            "description": "Typed field write set.",
+            "items": {
+              "$ref": "#/$defs/FieldBinding"
+            },
+            "type": "array"
+          },
+          "observed_package_id": {
+            "description": "External package this binding derives from (lineage).",
+            "type": "string"
+          },
+          "profile": {
+            "$ref": "#/$defs/BusinessRecordProfile",
+            "description": "Fixed profile discriminator."
+          },
+          "record_key": {
+            "description": "Stable external record identity.",
+            "type": "string"
+          },
+          "relations": {
+            "description": "Bound model relations.",
+            "items": {
+              "$ref": "#/$defs/RelationBinding"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "profile",
+          "record_key",
+          "observed_package_id",
+          "external_record_key",
+          "binding",
+          "fields",
+          "relations"
+        ],
+        "type": "object"
+      },
+      "BusinessRecordProfile": {
+        "description": "Closed profile discriminator for bound business records.",
+        "oneOf": [
+          {
+            "const": "business_record",
+            "description": "Business record profile.",
+            "type": "string"
+          }
+        ]
+      },
+      "Citation": {
+        "additionalProperties": false,
+        "description": "A document citation carried by a knowledge candidate.",
+        "properties": {
+          "locator": {
+            "$ref": "#/$defs/DocumentLocator",
+            "description": "Precise citation location."
+          },
+          "quote": {
+            "description": "Optional quoted text.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "source": {
+            "$ref": "#/$defs/SourceRef",
+            "description": "Cited external source."
+          }
+        },
+        "required": [
+          "source",
+          "locator"
+        ],
+        "type": "object"
+      },
+      "CoordinateAxis": {
+        "description": "The three coordinate axes. Snapshots retain only the definitions.",
+        "oneOf": [
+          {
+            "const": "scene",
+            "description": "Scene axis.",
+            "type": "string"
+          },
+          {
+            "const": "factor",
+            "description": "Factor axis.",
+            "type": "string"
+          },
+          {
+            "const": "function",
+            "description": "Function axis.",
+            "type": "string"
+          }
+        ]
+      },
+      "Coordinates": {
+        "additionalProperties": false,
+        "description": "The three Alioth business coordinates. Unresolved axes stay `None`.\n\n`scene` / `factor` values MUST be verified by the resolver under the trusted\nconsumer namespace and the target `model_version`; this contract never\ntreats them as global codes.",
+        "properties": {
+          "factor": {
+            "description": "Factor coordinate, when resolved.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "function": {
+            "description": "Function coordinate, when resolved.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "scene": {
+            "description": "Scene coordinate, when resolved.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "type": "object"
+      },
+      "Document": {
+        "additionalProperties": false,
+        "description": "Extracted document shape (no model semantics).",
+        "properties": {
+          "content_hash": {
+            "description": "Lowercase hex SHA-256 of the extracted text.",
+            "type": "string"
+          },
+          "extractor": {
+            "$ref": "#/$defs/Producer",
+            "description": "Extractor implementation identity."
+          },
+          "idempotency_key": {
+            "description": "Stable replay/idempotency identity.",
+            "type": "string"
+          },
+          "profile": {
+            "$ref": "#/$defs/DocumentProfile",
+            "description": "Fixed profile discriminator."
+          },
+          "raw_ref": {
+            "$ref": "#/$defs/RawRef",
+            "description": "Raw document asset reference."
+          },
+          "record_key": {
+            "description": "Stable external record identity.",
+            "type": "string"
+          },
+          "source": {
+            "$ref": "#/$defs/SourceRef",
+            "description": "External source identity."
+          },
+          "title": {
+            "description": "Document title, when known.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "profile",
+          "record_key",
+          "idempotency_key",
+          "source",
+          "raw_ref",
+          "content_hash",
+          "extractor"
+        ],
+        "type": "object"
+      },
+      "DocumentLocator": {
+        "additionalProperties": false,
+        "description": "Precise location inside a document or raw payload.",
+        "properties": {
+          "char_end": {
+            "description": "Exclusive character offset end, when known.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "char_start": {
+            "description": "Inclusive character offset start, when known.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "page": {
+            "description": "1-based page number, when the source is paginated.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "section": {
+            "description": "Section or chapter label.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "uri": {
+            "description": "Document URI or asset path.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "uri"
+        ],
+        "type": "object"
+      },
+      "DocumentProfile": {
+        "description": "Closed profile discriminator for extracted documents.",
+        "oneOf": [
+          {
+            "const": "document",
+            "description": "Document profile.",
+            "type": "string"
+          }
+        ]
+      },
+      "Evidence": {
+        "additionalProperties": false,
+        "description": "Provenance for one observed or bound fact.",
+        "properties": {
+          "confidence": {
+            "description": "Optional confidence in `[0, 1]`; never replaces model evidence.",
+            "format": "float",
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "content_hash": {
+            "description": "Lowercase hex SHA-256 of the evidence content, when known.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "extractor": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/Producer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Extractor or mapper implementation identity."
+          },
+          "raw_ref": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/RawRef"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Raw asset reference, when the evidence points at a source asset."
+          },
+          "source": {
+            "$ref": "#/$defs/SourceRef",
+            "description": "External source identity."
+          },
+          "source_grade": {
+            "$ref": "#/$defs/SourceGrade",
+            "description": "Source grade assigned by the processing channel."
+          }
+        },
+        "required": [
+          "source",
+          "source_grade"
+        ],
+        "type": "object"
+      },
+      "ExchangeAct": {
+        "additionalProperties": false,
+        "description": "One exchange act: stable identity, lifecycle, package lineage, outcome and provenance.\n\nThe act references packages by ID; it never embeds package records or write\ninstructions. A `Committed` act is a decision record, not a persistence command.",
+        "properties": {
+          "binding_status": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/BindingStatus"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Roll-up binding outcome."
+          },
+          "bound_package_id": {
+            "description": "Bound package lineage.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "consumer": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/Producer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Consumer of the act (accepting/rejecting service)."
+          },
+          "content_hash": {
+            "description": "Lowercase hex SHA-256 of the canonical package bytes being exchanged.",
+            "type": "string"
+          },
+          "contract_version": {
+            "description": "Exchange structure version; an act requires the current version.",
+            "type": "string"
+          },
+          "direction": {
+            "$ref": "#/$defs/ExchangeDirection",
+            "description": "Exchange direction."
+          },
+          "exchange_id": {
+            "description": "Stable identity shared by every stage of this exchange.",
+            "type": "string"
+          },
+          "gaps": {
+            "description": "Roll-up mapping gaps.",
+            "items": {
+              "$ref": "#/$defs/MappingGap"
+            },
+            "type": "array"
+          },
+          "idempotency_key": {
+            "description": "Stable replay/idempotency identity for the act.",
+            "type": "string"
+          },
+          "model_version": {
+            "description": "Target model version; absent before binding.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "namespace": {
+            "description": "Consumer namespace the act is scoped to (trusted caller context).",
+            "type": "string"
+          },
+          "observed_package_id": {
+            "description": "Observed external package lineage.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "producer": {
+            "$ref": "#/$defs/Producer",
+            "description": "Producer of the act (adapter, mapper, resolver)."
+          },
+          "projected_package_id": {
+            "description": "Projected external package lineage.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "provenance": {
+            "$ref": "#/$defs/ExchangeProvenance",
+            "description": "Act-level provenance."
+          },
+          "state": {
+            "$ref": "#/$defs/ExchangeActState",
+            "description": "Current lifecycle stage."
+          }
+        },
+        "required": [
+          "contract_version",
+          "exchange_id",
+          "idempotency_key",
+          "content_hash",
+          "namespace",
+          "direction",
+          "state",
+          "producer",
+          "gaps",
+          "provenance"
+        ],
+        "type": "object"
+      },
+      "ExchangeActState": {
+        "description": "Lifecycle stage of one exchange act.",
+        "oneOf": [
+          {
+            "const": "observed",
+            "description": "External package observed; no model binding yet.",
+            "type": "string"
+          },
+          {
+            "const": "bound",
+            "description": "Bound package produced.",
+            "type": "string"
+          },
+          {
+            "const": "projected",
+            "description": "Outbound external package projected from a bound package.",
+            "type": "string"
+          },
+          {
+            "const": "committed",
+            "description": "Binding accepted for application.",
+            "type": "string"
+          },
+          {
+            "const": "rejected",
+            "description": "Exchange explicitly rejected.",
+            "type": "string"
+          }
+        ]
+      },
+      "ExchangeDirection": {
+        "description": "Direction of one exchange act.",
+        "oneOf": [
+          {
+            "const": "inbound",
+            "description": "External observation to model binding.",
+            "type": "string"
+          },
+          {
+            "const": "outbound",
+            "description": "Model binding to external projection.",
+            "type": "string"
+          }
+        ]
+      },
+      "ExchangeProvenance": {
+        "additionalProperties": false,
+        "description": "Act-level provenance roll-up.",
+        "properties": {
+          "evidence": {
+            "description": "Evidence collected for the act.",
+            "items": {
+              "$ref": "#/$defs/Evidence"
+            },
+            "type": "array"
+          },
+          "source_refs": {
+            "description": "External sources covered by this act.",
+            "items": {
+              "$ref": "#/$defs/SourceRef"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "source_refs",
+          "evidence"
+        ],
+        "type": "object"
+      },
+      "ExternalPackage": {
+        "additionalProperties": false,
+        "description": "Provider-neutral external package. It carries no model references,\ncoordinates, internal database identities or write instructions.",
+        "properties": {
+          "bound_package_id": {
+            "description": "Bound package this projection derives from; required on projected packages.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "contract_version": {
+            "description": "Exchange structure version; never inferred from the model or producer version.",
+            "type": "string"
+          },
+          "model_version": {
+            "description": "Target model version for projected packages; observed packages MUST NOT carry it.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "package_id": {
+            "description": "Stable external package identity.",
+            "type": "string"
+          },
+          "phase": {
+            "$ref": "#/$defs/ExternalPhase",
+            "description": "Observed or projected direction."
+          },
+          "producer": {
+            "$ref": "#/$defs/Producer",
+            "description": "Adapter, extractor, or mapper implementation identity."
+          },
+          "records": {
+            "description": "Closed external record profiles.",
+            "items": {
+              "$ref": "#/$defs/ExternalRecord"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "contract_version",
+          "package_id",
+          "phase",
+          "producer",
+          "records"
+        ],
+        "type": "object"
+      },
+      "ExternalPhase": {
+        "description": "Direction of an external provider representation.",
+        "oneOf": [
+          {
+            "const": "observed",
+            "description": "An inbound observation decoded by an adapter or extractor.",
+            "type": "string"
+          },
+          {
+            "const": "projected",
+            "description": "An outbound provider representation projected from a bound package.",
+            "type": "string"
+          }
+        ]
+      },
+      "ExternalRecord": {
+        "anyOf": [
+          {
+            "$ref": "#/$defs/ProviderRecord",
+            "description": "Provider business record."
+          },
+          {
+            "$ref": "#/$defs/Document",
+            "description": "Extracted document."
+          },
+          {
+            "$ref": "#/$defs/KnowledgeCandidate",
+            "description": "Extracted knowledge candidate."
+          }
+        ],
+        "description": "Closed external record profiles."
+      },
+      "ExternalValue": {
+        "description": "One closed external field value.",
+        "oneOf": [
+          {
+            "description": "Free text.",
+            "properties": {
+              "kind": {
+                "const": "string",
+                "type": "string"
+              },
+              "value": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind",
+              "value"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "Signed integer carried as a decimal string.",
+            "properties": {
+              "kind": {
+                "const": "integer",
+                "type": "string"
+              },
+              "value": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind",
+              "value"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "Exact decimal carried as a string.",
+            "properties": {
+              "kind": {
+                "const": "decimal",
+                "type": "string"
+              },
+              "value": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind",
+              "value"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "Boolean.",
+            "properties": {
+              "kind": {
+                "const": "boolean",
+                "type": "string"
+              },
+              "value": {
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "kind",
+              "value"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "Identifier carried as a string.",
+            "properties": {
+              "kind": {
+                "const": "id",
+                "type": "string"
+              },
+              "value": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind",
+              "value"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "Text list.",
+            "properties": {
+              "kind": {
+                "const": "string_list",
+                "type": "string"
+              },
+              "value": {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              }
+            },
+            "required": [
+              "kind",
+              "value"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "Explicit null.",
+            "properties": {
+              "kind": {
+                "const": "null",
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind"
+            ],
+            "type": "object"
+          }
+        ]
+      },
+      "FieldBinding": {
+        "additionalProperties": false,
+        "description": "One bound model field.",
+        "properties": {
+          "evidence": {
+            "description": "Model evidence supporting this field binding.",
+            "items": {
+              "$ref": "#/$defs/Evidence"
+            },
+            "type": "array"
+          },
+          "field": {
+            "$ref": "#/$defs/ModelRef",
+            "description": "Target collection and field."
+          },
+          "value": {
+            "$ref": "#/$defs/TypedValue",
+            "description": "Typed write value."
+          }
+        },
+        "required": [
+          "field",
+          "value",
+          "evidence"
+        ],
+        "type": "object"
+      },
+      "GraphDerivation": {
+        "description": "How an edge or node relates to declared facts.",
+        "oneOf": [
+          {
+            "const": "none",
+            "description": "A single declared fact.",
+            "type": "string"
+          },
+          {
+            "const": "aggregate",
+            "description": "A visual roll-up that carries counts, not one declaration.",
+            "type": "string"
+          },
+          {
+            "const": "inverse",
+            "description": "A fact read in the reverse of its storage direction.",
+            "type": "string"
+          },
+          {
+            "const": "layout",
+            "description": "A layout-only edge with no factual authority.",
+            "type": "string"
+          }
+        ]
+      },
+      "GraphEdge": {
+        "additionalProperties": false,
+        "description": "One edge of the projection.",
+        "properties": {
+          "derivation": {
+            "$ref": "#/$defs/GraphDerivation",
+            "description": "How this edge relates to declared facts."
+          },
+          "id": {
+            "description": "Stable edge id; carries the declaring field or relation name, never `(source,target,kind)` alone.",
+            "type": "string"
+          },
+          "inherited_from": {
+            "description": "Ancestor that declares this edge, when reached by inheritance.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "kind": {
+            "$ref": "#/$defs/GraphEdgeKind",
+            "description": "Edge kind."
+          },
+          "label": {
+            "description": "Display label for relation and reference edges.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "presence": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/GraphPresence"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Cross-layer presence; `None` on single-plane projections that predate composition."
+          },
+          "reference": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/GraphReference"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Reference payload, present on `reference` edges.\n\nRelation mechanism, cardinality and keys are carried by the relation node\n([`GraphRelationNode`]), never duplicated on the edge."
+          },
+          "source": {
+            "description": "Source node id.",
+            "type": "string"
+          },
+          "sources": {
+            "description": "Provenance entries.",
+            "items": {
+              "$ref": "#/$defs/GraphSourceRef"
+            },
+            "type": "array"
+          },
+          "target": {
+            "description": "Target node id.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "kind",
+          "source",
+          "target",
+          "derivation",
+          "sources"
+        ],
+        "type": "object"
+      },
+      "GraphEdgeKind": {
+        "description": "Edge kind; the closed vocabulary of graph relations.",
+        "oneOf": [
+          {
+            "const": "contains",
+            "description": "Category → collection (layout derivation).",
+            "type": "string"
+          },
+          {
+            "const": "is-a",
+            "description": "Child → parent; every parent of a multi-inheriting collection is kept.",
+            "type": "string"
+          },
+          {
+            "const": "declares",
+            "description": "Collection → field.",
+            "type": "string"
+          },
+          {
+            "const": "reference",
+            "description": "Declaring source → real target (`target_table` decides the target).",
+            "type": "string"
+          },
+          {
+            "const": "relation-left",
+            "description": "Source side of a relation through its relation node.",
+            "type": "string"
+          },
+          {
+            "const": "relation-right",
+            "description": "Target side of a relation through its relation node.",
+            "type": "string"
+          },
+          {
+            "const": "stored-as",
+            "description": "Relation → junction collection.",
+            "type": "string"
+          },
+          {
+            "const": "has-axis",
+            "description": "Lifecycle collection → coordinate axis (capability only).",
+            "type": "string"
+          },
+          {
+            "const": "derived-from",
+            "description": "Derived `_f_/_t_` field → `dk_function`.",
+            "type": "string"
+          },
+          {
+            "const": "defined-by",
+            "description": "Field or collection → approved semantic term.",
+            "type": "string"
+          },
+          {
+            "const": "has-value",
+            "description": "Field → explicit enumeration value.",
+            "type": "string"
+          }
+        ]
+      },
+      "GraphFreshness": {
+        "description": "Freshness of the composed graph sources.",
+        "oneOf": [
+          {
+            "const": "fresh",
+            "description": "Every required source was read and is current.",
+            "type": "string"
+          },
+          {
+            "const": "stale",
+            "description": "A source is older than its known revision.",
+            "type": "string"
+          },
+          {
+            "const": "unknown",
+            "description": "Availability or version could not be established.",
+            "type": "string"
+          }
+        ]
+      },
+      "GraphLens": {
+        "description": "Graph lens rendered by the ontology graph workbench.",
+        "oneOf": [
+          {
+            "const": "semantic",
+            "description": "Approved semantic concepts and terms only.",
+            "type": "string"
+          },
+          {
+            "const": "metadata",
+            "description": "Live declaration structure (object space and inheritance); the default lens.",
+            "type": "string"
+          },
+          {
+            "const": "mapping",
+            "description": "Cross-layer mapping between live declarations and published artefacts.",
+            "type": "string"
+          }
+        ]
+      },
+      "GraphMode": {
+        "description": "Requested graph extent.",
+        "oneOf": [
+          {
+            "const": "overview",
+            "description": "Budgeted overview of the whole lens; the default mode.",
+            "type": "string"
+          },
+          {
+            "const": "neighborhood",
+            "description": "Bounded neighbourhood around one seed node.",
+            "type": "string"
+          }
+        ]
+      },
+      "GraphNode": {
+        "description": "One declaration-driven node of the projection.\n\nNode identity is always a string; the `kind` tag is the JSON discriminator.",
+        "oneOf": [
+          {
+            "additionalProperties": false,
+            "description": "Layout/filter grouping derived from declaration category.",
+            "properties": {
+              "id": {
+                "description": "Stable node id (`category:{name}`).",
+                "type": "string"
+              },
+              "kind": {
+                "const": "category",
+                "type": "string"
+              },
+              "name": {
+                "description": "Declared category name.",
+                "type": "string"
+              },
+              "presence": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/GraphPresence"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Cross-layer presence; `None` on single-plane projections that predate composition."
+              },
+              "sources": {
+                "description": "Provenance entries.",
+                "items": {
+                  "$ref": "#/$defs/GraphSourceRef"
+                },
+                "type": "array"
+              }
+            },
+            "required": [
+              "kind",
+              "id",
+              "name",
+              "sources"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "description": "Object-space collection (live declaration or published concept).",
+            "properties": {
+              "category": {
+                "description": "Declared category, when one is assigned.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "id": {
+                "description": "Stable node id (`collection:isahl.<table>`).",
+                "type": "string"
+              },
+              "is_leaf": {
+                "description": "Whether the collection is a leaf (folded as `+N leaves` in overview).",
+                "type": "boolean"
+              },
+              "kind": {
+                "const": "collection",
+                "type": "string"
+              },
+              "leaf_count": {
+                "description": "Number of leaf descendants folded under a non-leaf overview node.\n\n`Some` only in overview for non-leaf collections; `None` in neighbourhood.",
+                "format": "uint",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "presence": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/GraphPresence"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Cross-layer presence; `None` on single-plane projections that predate composition."
+              },
+              "sources": {
+                "description": "Provenance entries.",
+                "items": {
+                  "$ref": "#/$defs/GraphSourceRef"
+                },
+                "type": "array"
+              },
+              "table": {
+                "description": "Fully qualified collection name (`schema.table`).",
+                "type": "string"
+              },
+              "title": {
+                "description": "Display title, when the declaration carries one.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "kind",
+              "id",
+              "table",
+              "is_leaf",
+              "sources"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "description": "Declared field, owned by its declaring collection.",
+            "properties": {
+              "data_type": {
+                "description": "Declared data type, when present.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "id": {
+                "description": "Stable node id (`field:<declaring-table>:<logical-name>`).",
+                "type": "string"
+              },
+              "inherited_from": {
+                "description": "Ancestor that declares this field, when the node is reached by inheritance.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "is_required": {
+                "description": "Whether the field is required.",
+                "type": "boolean"
+              },
+              "kind": {
+                "const": "field",
+                "type": "string"
+              },
+              "name": {
+                "description": "Logical field name.",
+                "type": "string"
+              },
+              "presence": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/GraphPresence"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Cross-layer presence; `None` on single-plane projections that predate composition."
+              },
+              "sources": {
+                "description": "Provenance entries.",
+                "items": {
+                  "$ref": "#/$defs/GraphSourceRef"
+                },
+                "type": "array"
+              },
+              "table": {
+                "description": "Declaring collection the field belongs to (the inheritance ancestor, not a copy).",
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind",
+              "id",
+              "table",
+              "name",
+              "is_required",
+              "sources"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "description": "Published relation or explicit reference declaration.",
+            "properties": {
+              "card": {
+                "description": "Declared cardinality name; it does not prove function-uniqueness.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "dual_names": {
+                "description": "Declared dual relation names kept alongside this visual relation.",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "id": {
+                "description": "Stable node id.",
+                "type": "string"
+              },
+              "junction_left_key": {
+                "description": "Physical left-end column inside the junction collection.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "junction_right_key": {
+                "description": "Physical right-end column inside the junction collection.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "junction_table": {
+                "description": "Junction collection carrying a bridge relation, when the relation is bridged.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "kind": {
+                "const": "relation",
+                "type": "string"
+              },
+              "left_key": {
+                "description": "Physical key of the left/source end on the declaring collection.",
+                "type": "string"
+              },
+              "local_key": {
+                "description": "Local key on the declaring collection, when the storage is array- or target-key based.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "mechanism": {
+                "description": "Relation mechanism (`qk`/`sk`/`fk`/`ck`/`tk`/`lk`/`lv`/`dk`/`r`/`rr`).",
+                "type": "string"
+              },
+              "name": {
+                "description": "Relation name as declared.",
+                "type": "string"
+              },
+              "presence": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/GraphPresence"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Cross-layer presence; `None` on single-plane projections that predate composition."
+              },
+              "right_key": {
+                "description": "Physical key of the right/target end.",
+                "type": "string"
+              },
+              "sources": {
+                "description": "Provenance entries.",
+                "items": {
+                  "$ref": "#/$defs/GraphSourceRef"
+                },
+                "type": "array"
+              },
+              "target_key": {
+                "description": "Physical key on the target collection, when the storage is reverse.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "kind",
+              "id",
+              "name",
+              "mechanism",
+              "left_key",
+              "right_key",
+              "dual_names",
+              "sources"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "description": "Scene/factor/function coordinate capability.",
+            "properties": {
+              "axis": {
+                "$ref": "#/$defs/CoordinateAxis",
+                "description": "The coordinate axis this node represents."
+              },
+              "id": {
+                "description": "Stable node id (`axis:{axis}`).",
+                "type": "string"
+              },
+              "kind": {
+                "const": "coordinate-axis",
+                "type": "string"
+              },
+              "presence": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/GraphPresence"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Cross-layer presence; `None` on single-plane projections that predate composition."
+              },
+              "sources": {
+                "description": "Provenance entries.",
+                "items": {
+                  "$ref": "#/$defs/GraphSourceRef"
+                },
+                "type": "array"
+              }
+            },
+            "required": [
+              "kind",
+              "id",
+              "axis",
+              "sources"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "description": "Approved semantic term.",
+            "properties": {
+              "aliases": {
+                "default": [],
+                "description": "All approved business-term names and their synonyms attached to this binding.\n\nSearch-only aliases: the node identity remains the binding scope, and these\nnames MUST NOT be treated as independent semantic bindings.",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "definition": {
+                "description": "Term definition, when approved.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "id": {
+                "description": "Stable node id.",
+                "type": "string"
+              },
+              "kind": {
+                "const": "semantic-term",
+                "type": "string"
+              },
+              "presence": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/GraphPresence"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Cross-layer presence; `None` on single-plane projections that predate composition."
+              },
+              "sources": {
+                "description": "Provenance entries.",
+                "items": {
+                  "$ref": "#/$defs/GraphSourceRef"
+                },
+                "type": "array"
+              },
+              "synonyms": {
+                "description": "Approved synonyms.",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "term": {
+                "description": "Preferred term label.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind",
+              "id",
+              "term",
+              "synonyms",
+              "sources"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "description": "Explicit enumeration value of a field or semantic binding.",
+            "properties": {
+              "id": {
+                "description": "Stable node id.",
+                "type": "string"
+              },
+              "kind": {
+                "const": "enum-value",
+                "type": "string"
+              },
+              "label": {
+                "description": "Display label, when the declaration carries one.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "presence": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/GraphPresence"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Cross-layer presence; `None` on single-plane projections that predate composition."
+              },
+              "sources": {
+                "description": "Provenance entries.",
+                "items": {
+                  "$ref": "#/$defs/GraphSourceRef"
+                },
+                "type": "array"
+              },
+              "value": {
+                "description": "Wire value carried as a string.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind",
+              "id",
+              "value",
+              "sources"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "description": "A real target that is missing from the declaration face.\n\nNever used for unloaded or budget-truncated nodes.",
+            "properties": {
+              "id": {
+                "description": "Stable node id (the missing key).",
+                "type": "string"
+              },
+              "kind": {
+                "const": "unresolved",
+                "type": "string"
+              },
+              "presence": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/GraphPresence"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Cross-layer presence; `None` on single-plane projections that predate composition."
+              },
+              "reason": {
+                "description": "Machine-readable reason code for the missing declaration.",
+                "type": "string"
+              },
+              "sources": {
+                "description": "Provenance entries of the declaration that points at the missing target.",
+                "items": {
+                  "$ref": "#/$defs/GraphSourceRef"
+                },
+                "type": "array"
+              }
+            },
+            "required": [
+              "kind",
+              "id",
+              "reason",
+              "sources"
+            ],
+            "type": "object"
+          }
+        ]
+      },
+      "GraphPage": {
+        "additionalProperties": false,
+        "description": "Budget and continuation state of one projection page.",
+        "properties": {
+          "next_cursor": {
+            "description": "Opaque cursor for the next page; bound to query and source versions.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "returned_edges": {
+            "description": "Edges returned in this page.",
+            "format": "uint",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "returned_nodes": {
+            "description": "Nodes returned in this page.",
+            "format": "uint",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "total_edges": {
+            "description": "Total edge count; present only when the count is reliable.",
+            "format": "uint",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "total_nodes": {
+            "description": "Total node count; present only when the count is reliable.",
+            "format": "uint",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "truncated": {
+            "description": "Whether a server-side budget cut the page.",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "returned_nodes",
+          "returned_edges",
+          "truncated"
+        ],
+        "type": "object"
+      },
+      "GraphPresence": {
+        "description": "Cross-layer presence of a node/edge in the composed projection.\n\nOnly `not-in-*` values assert the fact is absent from the other side; when\nthat side was not loaded (or is unavailable) the value is `unknown`.",
+        "oneOf": [
+          {
+            "const": "present",
+            "description": "The fact exists on every loaded side.",
+            "type": "string"
+          },
+          {
+            "const": "not-in-live",
+            "description": "The fact exists in published artefacts but not in live declarations.",
+            "type": "string"
+          },
+          {
+            "const": "not-in-published",
+            "description": "The fact exists in live declarations but not in the published snapshot.",
+            "type": "string"
+          },
+          {
+            "const": "unknown",
+            "description": "Presence on the other side could not be established.",
+            "type": "string"
+          }
+        ]
+      },
+      "GraphProjection": {
+        "additionalProperties": false,
+        "description": "Read-only graph projection: a request-scoped composition of existing facts.\n\nThe projection owns no facts, is never persisted and is never a generator\ninput. Its [`Self::contract_version`] describes the DTO wire shape only.",
+        "properties": {
+          "contract_version": {
+            "description": "DTO shape version; independent of any model or package version.",
+            "type": "string"
+          },
+          "declared_fields": {
+            "default": null,
+            "description": "Total declared field declarations behind this projection, independent of\nsemantic bindings and page/kind/category filters.\n\nThis is the semantic-coverage denominator: it must never be derived from\nthe projected field nodes or the binding count. `None` means the source\ndid not provide a declared total; consumers must treat coverage as unknown\nrather than 0% or 100%.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "edges": {
+            "description": "Projected edges.",
+            "items": {
+              "$ref": "#/$defs/GraphEdge"
+            },
+            "type": "array"
+          },
+          "lens": {
+            "$ref": "#/$defs/GraphLens",
+            "description": "Lens this projection was produced for."
+          },
+          "mode": {
+            "$ref": "#/$defs/GraphMode",
+            "description": "Extent this projection was produced for."
+          },
+          "nodes": {
+            "description": "Projected nodes.",
+            "items": {
+              "$ref": "#/$defs/GraphNode"
+            },
+            "type": "array"
+          },
+          "page": {
+            "$ref": "#/$defs/GraphPage",
+            "description": "Budget and continuation state."
+          },
+          "seed": {
+            "description": "Seed node id, when the query was seeded.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "semantic_bindings": {
+            "default": [],
+            "description": "Approved semantic bindings, independent of graph kind filters and page budgets.",
+            "items": {
+              "$ref": "#/$defs/GraphSemanticBinding"
+            },
+            "type": "array"
+          },
+          "source_versions": {
+            "$ref": "#/$defs/GraphSourceVersions",
+            "description": "Versions and freshness of every composed source."
+          }
+        },
+        "required": [
+          "contract_version",
+          "lens",
+          "mode",
+          "source_versions",
+          "nodes",
+          "edges",
+          "page"
+        ],
+        "type": "object"
+      },
+      "GraphQuery": {
+        "additionalProperties": false,
+        "description": "Bounded graph query.\n\nEvery field is optional on the wire; the defaults are the metadata lens in\noverview mode with no limit.",
+        "properties": {
+          "category": {
+            "default": null,
+            "description": "Category filter; layout only.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "cursor": {
+            "default": null,
+            "description": "Opaque continuation cursor issued by a previous page.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "hops": {
+            "default": null,
+            "description": "Neighbourhood depth (1..=3), when the mode uses one.",
+            "format": "uint8",
+            "maximum": 255,
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "kinds": {
+            "default": null,
+            "description": "Comma-separated node/edge kind tag filter; absent keeps every kind.\n\nCarried as one string because the HTTP extractor is serde_urlencoded,\nwhich cannot fill a `Vec` from repeated keys; the provider splits and\nvalidates the values.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "lens": {
+            "$ref": "#/$defs/GraphLens",
+            "default": "metadata",
+            "description": "Requested lens; defaults to [`GraphLens::Metadata`]."
+          },
+          "limit": {
+            "default": null,
+            "description": "Node budget; absent means the server default (capped at 100).",
+            "format": "uint",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "mode": {
+            "$ref": "#/$defs/GraphMode",
+            "default": "overview",
+            "description": "Requested extent; defaults to [`GraphMode::Overview`]."
+          },
+          "seed": {
+            "default": null,
+            "description": "Seed node id, required by [`GraphMode::Neighborhood`].",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "type": "object"
+      },
+      "GraphReference": {
+        "additionalProperties": false,
+        "description": "One reference declaration carried by a `reference` edge.",
+        "properties": {
+          "inherited_from": {
+            "description": "Ancestor that declares this reference, when reached by inheritance.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "physical_key": {
+            "description": "Physical key column or array carrying the reference.",
+            "type": "string"
+          },
+          "reference_kind": {
+            "description": "Declared reference kind (`qk`/`sk`/`fk`/`ck`/`tk`/`lk`/`lv`/`dk`); a type, never the target.",
+            "type": "string"
+          },
+          "storage": {
+            "$ref": "#/$defs/GraphStorage",
+            "description": "Where the physical key lives. `junction` points at a relation node, never at keys."
+          },
+          "target_table": {
+            "description": "Fully qualified real target collection.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "reference_kind",
+          "storage",
+          "physical_key",
+          "target_table"
+        ],
+        "type": "object"
+      },
+      "GraphSemanticBinding": {
+        "additionalProperties": false,
+        "description": "One approved semantic binding carried by a projection.\n\nA complete side channel: it is independent of graph kind filters and page budgets,\nso semantic-lens filtering never derives bindings from a filtered edge page.",
+        "properties": {
+          "ancestors": {
+            "description": "Fully qualified ancestor collections (inheritance closure).",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "collection": {
+            "description": "Fully qualified collection carrying the approved binding.",
+            "type": "string"
+          },
+          "field": {
+            "description": "Bound field name, when the binding is field-scoped.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "sources": {
+            "description": "Provenance entries.",
+            "items": {
+              "$ref": "#/$defs/GraphSourceRef"
+            },
+            "type": "array"
+          },
+          "term": {
+            "description": "Approved term name, when present.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "collection",
+          "ancestors",
+          "sources"
+        ],
+        "type": "object"
+      },
+      "GraphSourcePlane": {
+        "description": "Plane a graph fact was read from.",
+        "oneOf": [
+          {
+            "const": "live",
+            "description": "Live declaration face (`isahl_meta`).",
+            "type": "string"
+          },
+          {
+            "const": "published",
+            "description": "Published snapshot, relation-index or semantic-index artefacts.",
+            "type": "string"
+          },
+          {
+            "const": "approved",
+            "description": "Approved ontology semantics.",
+            "type": "string"
+          },
+          {
+            "const": "contract",
+            "description": "Ontology contract (coordinates, derivation contracts).",
+            "type": "string"
+          }
+        ]
+      },
+      "GraphSourceRef": {
+        "additionalProperties": false,
+        "description": "One provenance entry of a node or edge.\n\nA single-fact element carries exactly one entry; a cross-layer composed node\ncarries one entry per contributing plane. No entry may overwrite another.",
+        "properties": {
+          "config_path": {
+            "description": "Declaration or contract path that carries the fact.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "field": {
+            "description": "Logical field name, when the fact is field-scoped.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "model_version": {
+            "description": "Model version of the published snapshot the fact came from.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "observed_at": {
+            "description": "Observation timestamp of the live face; display only, never a cursor identity.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "package_id": {
+            "description": "Package id of the published artefact the fact came from.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "plane": {
+            "$ref": "#/$defs/GraphSourcePlane",
+            "description": "Plane this fact came from."
+          },
+          "table": {
+            "description": "Fully qualified collection the fact belongs to, when the fact is table-scoped.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "plane"
+        ],
+        "type": "object"
+      },
+      "GraphSourceVersions": {
+        "additionalProperties": false,
+        "description": "Versions and freshness of every source composed into one projection.",
+        "properties": {
+          "freshness": {
+            "$ref": "#/$defs/GraphFreshness",
+            "description": "Roll-up freshness of the composed sources."
+          },
+          "live_observed_at": {
+            "description": "Live observation timestamp; display only and excluded from cursor identity.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "live_revision": {
+            "description": "Content revision fingerprint of the live declaration face.\n\nCursor identity uses this value, never [`Self::live_observed_at`].",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "relation_index_version": {
+            "description": "Published relation-index version.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "semantic_index_version": {
+            "description": "Published semantic-index version.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "snapshot_model_version": {
+            "description": "Model version of the published snapshot.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "snapshot_package_id": {
+            "description": "Package id of the published snapshot.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "freshness"
+        ],
+        "type": "object"
+      },
+      "GraphStorage": {
+        "description": "Storage direction of one reference declaration.",
+        "oneOf": [
+          {
+            "const": "local_key",
+            "description": "Key column on the declaring (source) collection.",
+            "type": "string"
+          },
+          {
+            "const": "local_array",
+            "description": "Array column on the declaring (source) collection.",
+            "type": "string"
+          },
+          {
+            "const": "target_key",
+            "description": "Key column on the target collection (reverse storage).",
+            "type": "string"
+          },
+          {
+            "const": "junction",
+            "description": "Junction collection carrying both key ends.",
+            "type": "string"
+          }
+        ]
+      },
+      "KnowledgeCandidate": {
+        "additionalProperties": false,
+        "description": "Extracted knowledge candidate (no model bindings).",
+        "properties": {
+          "body": {
+            "description": "Knowledge body; its lowercase hex SHA-256 MUST equal `content_hash`.",
+            "type": "string"
+          },
+          "citations": {
+            "description": "Document citations.",
+            "items": {
+              "$ref": "#/$defs/Citation"
+            },
+            "type": "array"
+          },
+          "code": {
+            "description": "Knowledge code (external version-chain key).",
+            "type": "string"
+          },
+          "content_hash": {
+            "description": "Lowercase hex SHA-256 of `body`.",
+            "type": "string"
+          },
+          "evidence": {
+            "description": "Extraction evidence.",
+            "items": {
+              "$ref": "#/$defs/Evidence"
+            },
+            "type": "array"
+          },
+          "idempotency_key": {
+            "description": "Stable replay/idempotency identity.",
+            "type": "string"
+          },
+          "jurisdiction": {
+            "description": "Jurisdiction label, when the source declares one.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "level": {
+            "description": "Knowledge level label, when the source declares one.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "parent_code": {
+            "description": "Parent knowledge code, when the candidate has a hierarchy parent.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "previous_key": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/RevisionRef"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "External revision anchor of the current version this candidate revises."
+          },
+          "profile": {
+            "$ref": "#/$defs/KnowledgeCandidateProfile",
+            "description": "Fixed profile discriminator."
+          },
+          "raw_ref": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/RawRef"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Raw asset reference for the candidate source."
+          },
+          "record_key": {
+            "description": "Stable external record identity.",
+            "type": "string"
+          },
+          "source": {
+            "$ref": "#/$defs/SourceRef",
+            "description": "External source identity."
+          },
+          "title": {
+            "description": "Knowledge title.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "profile",
+          "record_key",
+          "idempotency_key",
+          "source",
+          "code",
+          "title",
+          "body",
+          "content_hash",
+          "citations",
+          "evidence"
+        ],
+        "type": "object"
+      },
+      "KnowledgeCandidateProfile": {
+        "description": "Closed profile discriminator for knowledge candidates.",
+        "oneOf": [
+          {
+            "const": "knowledge_candidate",
+            "description": "Knowledge candidate profile.",
+            "type": "string"
+          }
+        ]
+      },
+      "KnowledgeUnit": {
+        "additionalProperties": false,
+        "description": "One resolved knowledge unit bound to a registered knowledge target.",
+        "properties": {
+          "binding": {
+            "$ref": "#/$defs/SemanticBinding",
+            "description": "Explicit binding status, coordinates, evidence and gaps."
+          },
+          "body": {
+            "description": "Knowledge body; its lowercase hex SHA-256 MUST equal `content_hash`.",
+            "type": "string"
+          },
+          "citations": {
+            "description": "Document citations.",
+            "items": {
+              "$ref": "#/$defs/Citation"
+            },
+            "type": "array"
+          },
+          "code": {
+            "description": "Knowledge code (external version-chain key).",
+            "type": "string"
+          },
+          "content_hash": {
+            "description": "Lowercase hex SHA-256 of `body`.",
+            "type": "string"
+          },
+          "external_record_key": {
+            "description": "External record key inside the observed package.",
+            "type": "string"
+          },
+          "fields": {
+            "description": "Typed field write set for the target knowledge table.",
+            "items": {
+              "$ref": "#/$defs/FieldBinding"
+            },
+            "type": "array"
+          },
+          "observed_package_id": {
+            "description": "External package this binding derives from (lineage).",
+            "type": "string"
+          },
+          "parent_code": {
+            "description": "Parent knowledge code, when the unit has a hierarchy parent.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "previous_key": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/RevisionRef"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "External revision anchor of the current version this unit revises."
+          },
+          "profile": {
+            "$ref": "#/$defs/KnowledgeUnitProfile",
+            "description": "Fixed profile discriminator."
+          },
+          "record_key": {
+            "description": "Stable external record identity.",
+            "type": "string"
+          },
+          "title": {
+            "description": "Knowledge title.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "profile",
+          "record_key",
+          "observed_package_id",
+          "external_record_key",
+          "binding",
+          "code",
+          "title",
+          "body",
+          "content_hash",
+          "citations",
+          "fields"
+        ],
+        "type": "object"
+      },
+      "KnowledgeUnitProfile": {
+        "description": "Closed profile discriminator for bound knowledge units.",
+        "oneOf": [
+          {
+            "const": "knowledge_unit",
+            "description": "Knowledge unit profile.",
+            "type": "string"
+          }
+        ]
+      },
+      "MappingGap": {
+        "additionalProperties": false,
+        "description": "One explicit, non-silent mapping gap.",
+        "properties": {
+          "candidates": {
+            "description": "Candidate targets considered, when any.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "field_path": {
+            "description": "JSON field path or relation name inside the record.",
+            "type": "string"
+          },
+          "reason": {
+            "$ref": "#/$defs/MappingGapReason",
+            "description": "Stable gap reason."
+          },
+          "record_key": {
+            "description": "External record key the gap belongs to.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "record_key",
+          "field_path",
+          "reason",
+          "candidates"
+        ],
+        "type": "object"
+      },
+      "MappingGapReason": {
+        "description": "Why a field, relation, target or coordinate could not be bound.",
+        "oneOf": [
+          {
+            "const": "missing_model_target",
+            "description": "The target collection/field does not exist in the model.",
+            "type": "string"
+          },
+          {
+            "const": "missing_relation",
+            "description": "A required relation has no model mechanism.",
+            "type": "string"
+          },
+          {
+            "const": "coordinate_unverified",
+            "description": "The coordinate code was not verified under the consumer namespace.",
+            "type": "string"
+          },
+          {
+            "const": "coordinate_version_mismatch",
+            "description": "The coordinate code version does not match the target model version.",
+            "type": "string"
+          },
+          {
+            "const": "seed_managed_target",
+            "description": "The target is managed by the seed authority chain.",
+            "type": "string"
+          },
+          {
+            "const": "unsupported_value",
+            "description": "The external value has no representable model type.",
+            "type": "string"
+          },
+          {
+            "const": "ambiguous_candidate",
+            "description": "Multiple candidates remain after evidence evaluation.",
+            "type": "string"
+          }
+        ]
+      },
+      "ModelRef": {
+        "additionalProperties": false,
+        "description": "A model collection, optionally narrowed to one field.",
+        "properties": {
+          "collection": {
+            "description": "Model collection (table) name.",
+            "type": "string"
+          },
+          "field": {
+            "description": "Model field name when the reference targets a field.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "collection"
+        ],
+        "type": "object"
+      },
+      "ModelSnapshot": {
+        "additionalProperties": false,
+        "description": "Read-only projection of the published model. It is not an authoring store,\nnot a generator input, and carries only coordinate axis definitions.",
+        "properties": {
+          "concepts": {
+            "description": "Concepts with fields and inheritance.",
+            "items": {
+              "$ref": "#/$defs/SnapshotConcept"
+            },
+            "type": "array"
+          },
+          "contract_version": {
+            "description": "Exchange structure version; never inferred from the model or producer version.",
+            "type": "string"
+          },
+          "dimensions": {
+            "description": "Coordinate axis definitions only; never a cross-namespace code table.",
+            "items": {
+              "$ref": "#/$defs/CoordinateAxis"
+            },
+            "type": "array"
+          },
+          "model_version": {
+            "description": "Published model version shared by all snapshot facts.",
+            "type": "string"
+          },
+          "package_id": {
+            "description": "Stable snapshot package identity.",
+            "type": "string"
+          },
+          "producer": {
+            "$ref": "#/$defs/Producer",
+            "description": "Snapshot generator implementation identity."
+          },
+          "relations": {
+            "description": "Declared relations.",
+            "items": {
+              "$ref": "#/$defs/SnapshotRelation"
+            },
+            "type": "array"
+          },
+          "semantics": {
+            "description": "Approved+effective semantics.",
+            "items": {
+              "$ref": "#/$defs/SnapshotSemantic"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "contract_version",
+          "model_version",
+          "package_id",
+          "producer",
+          "concepts",
+          "relations",
+          "semantics",
+          "dimensions"
+        ],
+        "type": "object"
+      },
+      "Producer": {
+        "additionalProperties": false,
+        "description": "Identifies the implementation that produced an exchange package.",
+        "properties": {
+          "name": {
+            "description": "Stable producer name.",
+            "type": "string"
+          },
+          "version": {
+            "description": "Producer implementation version, independent of contract and model versions.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "version"
+        ],
+        "type": "object"
+      },
+      "ProviderRecord": {
+        "additionalProperties": false,
+        "description": "Inbound/outbound provider record shape (no model semantics).",
+        "properties": {
+          "content_hash": {
+            "description": "Lowercase hex SHA-256 of the canonical `fields` encoding.\n\nRequired when `raw_ref` is absent; always verified when present.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "fields": {
+            "additionalProperties": {
+              "$ref": "#/$defs/ExternalValue"
+            },
+            "description": "Closed external field values, keyed by external field name.",
+            "type": "object"
+          },
+          "idempotency_key": {
+            "description": "Stable replay/idempotency identity.",
+            "type": "string"
+          },
+          "observed_at": {
+            "description": "Observed timestamp in RFC 3339 form.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "profile": {
+            "$ref": "#/$defs/ProviderRecordProfile",
+            "description": "Fixed profile discriminator."
+          },
+          "raw_ref": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/RawRef"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Raw payload reference, when the provider delivers an asset."
+          },
+          "record_key": {
+            "description": "Stable external record identity.",
+            "type": "string"
+          },
+          "revision": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/RevisionRef"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "External stable revision anchor, when the provider exposes one."
+          },
+          "source": {
+            "$ref": "#/$defs/SourceRef",
+            "description": "External source identity."
+          }
+        },
+        "required": [
+          "profile",
+          "record_key",
+          "idempotency_key",
+          "source",
+          "fields"
+        ],
+        "type": "object"
+      },
+      "ProviderRecordProfile": {
+        "description": "Closed profile discriminator for provider records.",
+        "oneOf": [
+          {
+            "const": "provider_record",
+            "description": "Provider record profile.",
+            "type": "string"
+          }
+        ]
+      },
+      "RawRef": {
+        "additionalProperties": false,
+        "description": "Reference to a raw source asset. Large originals stay in the owning asset\nstore; only a small payload may be inlined for integrity checking.",
+        "properties": {
+          "inline_payload": {
+            "description": "Optional small inline payload; its SHA-256 MUST equal `sha256`.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "locator": {
+            "$ref": "#/$defs/DocumentLocator",
+            "description": "Precise location of the asset or the excerpt."
+          },
+          "media_type": {
+            "description": "Media type of the referenced asset.",
+            "type": "string"
+          },
+          "sha256": {
+            "description": "Lowercase hex SHA-256 of the asset bytes (or of the inline payload).",
+            "type": "string"
+          }
+        },
+        "required": [
+          "media_type",
+          "sha256",
+          "locator"
+        ],
+        "type": "object"
+      },
+      "RelationBinding": {
+        "additionalProperties": false,
+        "description": "One bound model relation.",
+        "properties": {
+          "evidence": {
+            "description": "Model evidence supporting this relation binding.",
+            "items": {
+              "$ref": "#/$defs/Evidence"
+            },
+            "type": "array"
+          },
+          "mechanism": {
+            "$ref": "#/$defs/RelationMechanism",
+            "description": "Model relation mechanism."
+          },
+          "relation": {
+            "description": "Relation name.",
+            "type": "string"
+          },
+          "targets": {
+            "description": "Bound relation targets.",
+            "items": {
+              "$ref": "#/$defs/ModelRef"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "relation",
+          "targets",
+          "mechanism",
+          "evidence"
+        ],
+        "type": "object"
+      },
+      "RelationMechanism": {
+        "description": "Relation mechanism between bound model targets.",
+        "oneOf": [
+          {
+            "const": "fk",
+            "description": "Foreign-key column.",
+            "type": "string"
+          },
+          {
+            "const": "r",
+            "description": "Direct reference.",
+            "type": "string"
+          },
+          {
+            "const": "rr",
+            "description": "Reverse reference.",
+            "type": "string"
+          }
+        ]
+      },
+      "RevisionRef": {
+        "additionalProperties": false,
+        "description": "External stable revision anchor. Never carries internal DB identifiers.",
+        "properties": {
+          "code": {
+            "description": "Knowledge code whose version chain this anchor belongs to.",
+            "type": "string"
+          },
+          "content_hash": {
+            "description": "Lowercase hex SHA-256 of the referenced version content.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "code",
+          "content_hash"
+        ],
+        "type": "object"
+      },
+      "SemanticBinding": {
+        "additionalProperties": false,
+        "description": "Explicit binding status, coordinates, evidence and gaps.",
+        "properties": {
+          "coordinates": {
+            "$ref": "#/$defs/Coordinates",
+            "description": "Resolved business coordinates; unresolved axes stay `None`."
+          },
+          "evidence": {
+            "description": "Model evidence for the targets.",
+            "items": {
+              "$ref": "#/$defs/Evidence"
+            },
+            "type": "array"
+          },
+          "gaps": {
+            "description": "Explicit gaps; complete bindings MUST have none.",
+            "items": {
+              "$ref": "#/$defs/MappingGap"
+            },
+            "type": "array"
+          },
+          "status": {
+            "$ref": "#/$defs/BindingStatus",
+            "description": "Binding outcome."
+          },
+          "targets": {
+            "description": "Bound model targets; empty only for unresolved/rejected records.",
+            "items": {
+              "$ref": "#/$defs/ModelRef"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "status",
+          "targets",
+          "coordinates",
+          "evidence",
+          "gaps"
+        ],
+        "type": "object"
+      },
+      "SnapshotConcept": {
+        "additionalProperties": false,
+        "description": "One published concept in a model snapshot (no namespace scope).",
+        "properties": {
+          "fields": {
+            "description": "Concept fields.",
+            "items": {
+              "$ref": "#/$defs/SnapshotField"
+            },
+            "type": "array"
+          },
+          "name": {
+            "description": "Concept name.",
+            "type": "string"
+          },
+          "parents": {
+            "description": "Inheritance parents (concept names inside this snapshot).",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "table": {
+            "description": "`isahl` table backing the concept.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "table",
+          "parents",
+          "fields"
+        ],
+        "type": "object"
+      },
+      "SnapshotField": {
+        "additionalProperties": false,
+        "description": "One field of a snapshot concept.",
+        "properties": {
+          "data_type": {
+            "description": "Model data type label.",
+            "type": "string"
+          },
+          "name": {
+            "description": "Field name.",
+            "type": "string"
+          },
+          "nullable": {
+            "description": "Whether the field accepts null.",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "name",
+          "data_type",
+          "nullable"
+        ],
+        "type": "object"
+      },
+      "SnapshotRelation": {
+        "additionalProperties": false,
+        "description": "One declared model relation in a snapshot.",
+        "properties": {
+          "from": {
+            "$ref": "#/$defs/ModelRef",
+            "description": "Source model reference."
+          },
+          "mechanism": {
+            "$ref": "#/$defs/RelationMechanism",
+            "description": "Relation mechanism."
+          },
+          "name": {
+            "description": "Relation name.",
+            "type": "string"
+          },
+          "to": {
+            "$ref": "#/$defs/ModelRef",
+            "description": "Target model reference."
+          }
+        },
+        "required": [
+          "name",
+          "from",
+          "to",
+          "mechanism"
+        ],
+        "type": "object"
+      },
+      "SnapshotSemantic": {
+        "additionalProperties": false,
+        "description": "One approved+effective semantic term in a snapshot.",
+        "properties": {
+          "target": {
+            "$ref": "#/$defs/ModelRef",
+            "description": "Target model field."
+          },
+          "term": {
+            "description": "Approved semantic term.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "target",
+          "term"
+        ],
+        "type": "object"
+      },
+      "SourceGrade": {
+        "description": "Server-assigned provenance grade of an evidence source.",
+        "oneOf": [
+          {
+            "const": "authoritative",
+            "description": "Authoritative source designated by the owning namespace.",
+            "type": "string"
+          },
+          {
+            "const": "external",
+            "description": "External system of record.",
+            "type": "string"
+          },
+          {
+            "const": "extracted",
+            "description": "Deterministic extractor output.",
+            "type": "string"
+          },
+          {
+            "const": "llm",
+            "description": "LLM-derived candidate.",
+            "type": "string"
+          },
+          {
+            "const": "manual",
+            "description": "Manual entry.",
+            "type": "string"
+          }
+        ]
+      },
+      "SourceRef": {
+        "additionalProperties": false,
+        "description": "Stable external identity of a source object.",
+        "properties": {
+          "external_id": {
+            "description": "External stable object identity (always a string).",
+            "type": "string"
+          },
+          "object_type": {
+            "description": "External object type.",
+            "type": "string"
+          },
+          "system": {
+            "description": "External system identifier.",
+            "type": "string"
+          },
+          "uri": {
+            "description": "Optional URI of the external object.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "system",
+          "object_type",
+          "external_id"
+        ],
+        "type": "object"
+      },
+      "TypedValue": {
+        "description": "One typed model field value.\n\nNumeric and identifier payloads are carried as strings to avoid JSON number\nprecision loss and unit ambiguity.",
+        "oneOf": [
+          {
+            "description": "Free text.",
+            "properties": {
+              "kind": {
+                "const": "string",
+                "type": "string"
+              },
+              "value": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind",
+              "value"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "Signed integer carried as a decimal string.",
+            "properties": {
+              "kind": {
+                "const": "integer",
+                "type": "string"
+              },
+              "value": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind",
+              "value"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "Exact decimal carried as a string.",
+            "properties": {
+              "kind": {
+                "const": "decimal",
+                "type": "string"
+              },
+              "value": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind",
+              "value"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "Boolean.",
+            "properties": {
+              "kind": {
+                "const": "boolean",
+                "type": "string"
+              },
+              "value": {
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "kind",
+              "value"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "ISO-8601 calendar date (`YYYY-MM-DD`).",
+            "properties": {
+              "kind": {
+                "const": "date",
+                "type": "string"
+              },
+              "value": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind",
+              "value"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "RFC 3339 timestamp.",
+            "properties": {
+              "kind": {
+                "const": "timestamp",
+                "type": "string"
+              },
+              "value": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind",
+              "value"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "Identifier carried as a string.",
+            "properties": {
+              "kind": {
+                "const": "id",
+                "type": "string"
+              },
+              "value": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind",
+              "value"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "Text list.",
+            "properties": {
+              "kind": {
+                "const": "string_list",
+                "type": "string"
+              },
+              "value": {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              }
+            },
+            "required": [
+              "kind",
+              "value"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "Exact decimal list.",
+            "properties": {
+              "kind": {
+                "const": "decimal_list",
+                "type": "string"
+              },
+              "value": {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              }
+            },
+            "required": [
+              "kind",
+              "value"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "Explicit null.",
+            "properties": {
+              "kind": {
+                "const": "null",
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind"
+            ],
+            "type": "object"
+          }
+        ]
+      },
+      "ValidationCode": {
+        "description": "Stable validation error codes shared by Rust and TypeScript consumers.",
+        "oneOf": [
+          {
+            "const": "missing_field",
+            "description": "A required version, identity, or producer field is empty.",
+            "type": "string"
+          },
+          {
+            "const": "invalid_contract_version",
+            "description": "The package contract version is not supported.",
+            "type": "string"
+          },
+          {
+            "const": "invalid_version",
+            "description": "A version field is empty or otherwise unusable.",
+            "type": "string"
+          },
+          {
+            "const": "invalid_phase",
+            "description": "The package phase contradicts its records or model version.",
+            "type": "string"
+          },
+          {
+            "const": "duplicate_record_key",
+            "description": "Two records share a stable external record key.",
+            "type": "string"
+          },
+          {
+            "const": "duplicate_idempotency_key",
+            "description": "Two records share a stable idempotency key.",
+            "type": "string"
+          },
+          {
+            "const": "duplicate_definition",
+            "description": "Two definitions (concept, field, relation, semantic, dimension) collide.",
+            "type": "string"
+          },
+          {
+            "const": "invalid_hash",
+            "description": "A hash is not a lowercase hex SHA-256 value.",
+            "type": "string"
+          },
+          {
+            "const": "hash_mismatch",
+            "description": "A declared hash does not match the inline content it covers.",
+            "type": "string"
+          },
+          {
+            "const": "invalid_value",
+            "description": "A typed value is not valid for its declared tag.",
+            "type": "string"
+          },
+          {
+            "const": "invalid_coordinates",
+            "description": "A coordinate axis is present but empty.",
+            "type": "string"
+          },
+          {
+            "const": "invalid_confidence",
+            "description": "A confidence value is outside `[0, 1]` or not finite.",
+            "type": "string"
+          },
+          {
+            "const": "invalid_revision_anchor",
+            "description": "A revision anchor is not an external `RevisionRef` for this code.",
+            "type": "string"
+          },
+          {
+            "const": "missing_evidence",
+            "description": "A complete binding is missing model evidence.",
+            "type": "string"
+          },
+          {
+            "const": "blocking_gap",
+            "description": "A complete binding carries blocking gaps.",
+            "type": "string"
+          },
+          {
+            "const": "binding_status_mismatch",
+            "description": "A binding status contradicts its gaps or evidence.",
+            "type": "string"
+          },
+          {
+            "const": "unknown_parent",
+            "description": "An inheritance parent does not name a concept in the snapshot.",
+            "type": "string"
+          },
+          {
+            "const": "cyclic_inheritance",
+            "description": "A concept inheritance chain is cyclic.",
+            "type": "string"
+          }
+        ]
+      },
+      "ValidationIssue": {
+        "additionalProperties": false,
+        "description": "One stable, human-readable validation finding.",
+        "properties": {
+          "code": {
+            "$ref": "#/$defs/ValidationCode",
+            "description": "Stable machine-readable code."
+          },
+          "field_path": {
+            "description": "Related JSON field path, when available.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "message": {
+            "description": "Human-readable explanation.",
+            "type": "string"
+          },
+          "record_key": {
+            "description": "Related external record key, when the issue is record-scoped.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "severity": {
+            "$ref": "#/$defs/ValidationSeverity",
+            "description": "Error or warning severity."
+          }
+        },
+        "required": [
+          "code",
+          "severity",
+          "message"
+        ],
+        "type": "object"
+      },
+      "ValidationReport": {
+        "additionalProperties": false,
+        "description": "Validation result suitable for record- and batch-level reporting.",
+        "properties": {
+          "issues": {
+            "description": "Individual findings in deterministic insertion order.",
+            "items": {
+              "$ref": "#/$defs/ValidationIssue"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "issues"
+        ],
+        "type": "object"
+      },
+      "ValidationSeverity": {
+        "description": "Severity of one validation issue.",
+        "oneOf": [
+          {
+            "const": "error",
+            "description": "The issue prevents acceptance of the package.",
+            "type": "string"
+          },
+          {
+            "const": "warning",
+            "description": "The issue describes partial success without invalidating other records.",
+            "type": "string"
+          }
+        ]
+      }
+    },
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "version": "1.1.0"
+  }
+}

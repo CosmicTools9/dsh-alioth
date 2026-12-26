@@ -18,30 +18,36 @@ const TEST_ASSIGNMENT: i64 = -940301;
 
 /// 自清 fixture（属性关系 → 属性 → 策略类 → 邮箱 → 用户）。
 async fn cleanup(pool: &PgPool) {
-    let _ = sqlx::query(r#"DELETE FROM isahl_auth.ngac_user_rr_attribute WHERE id = $1"#)
-        .bind(TEST_ASSIGNMENT)
-        .execute(pool)
-        .await;
-    let _ = sqlx::query(r#"DELETE FROM isahl_auth.ngac_user_rr_attribute WHERE fk_user = $1"#)
-        .bind(TEST_USER)
-        .execute(pool)
-        .await;
-    let _ = sqlx::query(r#"DELETE FROM isahl_auth.ngac_user_attribute WHERE id = $1"#)
-        .bind(TEST_ATTRIBUTE)
-        .execute(pool)
-        .await;
-    let _ = sqlx::query(r#"DELETE FROM isahl_auth.ngac_policy_class WHERE id = $1"#)
-        .bind(TEST_POLICY_CLASS)
-        .execute(pool)
-        .await;
-    let _ = sqlx::query(r#"DELETE FROM isahl_auth.auth_user_emails WHERE fk_user = $1"#)
-        .bind(TEST_USER)
-        .execute(pool)
-        .await;
-    let _ = sqlx::query(r#"DELETE FROM isahl_auth.auth_users WHERE id = $1"#)
-        .bind(TEST_USER)
-        .execute(pool)
-        .await;
+    let _ = ::common::testing::cleanup_exec!(
+        pool,
+        r#"DELETE FROM isahl_auth.ngac_user_rr_attribute WHERE id = $1"#,
+        TEST_ASSIGNMENT
+    );
+    let _ = ::common::testing::cleanup_exec!(
+        pool,
+        r#"DELETE FROM isahl_auth.ngac_user_rr_attribute WHERE fk_user = $1"#,
+        TEST_USER
+    );
+    let _ = ::common::testing::cleanup_exec!(
+        pool,
+        r#"DELETE FROM isahl_auth.ngac_user_attribute WHERE id = $1"#,
+        TEST_ATTRIBUTE
+    );
+    let _ = ::common::testing::cleanup_exec!(
+        pool,
+        r#"DELETE FROM isahl_auth.ngac_policy_class WHERE id = $1"#,
+        TEST_POLICY_CLASS
+    );
+    let _ = ::common::testing::cleanup_exec!(
+        pool,
+        r#"DELETE FROM isahl_auth.auth_user_emails WHERE fk_user = $1"#,
+        TEST_USER
+    );
+    let _ = ::common::testing::cleanup_exec!(
+        pool,
+        r#"DELETE FROM isahl_auth.auth_users WHERE id = $1"#,
+        TEST_USER
+    );
 }
 
 async fn insert_user(pool: &PgPool) {

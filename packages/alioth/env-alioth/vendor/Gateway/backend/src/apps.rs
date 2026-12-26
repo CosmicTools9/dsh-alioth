@@ -1,45 +1,36 @@
 use actix_web::{web, HttpMessage, HttpRequest, HttpResponse, Result};
 use serde::Serialize;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::path::{Path, PathBuf};
 
 /// App 可见性判定（add-app-visibility-ngac-isolation D2/D3）：
 /// PDP `resource_type='app'` visible ids ∩ OA identifier 映射。
-/// - SSO_SERVICE_URL 未配置（standalone 无 PDP 面）→ None（不过滤，部署形态边界）
-/// - `visible_ids: None`（admin/全局 bootstrap 豁免，NGAC_SPEC §6.2）→ None（不过滤）
-/// - `visible_ids: Some(ids)` → 显式集合（含空集 = fail-closed 零可见）
-/// - PDP 调用失败 → Some(∅)（fail-closed）+ warn
+/// - SSO_SERVICE_URL 未配置（standalone 无 PDP 面）→ `Ok(None)`（不过滤，部署形态边界）
+/// - `visible_ids: None`（admin/全局 bootstrap 豁免，NGAC_SPEC §6.2）→ `Ok(None)`（不过滤）
+/// - `visible_ids: Some(ids)` → `Ok(Some(set))`（含空集 = 用户确实零授权，**成功**结果）
+/// - PDP 调用失败 / 缺请求上下文 / OA 映射查询失败 → `Err(reason)`
+///
+/// 故障 MUST 以 `Err` 表达，由调用方映射为 5xx——MUST NOT 折成「成功空集」：后者在客户端
+/// 等价于「授权集变空」，会绕过路由集保留语义（capability `gateway-route-set-identity`）。
 async fn visible_app_codes(
     req: &HttpRequest,
     pool: &web::Data<sqlx::PgPool>,
-) -> Option<HashSet<String>> {
+) -> Result<Option<HashSet<String>>, String> {
     let sso_url = std::env::var("SSO_SERVICE_URL").unwrap_or_default();
     if sso_url.is_empty() {
-        return None;
+        return Ok(None);
     }
-    let fail_closed = Some(HashSet::new());
     let Some(uid) = req
         .extensions()
         .get::<common::context::RequestContext>()
         .map(|c| c.user_id)
     else {
-        return fail_closed; // JWT scope 内必有；缺失按 fail-closed
+        // JWT scope 内必有；缺失是内部装配缺陷，不是「零授权」——按故障上报
+        return Err("请求上下文缺 user_id（PDP 委托凭证不可用）".to_string());
     };
-    let mut token = req
-        .headers()
-        .get(actix_web::http::header::AUTHORIZATION)
-        .and_then(|v| v.to_str().ok())
-        .and_then(|v| v.strip_prefix("Bearer "))
-        .unwrap_or("")
-        .to_string();
-    // cookie 会话（记住我 7 天免登录）无 Authorization 头：回退读 access_token cookie
-    // 作 PDP 委托凭证——否则 cookie 认证用户被 fail-closed 成空 App 清单
-    // （实测根因：GW FE api-client 全 credentials:include，token 存 httpOnly cookie）
-    if token.is_empty() {
-        token = req
-            .cookie("access_token")
-            .map(|c| c.value().to_string())
-            .unwrap_or_default();
-    }
+    // 令牌提取统一委托 `common::csrf::resolve_credential`：支持 scoped cookie
+    //（`x-auth-cookie-scope`，同 host 跨 ns/端口隔离）→ Bearer → 环境 cookie。
+    let token = common::csrf::extract_token(req).unwrap_or_default();
     let client = ngac_contract::HttpNgacClient::new(sso_url.trim_end_matches('/').to_string());
     let resp = client
         .list(
@@ -53,16 +44,14 @@ async fn visible_app_codes(
         .await;
     let ids = match resp {
         Ok(r) => match r.visible_ids {
-            None => return None, // admin/bootstrap 豁免：不过滤
+            None => return Ok(None), // admin/bootstrap 豁免：不过滤
             Some(ids) => ids,
         },
-        Err(e) => {
-            common::telemetry::warn!("App 可见性 PDP 不可用（fail-closed 空集）: {e}");
-            return fail_closed;
-        }
+        Err(e) => return Err(format!("PDP 可见性查询失败: {e}")),
     };
     if ids.is_empty() {
-        return fail_closed;
+        // 显式零授权：合法成功结果（不是故障）
+        return Ok(Some(HashSet::new()));
     }
     let rows: Vec<(String,)> = sqlx::query_as(
         r#"SELECT resource_identifier FROM isahl_auth.ngac_object_attribute
@@ -71,8 +60,26 @@ async fn visible_app_codes(
     .bind(&ids)
     .fetch_all(pool.get_ref())
     .await
-    .unwrap_or_default();
-    Some(rows.into_iter().map(|(c,)| c).collect())
+    .map_err(|e| format!("App OA 映射查询失败: {e}"))?;
+    Ok(Some(rows.into_iter().map(|(c,)| c).collect()))
+}
+
+/// 取 App 可见性；PDP 故障 ⇒ `Err(reason)`（小错误类型，避免 `Result` 尾大；调用方映射 503）。
+async fn require_visibility(
+    req: &HttpRequest,
+    pool: &web::Data<sqlx::PgPool>,
+) -> Result<Option<HashSet<String>>, String> {
+    visible_app_codes(req, pool).await.map_err(|reason| {
+        common::telemetry::warn!("App 可见性不可用（fail-closed 5xx）: {reason}");
+        reason
+    })
+}
+
+/// 可见性故障响应：503（MUST NOT 以 200 + 空清单表达故障）。
+fn visibility_unavailable_response() -> HttpResponse {
+    HttpResponse::ServiceUnavailable().json(serde_json::json!({
+        "error": "APP_VISIBILITY_UNAVAILABLE",
+    }))
 }
 
 /// 按 namespace 分组的路由响应
@@ -92,6 +99,9 @@ pub struct ModuleEntry {
     pub module_id: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
+    /// locale → 显示名（module.json `names`；缺省不下发）
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub names: Option<BTreeMap<String, String>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub workspace_capabilities: Option<Vec<String>>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -132,6 +142,10 @@ pub(crate) struct AppInstance {
     /// ns 级 VI 声明面见 `Pre-Proc/{ns}/branding/brand.json`（本字段是 app 级 VI）。
     #[serde(skip_serializing_if = "Option::is_none")]
     pub brand: Option<serde_json::Value>,
+    /// App 级 UI 默认（app.json `config.ui`，仅对象）——原样透传，语义由前端解释
+    /// （`workspace-dock :: app-dock-default-declaration`）。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ui: Option<serde_json::Value>,
 }
 
 /// GET /api/apps 响应条目（与前端 AppInfo 契约对齐）
@@ -162,19 +176,93 @@ pub struct AppInfoResponse {
 #[serde(rename_all = "camelCase")]
 pub struct AppInfoConfig {
     pub modules: Vec<String>,
+    /// App 级 UI 默认（app.json `config.ui`）；缺省不下发键（前端按未声明处理）
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ui: Option<serde_json::Value>,
 }
 
-/// 查找 Pre-Proc/ 目录（支持多种 CWD + DEPLOY_PATH 优先）
-fn resolve_pre_proc_dir() -> Option<std::path::PathBuf> {
-    // 1. DEPLOY_PATH 的父目录下的 Pre-Proc（release 模式）
-    if let Ok(p) = std::env::var("DEPLOY_PATH") {
-        let path = std::path::Path::new(&p).join("Pre-Proc");
+/// 模块显示名数据（`module.json` 的 `name` + `names`；`/api/apps/routes` 聚合面）
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct ModuleManifestMeta {
+    pub name: Option<String>,
+    pub names: Option<BTreeMap<String, String>>,
+}
+
+/// 解析 `module.json` 展示名字段（`name` 正典 + `names` locale 映射；非字符串/空串丢弃）。
+pub(crate) fn parse_module_manifest_meta(v: &serde_json::Value) -> ModuleManifestMeta {
+    let name = v
+        .get("name")
+        .and_then(|x| x.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+    let names = v.get("names").and_then(|n| n.as_object()).and_then(|obj| {
+        let mut map = BTreeMap::new();
+        for (locale, value) in obj {
+            if let Some(s) = value.as_str() {
+                let trimmed = s.trim();
+                if !trimmed.is_empty() {
+                    map.insert(locale.clone(), trimmed.to_string());
+                }
+            }
+        }
+        (!map.is_empty()).then_some(map)
+    });
+    ModuleManifestMeta { name, names }
+}
+
+/// 解析发布面 `{DEPLOY_PATH}/module-names.json`：
+/// `{"modules": { "<id>": { "name": "...", "names": { "zh-CN": "...", ... } } }}`。
+pub(crate) fn parse_module_names_projection(content: &str) -> HashMap<String, ModuleManifestMeta> {
+    let mut out = HashMap::new();
+    let Ok(root) = serde_json::from_str::<serde_json::Value>(content) else {
+        common::telemetry::warn!("module-names.json 解析失败");
+        return out;
+    };
+    let Some(modules) = root.get("modules").and_then(|m| m.as_object()) else {
+        return out;
+    };
+    for (id, value) in modules {
+        let meta = parse_module_manifest_meta(value);
+        if meta.name.is_some() || meta.names.is_some() {
+            out.insert(id.clone(), meta);
+        }
+    }
+    out
+}
+
+/// 读取 `{DEPLOY_PATH}/module-names.json` 投影（发布包无 Pre-Proc `Sources/` 树，故随包落声明投影）。
+fn read_module_names_projection(deploy_path: &str) -> HashMap<String, ModuleManifestMeta> {
+    let path = Path::new(deploy_path).join("module-names.json");
+    match std::fs::read_to_string(&path) {
+        Ok(content) => parse_module_names_projection(&content),
+        Err(_) => HashMap::new(),
+    }
+}
+
+/// 查找 Pre-Proc/ 目录（支持 `PREPROC_APPS_PATH` / `DEPLOY_PATH` 邻接 / CWD 自动探测）
+fn resolve_pre_proc_dir() -> Option<PathBuf> {
+    if let Ok(p) = std::env::var("PREPROC_APPS_PATH") {
+        let path = PathBuf::from(&p);
         if path.is_dir() {
             return Some(path);
         }
     }
 
-    // 2. 自动探测 Pre-Proc/ 目录
+    // DEPLOY_PATH 可能是 `<root>/Deploy/{ns}`（dev）或同层发布根（release）——逐级探 Pre-Proc。
+    if let Ok(p) = std::env::var("DEPLOY_PATH") {
+        let base = Path::new(&p);
+        for cand in [
+            base.join("Pre-Proc"),
+            base.join("../Pre-Proc"),
+            base.join("../../Pre-Proc"),
+        ] {
+            if cand.is_dir() {
+                return Some(cand);
+            }
+        }
+    }
+
     let cwd = std::env::current_dir().ok()?;
     let candidates = [
         cwd.join("Pre-Proc"),       // from project root
@@ -241,6 +329,8 @@ fn parse_single_app(value: &serde_json::Value, fallback_ns: Option<&str>) -> Opt
     let endpoint_url = value["endpointUrl"].as_str().map(|s| s.to_string());
     // app 级 VI（app.json `brand`）：非对象值（如字符串/null）按缺失处理，避免下游拿到非契约形状
     let brand = value.get("brand").filter(|v| v.is_object()).cloned();
+    // App 级 UI 默认（app.json `config.ui`）：同 brand 口径——非对象值按缺失处理
+    let ui = value["config"].get("ui").filter(|v| v.is_object()).cloned();
     Some(AppInstance {
         namespace,
         modules,
@@ -253,6 +343,7 @@ fn parse_single_app(value: &serde_json::Value, fallback_ns: Option<&str>) -> Opt
         deployment_mode,
         endpoint_url,
         brand,
+        ui,
     })
 }
 
@@ -599,7 +690,10 @@ pub async fn get_active_routes(
     req: HttpRequest,
     pool: web::Data<sqlx::PgPool>,
 ) -> Result<HttpResponse> {
-    let visible = visible_app_codes(&req, &pool).await;
+    let visible = match require_visibility(&req, &pool).await {
+        Ok(visible) => visible,
+        Err(_) => return Ok(visibility_unavailable_response()),
+    };
     let apps: Vec<_> = read_apps_data_offloaded()
         .await?
         .into_iter()
@@ -626,6 +720,10 @@ pub async fn get_active_routes(
     }
 
     let preproc_dir = resolve_pre_proc_dir();
+    let deployed_modules = std::env::var("DEPLOY_PATH")
+        .ok()
+        .map(|p| read_module_names_projection(&p))
+        .unwrap_or_default();
 
     let namespaces: Vec<NamespaceRoutes> = namespace_map
         .into_iter()
@@ -637,8 +735,8 @@ pub async fn get_active_routes(
                     .into_iter()
                     .map(|id| {
                         let ns = namespace.clone();
-                        // 读取 module.json 提取 name 和 workspace 能力声明
-                        let mut name = None;
+                        // 读取 module.json 提取 name/names 和 workspace 能力声明
+                        let mut meta = ModuleManifestMeta::default();
                         let mut workspace_capabilities = None;
                         let mut workspace_blocks = None;
                         let mut workspace_declarations = None;
@@ -650,7 +748,7 @@ pub async fn get_active_routes(
                             let path = sources.join("Modules").join(&id).join("module.json");
                             if let Ok(content) = std::fs::read_to_string(path) {
                                 if let Ok(v) = serde_json::from_str::<serde_json::Value>(&content) {
-                                    name = v["name"].as_str().map(|s| s.to_string());
+                                    meta = parse_module_manifest_meta(&v);
                                     workspace_capabilities = v
                                         .get("workspaceCapabilities")
                                         .and_then(|c| serde_json::from_value(c.clone()).ok());
@@ -660,10 +758,21 @@ pub async fn get_active_routes(
                                 }
                             }
                         }
+                        // 发布包无 Pre-Proc 树 ⇒ 用随包的 module-names.json 投影补齐显示名。
+                        if meta.name.is_none() && meta.names.is_none() {
+                            if let Some(from_projection) = deployed_modules.get(&id) {
+                                meta = from_projection.clone();
+                            }
+                        }
+                        let name = meta
+                            .name
+                            .clone()
+                            .or_else(|| meta.names.as_ref().and_then(|m| m.get("zh-CN").cloned()));
 
                         ModuleEntry {
                             module_id: id,
                             name,
+                            names: meta.names,
                             workspace_capabilities,
                             workspace_blocks,
                             workspace_declarations,
@@ -687,7 +796,10 @@ pub async fn get_app_overrides(
     req: HttpRequest,
     pool: web::Data<sqlx::PgPool>,
 ) -> Result<HttpResponse> {
-    let visible = visible_app_codes(&req, &pool).await;
+    let visible = match require_visibility(&req, &pool).await {
+        Ok(visible) => visible,
+        Err(_) => return Ok(visibility_unavailable_response()),
+    };
     let apps = read_apps_data_offloaded()
         .await?
         .into_iter()
@@ -711,7 +823,10 @@ pub async fn get_app_overrides(
 ///              "modules": ["..."], "config": { "modules": [...] } }] }
 /// ```
 pub async fn list_apps(req: HttpRequest, pool: web::Data<sqlx::PgPool>) -> Result<HttpResponse> {
-    let visible = visible_app_codes(&req, &pool).await;
+    let visible = match require_visibility(&req, &pool).await {
+        Ok(visible) => visible,
+        Err(_) => return Ok(visibility_unavailable_response()),
+    };
     let apps: Vec<AppInfoResponse> = read_apps_data_offloaded()
         .await?
         .into_iter()
@@ -740,7 +855,10 @@ fn to_info_response(a: AppInstance) -> AppInfoResponse {
         endpoint_url: a.endpoint_url,
         deployment_mode: a.deployment_mode,
         modules: a.modules.clone(),
-        config: AppInfoConfig { modules: a.modules },
+        config: AppInfoConfig {
+            modules: a.modules,
+            ui: a.ui,
+        },
         brand: a.brand,
     }
 }
@@ -755,6 +873,63 @@ pub fn configure_routes(cfg: &mut web::ServiceConfig) {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn parse_module_manifest_meta_keeps_name_and_locale_names() {
+        let meta = parse_module_manifest_meta(&json!({
+            "name": "GIT仓库",
+            "names": {
+                "zh-CN": "GIT仓库",
+                "en": "Git Repositories",
+                "fr-FR": "Dépôts Git",
+                "empty": "   ",
+                "bad": 42
+            }
+        }));
+        assert_eq!(meta.name.as_deref(), Some("GIT仓库"));
+        let names = meta.names.expect("names 应保留");
+        assert_eq!(
+            names.get("en").map(String::as_str),
+            Some("Git Repositories")
+        );
+        assert_eq!(names.get("zh-CN").map(String::as_str), Some("GIT仓库"));
+        assert!(!names.contains_key("empty"));
+        assert!(!names.contains_key("bad"));
+    }
+
+    #[test]
+    fn parse_module_names_projection_reads_modules_map() {
+        let projection = parse_module_names_projection(
+            r#"{
+                "modules": {
+                    "git-repo": {
+                        "name": "GIT仓库",
+                        "names": { "zh-CN": "GIT仓库", "en": "Git Repositories" }
+                    },
+                    "empty-module": {},
+                    "names-only": { "names": { "en": "Names Only" } }
+                }
+            }"#,
+        );
+        let repo = projection.get("git-repo").expect("git-repo 应解析");
+        assert_eq!(repo.name.as_deref(), Some("GIT仓库"));
+        assert_eq!(
+            repo.names
+                .as_ref()
+                .and_then(|n| n.get("en"))
+                .map(String::as_str),
+            Some("Git Repositories")
+        );
+        assert!(!projection.contains_key("empty-module"));
+        assert_eq!(
+            projection
+                .get("names-only")
+                .and_then(|m| m.names.as_ref())
+                .and_then(|n| n.get("en"))
+                .map(String::as_str),
+            Some("Names Only")
+        );
+    }
 
     #[test]
     fn parse_missing_namespace_falls_back_to_path() {
@@ -829,6 +1004,84 @@ mod tests {
             .expect("应加载");
         let value = serde_json::to_value(to_info_response(instance)).expect("序列化");
         assert!(value.get("brand").is_none(), "无 brand 时不得下发：{value}");
+    }
+
+    #[test]
+    fn parse_app_ui_passthrough() {
+        // App 级 UI 默认：config.ui 对象原样透传（app.json → AppInstance）
+        let app = parse_single_app(
+            &json!({
+                "code": "workbench",
+                "namespace": "MAT",
+                "config": {
+                    "modules": ["daily-ops"],
+                    "ui": { "aiDock": { "defaultOpen": true, "defaultExpanded": true } }
+                }
+            }),
+            Some("MAT"),
+        );
+        let inst = app.expect("config.ui 存在应加载");
+        let ui = inst
+            .ui
+            .as_ref()
+            .and_then(|v| v.get("aiDock"))
+            .expect("ui.aiDock 应透传");
+        assert_eq!(ui.get("defaultOpen"), Some(&json!(true)));
+        assert_eq!(ui.get("defaultExpanded"), Some(&json!(true)));
+    }
+
+    #[test]
+    fn parse_app_ui_non_object_is_dropped() {
+        // 非契约形状（字符串/数组/null）按缺失处理：下游不得拿到非对象 config.ui
+        let app = parse_single_app(
+            &json!({
+                "code": "ai-x",
+                "namespace": "WZ",
+                "config": { "modules": [], "ui": "open" }
+            }),
+            Some("WZ"),
+        );
+        let inst = app.expect("非对象 ui 应加载但丢弃字段");
+        assert!(inst.ui.is_none());
+    }
+
+    #[test]
+    fn api_apps_response_carries_ui_end_to_end() {
+        // 断头管道回归：app.json config.ui → AppInstance → /api/apps 响应必须到达（同 brand 口径）
+        let instance = parse_single_app(
+            &json!({
+                "code": "workbench",
+                "namespace": "MAT",
+                "config": {
+                    "modules": ["daily-ops"],
+                    "ui": { "aiDock": { "defaultOpen": true, "defaultExpanded": true } }
+                }
+            }),
+            Some("MAT"),
+        )
+        .expect("应加载");
+        let value = serde_json::to_value(to_info_response(instance)).expect("序列化响应条目");
+        assert_eq!(value["config"]["ui"]["aiDock"]["defaultOpen"], json!(true));
+        assert_eq!(
+            value["config"]["ui"]["aiDock"]["defaultExpanded"],
+            json!(true)
+        );
+        assert_eq!(value["config"]["modules"], json!(["daily-ops"]));
+    }
+
+    #[test]
+    fn api_apps_response_omits_ui_when_absent() {
+        // 缺失 config.ui ⇒ 响应不含该键（前端回落「未声明」的前提）
+        let instance = parse_single_app(
+            &json!({ "code": "a", "namespace": "WZ", "config": { "modules": [] } }),
+            Some("WZ"),
+        )
+        .expect("应加载");
+        let value = serde_json::to_value(to_info_response(instance)).expect("序列化");
+        assert!(
+            value["config"].get("ui").is_none(),
+            "无 config.ui 时不得下发：{value}"
+        );
     }
 
     #[test]

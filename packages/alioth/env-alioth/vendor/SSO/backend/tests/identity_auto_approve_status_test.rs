@@ -74,11 +74,12 @@ async fn status_of(pool: &PgPool) -> String {
 }
 
 async fn cleanup(pool: &PgPool) {
-    sqlx::query("DELETE FROM isahl_auth.auth_users WHERE id = $1")
-        .bind(USER_ID)
-        .execute(pool)
-        .await
-        .ok();
+    ::common::testing::cleanup_exec!(
+        pool,
+        "DELETE FROM isahl_auth.auth_users WHERE id = $1",
+        USER_ID
+    )
+    .ok();
     set_switch(pool, None).await;
 }
 

@@ -1,36 +1,40 @@
 name: alioth-block
 description: "Block Capability 原型设计与前端实现 — 提取 → 原型 → 实现"
-version: "2.5"
+version: "3.5"
 default_tools: [todo]
 reference_paths:
   - ".agents/skills/alioth-design/references/gateway-shell.tsx"
   - ".agents/skills/alioth-design/references/prototype-base.css"
   - ".agents/skills/alioth-design/references/shells/block-shell.tsx"
   - ".agents/skills/alioth-design/references/agent-build-discipline.md"
-  - "docs/specs/BLOCK_SCHEMA.md"
 tracks:
   - name: Block 原型
     steps:
       - id: "1.1"
-        instruction: "Track 0 — Block 骨架确认：block.json 已由 BlockCreation 脚手架创建（Pre-Proc/{ns}/Sources/Apps/Blocks/{block}/block.json，含扁平顶层字段 id/namespace/name/version/services/prototypeVersion/sharing/block/coordinates，符合 BLOCK_SCHEMA 规范），门禁将按 check-config-json.mjs 校验（block required = id/namespace/name/version 字符串 + services 数组）。禁止把 block.json 重构为 schema/metadata 嵌套格式（实测 LLM 自造 {schema, metadata:{ns}} 结构导致 5 次门禁失败）；禁止整体重写 block.json 丢字段（实测 5 次重试不收敛）。仅当 read_file 确认顶层缺必填字段时补写——优先 patch_file 增量补字段（保留全部既有字段），全量重写仅作兜底。其余骨架文件无需创建。实现前 MUST 先判块粒度与视图轴（四条判据见 .agents/skills/alioth-block/SKILL.md §判断准则 + docs/specs/BLOCK_SCHEMA.md §7：块=业务域×操作闭环，MUST NOT 单页/单视图建块；视图轴 MUST 为筛选 pill（≤5）/filter-bar，MUST NOT 路由化；合并块 coordinates 原样继承主视图成员、services/flows 取并集；app.json#config.blocks 只声明独立块）。"
+        instruction: "preflight（宿主门，MUST）— 解析 designTarget/executionProfile（唯一宿主映射 = Host Profile；规则见 skill://alioth-block §宿主与预览壳）。支持 gateway/dubhe-agent/dubhe-command/openactivity；openactivity 路径由 layout 重定向到 Sources/Open 与 Prototypes/Open（app.json 不写 host）；android/ios 走 alioth-mobile，本 typed 链 MUST NOT 为 native 生成 Gateway 产物。Track 0 — Block 骨架确认：block.json 已由 BlockCreation 脚手架创建（Pre-Proc/{ns}/Sources/Apps/Blocks/{block}/block.json，含扁平顶层字段 id/namespace/name/version/services/prototypeVersion/sharing/block/coordinates，符合 BLOCK_SCHEMA 规范），门禁将按 check-config-json.mjs 校验（block required = id/namespace/name/version 字符串 + services 数组）。禁止把 block.json 重构为 schema/metadata 嵌套格式（实测 LLM 自造 {schema, metadata:{ns}} 结构导致 5 次门禁失败）；禁止整体重写 block.json 丢字段（实测 5 次重试不收敛）。仅当 read_file 确认顶层缺必填字段时补写——优先 patch_file 增量补字段（保留全部既有字段），全量重写仅作兜底。其余骨架文件无需创建。实现前 MUST 先判块粒度与视图轴（块=业务域×操作闭环，MUST NOT 单页/单视图建块；视图轴 MUST 为筛选 pill（≤5）/filter-bar，MUST NOT 路由化；合并块 coordinates 原样继承主视图成员、services/flows 取并集；app.json#config.blocks[] 是 App 归属同步面：sharing.ownerModule 所属模块已在本 app 的 config.modules[] 内时 MUST 列全归属块（sync-app-block-ownership.ts --write 幂等回填）；无任何 module 登记的独立块 MAY 声明）。"
         tools: [read_file, write_file, search_files, code_intel, patch_file, file_diff]
         schema: {type: object, required: [module_id, block_ids]}
         gates:
           - program: "bun"
             args: ["scripts/check/check-config-json.mjs", "block", "Pre-Proc/{ns}/Sources/Apps/Blocks/{block}/block.json"]
             timeout_sec: 30
-          # 严格形状门禁：组合键（module/moduleId/order/group/entry/routePrefix）与未知键一律拒绝
-          # —— 组合关系 MUST 由 module.json#blockAssembly.blocks[] 声明（BLOCK_SCHEMA §1.1 + block-schema capability）
+          # 写前严格声明门：R1/R2 等必须先过；仅 R10 设计腿产物/非桩检查留到 1.3。
           - program: "bun"
-            args: ["scripts/check/check-block-json.ts", "--only", "Pre-Proc/{ns}/Sources/Apps/Blocks/{block}/block.json"]
+            args: ["scripts/check/check-block-json.ts", "--scope", "Pre-Proc/{ns}/Sources/Apps/Blocks/{block}/block.json", "--declaration-only"]
             timeout_sec: 30
           # 能力清单一致性：services[] / sharing.ownerModule / sharing.consumers[] MUST 命中清单
           - program: "bun"
             args: ["scripts/capability-catalog.ts", "{ns}", "--check", "Pre-Proc/{ns}/Sources/Apps/Blocks/{block}/block.json"]
             timeout_sec: 60
       - id: "1.2"
-        instruction: Track 1 — Block 原型业务内容填充（Step 1-19）— 在 Pre-Proc/{ns}/Prototypes/Blocks/{block}/llm-tsx/block.tsx 写入业务内容实现（可基于骨架扩展，保持 displayName 与零 props 契约）
+        instruction: Track 1 — Block 原型业务内容填充（Step 1-19）— 在 Pre-Proc/{ns}/Prototypes/Blocks/{block}/llm-tsx/block.tsx 写入业务内容实现（可基于骨架扩展，保持 displayName 与零 props 契约）。本步 MUST 调用 write_file 实际覆盖该 block.tsx，MUST NOT 只读、保留旧文件或只返回计划；注入 service.json 与可选 backend/src/models.rs 是字段事实源，Rust DTO 优先；禁止虚构业务字段，旧源码与 Service 冲突时必须替换。
         tools: [read_file, write_file, lint_file]
+        inputs:
+          - "Pre-Proc/{ns}/Sources/Apps/Blocks/{block}/block.json"
+          - "Pre-Proc/{ns}/Sources/Apps/Services/{service}/service.json"
+        optional_inputs:
+          - "Pre-Proc/{ns}/Sources/Apps/Services/{service}/backend/src/models.rs"
+          - "Pre-Proc/{ns}/Prototypes/Apps/{app}/direction-approved.md"
         schema: {type: object, required: [block_prototypes]}
         gates:
           - output_glob: "Pre-Proc/{ns}/Prototypes/Blocks/{block}/llm-tsx/block.tsx"
@@ -46,6 +50,10 @@ tracks:
           - program: "target/debug/ontology-mapping"
             args: ["prototype-check", "Pre-Proc/{ns}/Prototypes/Blocks/{block}"]
             timeout_sec: 240
+          # 严格形状 + 非桩设计腿在业务填充和构建后判定；Track 1 预检不得用 R10 拒绝合法骨架。
+          - program: "bun"
+            args: ["scripts/check/check-block-json.ts", "--scope", "Pre-Proc/{ns}/Sources/Apps/Blocks/{block}/block.json"]
+            timeout_sec: 30
           - program: "bun"
             args: ["scripts/check/check-prototype-types.ts", "--fail"]
             timeout_sec: 120
@@ -53,7 +61,22 @@ tracks:
             args: ["scripts/check/check-prototype-render.ts", "--changed", "--fail"]
             timeout_sec: 300
 source:
-  content_sha256: 19a389d68e2e3736b423b795b305880d9ad16343d10ff8c620fd1759b25f5621
+  content_sha256: 8ef534835388c7535a926905745c7ada3dfce77e01d56336f39e4a2f3a23272a
+  # 2026-12-22 typed 内容修复（change fix-skill-adapter-config-drift；SKILL.md 未动，content_sha256 值不变）：
+  #   step 1.1 gate `check-block-json.ts --only` → `--scope`——检查层基座对 `--only` 无条件抛错
+  #   （scripts/check/lib/check-interface.ts，2026-10-04 收敛），该 gate 自写入后从未通过
+  #   （BIX 会话 12 实证）；契约 = skill-adapters :: adapter-gate-flags-match-current-cli。version 3.2 → 3.3
+  # 2026-12-16 重记：SKILL.md 修正 Block 微前端装载说明（ff1bc6ed32，MicroFrontendLoader 现行装载）；
+  #   typed Track/Step/gate 内容未变；version 3.1 → 3.2
+  # 2026-12-07 重记 + fix round 1：SKILL.md 增「宿主与预览壳」分派（upgrade-design-host-surfaces）；step 1.1
+  #   增加宿主门——仅 gateway/dubhe-* 进入 typed 链，OA/native 写前 fail-closed（OA → 人工 OA 链，
+  #   native → alioth-mobile）；typed 路径仍为默认 Gateway 预览，不声称支持新宿主。宿主规则住 SKILL 正文，
+  #   本 adapter 不复制映射。version 2.9 → 3.1
+  # 2026-12-03 重记：SKILL.md 增「数据页 DOM 几何断言（≥3 行数据高度）」与「产物新鲜度
+  #   （Track 2 MUST）」条款——347e5c8d18（SE data-plane 作者增补，漏同步重记，push 门禁
+  #   skill-adapter-sync 阻断后代修）；typed Track/Step/gate 内容未变，version 2.8 → 2.9
+  # 2026-11-19 重记：SKILL.md 构建纪律行补「交付闭合（缺陷≠未覆盖）」（change harden-skill-delivery-closure）；
+  #   按统一规则 version 2.5 → 2.6
   # 2026-10-11 重记：SKILL.md 入口预检写实（preflight.md / preflight-track.sh 已退役 ⇒ 改指
   #   ontology-mapping prototype-check / prototype-tool.js check）+ §8.2 审计工具能力写实
   #   ——change harden-skill-substrate；按统一规则 version 2.4 → 2.5

@@ -7,10 +7,13 @@
 //!
 //! 冻结面（MUST NOT 登记）：IO / 进程 / 时间 / 随机 / 反射类。注册**不放开沙箱**——
 //! 安全模式与"无 IO 函数"约束不变（测试锚定 `read_file`/`process` 仍失败）。
+//! 转换类（`to_number`/`to_date_iso`/`to_date_iso_fmt`）为**纯解析/格式化**：不读时钟、
+//! 不做 IO（基准日期是常量），故在注册面内。
 //!
 //! 起因（2026-09-22 探针）：引擎此前**零注册**，而授权面已用 `sum(...)` ⇒ 运行期
 //! `Function not found`，且写径与门禁都拦不住（`validate` 只查标识符）。
 
+use chrono::{DateTime, Days, NaiveDate, NaiveDateTime};
 use rhai::{Array, Dynamic, Engine, ImmutableString, Map};
 use serde::Deserialize;
 use std::sync::LazyLock;
@@ -71,6 +74,111 @@ pub fn register(engine: &mut Engine) {
     engine.register_fn("round", |x: f64| x.round());
     engine.register_fn("floor", |x: f64| x.floor());
     engine.register_fn("ceil", |x: f64| x.ceil());
+    engine.register_fn("to_number", to_number_of);
+    engine.register_fn("to_date_iso", to_date_iso_of);
+    engine.register_fn("to_date_iso_fmt", |value: Dynamic, fmt: ImmutableString| {
+        to_date_iso_fmt_of(&value, &fmt)
+    });
+}
+
+// ── 转换实现（Alioth transform 规则 DSL 迁移所需：纯解析/格式化，无时钟/IO）──
+
+/// Excel 日期序列号基点（与 Alioth DSL 既有实现一致；序列号 `1` = 1900-01-01）。
+const EXCEL_EPOCH: (i32, u32, u32) = (1899, 12, 30);
+
+/// 可被接受的字符串日期格式（无时区；按序尝试）。
+const DATE_FORMATS: [&str; 4] = ["%Y-%m-%d", "%Y/%m/%d", "%Y年%m月%d日", "%Y.%m.%d"];
+
+/// `to_number(value)`：i64/f64 原样；字符串先 trim（空 ⇒ `()`），先 i64 再 f64；其他类型 / 解析失败 ⇒ `()`。
+fn to_number_of(value: Dynamic) -> Dynamic {
+    match as_num(&value) {
+        Some(Num::Int(i)) => Dynamic::from(i),
+        Some(Num::Float(f)) => Dynamic::from(f),
+        None => match value.try_cast::<ImmutableString>() {
+            Some(s) => {
+                let t = s.trim();
+                if t.is_empty() {
+                    return Dynamic::UNIT;
+                }
+                if let Ok(i) = t.parse::<i64>() {
+                    return Dynamic::from(i);
+                }
+                match t.parse::<f64>() {
+                    Ok(f) if f.is_finite() => Dynamic::from(f),
+                    _ => Dynamic::UNIT,
+                }
+            }
+            None => Dynamic::UNIT,
+        },
+    }
+}
+
+/// `to_date_iso(value)`：数值（或可 parse 为数值的字符串）按 Excel 序列号；字符串再试
+/// 固定格式与 RFC3339；其余（含空串/负序列号/溢出）⇒ `()`。输出 `YYYY-MM-DD`。
+fn to_date_iso_of(value: Dynamic) -> Dynamic {
+    match as_num(&value) {
+        Some(Num::Int(i)) => date_from_serial(i as f64),
+        Some(Num::Float(f)) => date_from_serial(f),
+        None => match value.try_cast::<ImmutableString>() {
+            Some(s) => date_from_text(s.trim()),
+            None => Dynamic::UNIT,
+        },
+    }
+}
+
+/// `to_date_iso_fmt(value, fmt)`：**仅字符串**；先按 `fmt` 解析日期时间（输出到秒），
+/// 再按 `fmt` 解析纯日期（补 `T00:00:00`）；失败/非字符串 ⇒ `()`。
+fn to_date_iso_fmt_of(value: &Dynamic, fmt: &str) -> Dynamic {
+    let Some(text) = value.clone().try_cast::<ImmutableString>() else {
+        return Dynamic::UNIT;
+    };
+    let t = text.trim();
+    if t.is_empty() {
+        return Dynamic::UNIT;
+    }
+    if let Ok(dt) = NaiveDateTime::parse_from_str(t, fmt) {
+        return Dynamic::from(dt.format("%Y-%m-%dT%H:%M:%S").to_string());
+    }
+    match NaiveDate::parse_from_str(t, fmt) {
+        Ok(d) => Dynamic::from(format!("{}T00:00:00", d.format("%Y-%m-%d"))),
+        Err(_) => Dynamic::UNIT,
+    }
+}
+
+/// Excel 序列号 → `YYYY-MM-DD`：基点 `1899-12-30` + `serial.trunc()` 天。
+/// 负值 / 非有限值 / 溢出 ⇒ `()`（与 Alioth DSL 一致，负序列号不做减法）。
+fn date_from_serial(serial: f64) -> Dynamic {
+    let truncated = serial.trunc();
+    if !truncated.is_finite() || truncated < 0.0 {
+        return Dynamic::UNIT;
+    }
+    let days = truncated as u64;
+    match NaiveDate::from_ymd_opt(EXCEL_EPOCH.0, EXCEL_EPOCH.1, EXCEL_EPOCH.2)
+        .and_then(|base| base.checked_add_days(Days::new(days)))
+    {
+        Some(d) => Dynamic::from(d.format("%Y-%m-%d").to_string()),
+        None => Dynamic::UNIT,
+    }
+}
+
+/// 字符串 → `YYYY-MM-DD`：空串 ⇒ `()`；可 parse 为数值 ⇒ 按序列号；
+/// 否则依次试 [`DATE_FORMATS`]，再试 RFC3339（取日期部分）。
+fn date_from_text(t: &str) -> Dynamic {
+    if t.is_empty() {
+        return Dynamic::UNIT;
+    }
+    if let Ok(serial) = t.parse::<f64>() {
+        return date_from_serial(serial);
+    }
+    for fmt in DATE_FORMATS {
+        if let Ok(d) = NaiveDate::parse_from_str(t, fmt) {
+            return Dynamic::from(d.format("%Y-%m-%d").to_string());
+        }
+    }
+    match DateTime::parse_from_rfc3339(t) {
+        Ok(dt) => Dynamic::from(dt.date_naive().format("%Y-%m-%d").to_string()),
+        Err(_) => Dynamic::UNIT,
+    }
 }
 
 // ── 聚合实现（整数优先：全整数 → i64；含小数 → f64）──
@@ -232,6 +340,100 @@ mod tests {
             manifest().iter().all(|f| !f.doc.is_empty()),
             "每条白名单函数 MUST 有 doc（供规约与门禁展示）"
         );
+    }
+
+    #[test]
+    fn conversion_functions_evaluate() {
+        let eng = RhaiExpressionEngine::new();
+        let ctx = vars(&[]);
+        // to_number：数值原样；字符串 trim + 整数优先；不可解析/非数值类型 ⇒ ()
+        assert_eq!(eng.evaluate("to_number(\"12\")", &ctx).unwrap(), json!(12));
+        assert_eq!(
+            eng.evaluate("to_number(\" 1.5 \")", &ctx).unwrap(),
+            json!(1.5)
+        );
+        assert_eq!(eng.evaluate("to_number(7)", &ctx).unwrap(), json!(7));
+        assert_eq!(eng.evaluate("to_number(2.5)", &ctx).unwrap(), json!(2.5));
+        assert_eq!(
+            eng.evaluate("to_number(\"abc\")", &ctx).unwrap(),
+            json!(null)
+        );
+        assert_eq!(
+            eng.evaluate("to_number(\"  \")", &ctx).unwrap(),
+            json!(null)
+        );
+        assert_eq!(eng.evaluate("to_number(true)", &ctx).unwrap(), json!(null));
+        // to_date_iso：Excel 序列号基准 1899-12-30（45861 天 ⇒ 2025-07-23，实测核验）
+        assert_eq!(
+            eng.evaluate("to_date_iso(45861)", &ctx).unwrap(),
+            json!("2025-07-23")
+        );
+        assert_eq!(
+            eng.evaluate("to_date_iso(\"2024/1/5\")", &ctx).unwrap(),
+            json!("2024-01-05")
+        );
+        assert_eq!(
+            eng.evaluate("to_date_iso(\"2024年1月5日\")", &ctx).unwrap(),
+            json!("2024-01-05")
+        );
+        assert_eq!(
+            eng.evaluate("to_date_iso(\"2024.01.05\")", &ctx).unwrap(),
+            json!("2024-01-05")
+        );
+        assert_eq!(
+            eng.evaluate("to_date_iso(\"2024-01-05T10:20:30Z\")", &ctx)
+                .unwrap(),
+            json!("2024-01-05")
+        );
+        assert_eq!(
+            eng.evaluate("to_date_iso(\"\")", &ctx).unwrap(),
+            json!(null)
+        );
+        assert_eq!(
+            eng.evaluate("to_date_iso(\"not a date\")", &ctx).unwrap(),
+            json!(null)
+        );
+        assert_eq!(eng.evaluate("to_date_iso(-1)", &ctx).unwrap(), json!(null));
+        assert_eq!(
+            eng.evaluate("to_date_iso(true)", &ctx).unwrap(),
+            json!(null)
+        );
+        // to_date_iso_fmt：仅字符串；日期时间带秒 / 纯日期补零点；失败 ⇒ ()
+        assert_eq!(
+            eng.evaluate("to_date_iso_fmt(\"05/01/2024\", \"%d/%m/%Y\")", &ctx)
+                .unwrap(),
+            json!("2024-01-05T00:00:00")
+        );
+        assert_eq!(
+            eng.evaluate(
+                "to_date_iso_fmt(\"2024-01-05 10:20:30\", \"%Y-%m-%d %H:%M:%S\")",
+                &ctx
+            )
+            .unwrap(),
+            json!("2024-01-05T10:20:30")
+        );
+        assert_eq!(
+            eng.evaluate("to_date_iso_fmt(\"x\", \"%Y\")", &ctx)
+                .unwrap(),
+            json!(null)
+        );
+        assert_eq!(
+            eng.evaluate("to_date_iso_fmt(45861, \"%Y\")", &ctx)
+                .unwrap(),
+            json!(null)
+        );
+    }
+
+    #[test]
+    fn conversion_functions_are_whitelisted() {
+        for name in ["to_number", "to_date_iso", "to_date_iso_fmt"] {
+            assert!(is_registered(name), "{name} MUST 登记于 builtins.json");
+        }
+        let eng = RhaiExpressionEngine::new();
+        eng.validate_functions(
+            "to_date_iso(to_number(d)) == \"2024-01-05\" && to_date_iso_fmt(d, \"%d/%m/%Y\") != ()",
+        )
+        .expect("转换类函数 MUST 过白名单校验（builtins.json 与注册表同源）");
     }
 
     #[test]

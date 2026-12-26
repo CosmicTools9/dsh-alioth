@@ -870,10 +870,10 @@ fn update_context_merges_existing_row_with_submitted_values() {
 /// 本用例直接加载**真实目录**：修正后合法载荷 MUST 放行、`name-trim` MUST 回写、越界 MUST 阻断。
 #[test]
 fn avic_requirement_declarations_are_executable() {
+    // 目录锚点随 ns 仓 app 改名演进（ai-98ab565fc9610cfd → avic-config-mgm，声明原样迁移）
     let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../../Pre-Proc/AVIC-CAASEC/Apps/ai-98ab565fc9610cfd/extensions");
-    let surface =
-        ExtensionSurface::from_dir("ai-98ab565fc9610cfd", &dir).expect("加载 AVIC 扩展目录");
+        .join("../../../Pre-Proc/AVIC-CAASEC/Apps/avic-config-mgm/extensions");
+    let surface = ExtensionSurface::from_dir("avic-config-mgm", &dir).expect("加载 AVIC 扩展目录");
 
     // 上下文形态 = DTO serde 视图：`Option` ⇒ null（键在）、i64 ⇒ 字符串（ID_JSON_PRECISION）
     // ① 合法载荷：约束全部可求值 ⇒ 放行；`name-trim` 回写 trim 后的 name

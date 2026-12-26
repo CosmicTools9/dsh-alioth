@@ -1,28 +1,36 @@
 name: alioth-app
 description: "App 级原型集成 — AppLayout 设计（llm-tsx/app.tsx）+ a-v{N}.html 构建与验证"
-version: "2.3"
+version: "2.8"
 default_tools: [todo]
 reference_paths:
+  - ".agents/skills/alioth-design/references/host-profiles.json"
   - ".agents/skills/alioth-design/references/gateway-shell.tsx"
   - ".agents/skills/alioth-design/references/prototype-base.css"
+  - ".agents/skills/alioth-design/references/activity-shell.tsx"
+  - ".agents/skills/alioth-design/references/NativeDeviceFrame.tsx"
   - ".agents/skills/alioth-design/references/shells/app-shell.tsx"
 tracks:
   - name: App 原型集成
     steps:
       - id: "1.1"
-        instruction: "preflight — 确认 App 上下文：读取 Pre-Proc/{ns}/Apps/{app}/app.json（若已生成，config.modules 即模块列表）；否则用 search_files 扫描 Pre-Proc/{ns}/Sources/Apps/Modules/*/module.json 发现模块 id。App 骨架目录由 AppCreation 创建，本步骤只确认模块清单，不写文件。"
+        instruction: "preflight — 先解析 designTarget/executionProfile（唯一宿主映射 = Host Profile .agents/skills/alioth-design/references/host-profiles.json；宿主规则见 skill://alioth-app §宿主分派，禁止在本步复制第二份映射）。支持 Gateway/Dubhe/OpenActivity；native（android/ios）走 alioth-mobile（本适配器不生成 native）。Gateway/Dubhe 读取 Pre-Proc/{ns}/Apps/{app}/app.json（若已生成，config.modules 即模块列表），否则用 search_files 扫描 Pre-Proc/{ns}/Sources/Apps/Modules/*/module.json 发现模块 id；OpenActivity 读取 Pre-Proc/{ns}/Open/Apps/{app}/app.json（app.json 不写 host），否则扫描 Pre-Proc/{ns}/Sources/Open/Modules/*/module.json。App 骨架目录由 AppCreation 创建，本步骤只确认模块清单，不写文件。"
         tools: [read_file, search_files, list_dir]
         schema: {type: object, required: [ns, app, modules]}
         gates:
           - output_glob: "Pre-Proc/{ns}/Apps/{app}/"
       - id: "1.2"
-        instruction: "AppLayout 设计 — 在 Pre-Proc/{ns}/Prototypes/Apps/{app}/llm-tsx/app.tsx 写入 App 级原型，必须满足：(1) export default function AppLayout()（named export 不行）；(2) 第一行 import { useState } from 'react'；(3) 从 ../../../../../../.agents/skills/alioth-design/references/gateway-shell 导入（6 级相对路径，禁止 .agents/ 项目根相对路径）；(4) 组件签名含 embedded 参数（默认 false）；(5) TopBar ModuleTabs 从步骤 1.1 确认的模块列表推导（label 用模块业务名）；(6) DOM 对齐 gateway-shell.tsx：root(flex h-screen flex-col overflow-hidden bg-background) → TopBar(h-14 border-b px-6 bg-background shrink-0，左 Logo+ModuleTabs 右 SearchSlot+ActionGroup+UserMenu) → body(flex flex-1 min-h-0 overflow-hidden，main + WorkspaceDock 二子节点) → main(flex flex-col min-w-0 overflow-hidden flex-1，无 accent-bar 无外层滚动)；推荐直接组合 GatewayShell（hideNavigation/hideFooter/noContentScroll）。App 层禁止包含 Module/Block 内部 UI。"
+        instruction: "AppLayout 设计 — Host Profile 与 app.json 已通过 inputs 注入，direction-approved.md 存在时亦已注入；禁止 read_file/search 探索，直接使用这些输入和下方壳契约，立即用 write_file 把完整 TSX 实际写入目标 llm-tsx/app.tsx。禁止只返回 TSX、计划或确认性文字而不写文件；随后再按门禁校验。按注入的 Host Profile 与 app.json 判定 designTarget/executionProfile（唯一宿主映射 = Host Profile .agents/skills/alioth-design/references/host-profiles.json；宿主规则见 skill://alioth-app §宿主分派，禁止在本步复制第二份映射）。executionProfile 为 android/ios 时走 alioth-mobile（不写 Web 壳）；【openactivity】在 Pre-Proc/{ns}/Prototypes/Open/Apps/{app}/llm-tsx/app.tsx 写入 ActivityShell 原型（export default function AppLayout()，导入 ../../../../../../../.agents/skills/alioth-design/references/activity-shell 的 ActivityShell 与 DEFAULT_ACTIVITY_TRIGGERS，不引入 GatewayShell）。【gateway】在 Pre-Proc/{ns}/Prototypes/Apps/{app}/llm-tsx/app.tsx 写入 App 级原型，必须满足：(1) export default function AppLayout()（named export 不行）；(2) 第一行 import { useState } from 'react'；(3) 从 ../../../../../../.agents/skills/alioth-design/references/gateway-shell 导入（6 级相对路径，禁止 .agents/ 项目根相对路径）；(4) 组件签名含 embedded 参数（默认 false）；(5) TopBar ModuleTabs 从步骤 1.1 确认的模块列表推导（label 用模块业务名）；(6) DOM 对齐 gateway-shell.tsx：root(flex h-screen flex-col overflow-hidden bg-background) → TopBar(h-14 border-b px-6 bg-background shrink-0，左 Logo+ModuleTabs 右 SearchSlot+ActionGroup+UserMenu) → body(flex flex-1 min-h-0 overflow-hidden，main + WorkspaceDock 二子节点) → main(flex flex-col min-w-0 overflow-hidden flex-1，无 accent-bar 无外层滚动)；推荐直接组合 GatewayShell（hideFooter/noContentScroll，MUST NOT hideNavigation）。App MUST 从 ./generated/app-tabs 导入 MODULE_TABS/DEFAULT_TAB，不得手写 Tab 副本；MUST 把 navGroups/activeId/onSelect 交给 GatewayShell，并用 embedded=true 渲染真实 ModuleLayout（activeId/onSelect 同步透传），MUST NOT 用空 data-module-mount 容器冒充模块集成。App 层禁止包含 Module/Block 内部 UI。【dubhe-agent/dubhe-command】仍在 Pre-Proc/{ns}/Prototypes/Apps/{app}/ 写入；壳从 Host Profile.prototypeAdapter 指定的 Dubhe 适配器导入（6 级相对路径，禁止 gateway-shell）；standard 保留工作区侧栏，command 源必须显式 mode=\"command\"（无侧栏 + AI 指挥 Dock，禁止 Gateway 导航）。android/ios 不进入本步（走 alioth-mobile）；OpenActivity 使用 ActivityShell，不写 Gateway 壳。"
         tools: [read_file, write_file, lint_file]
+        inputs:
+          - ".agents/skills/alioth-design/references/host-profiles.json"
+          - "Pre-Proc/{ns}/Apps/{app}/app.json"
+        optional_inputs:
+          - "Pre-Proc/{ns}/Prototypes/Apps/{app}/direction-approved.md"
         schema: {type: object, required: [app_tsx_path]}
         gates:
           - output_glob: "Pre-Proc/{ns}/Prototypes/Apps/{app}/llm-tsx/app.tsx"
       - id: "1.3"
-        instruction: "构建 + 验证 — 本步骤由门禁自动执行 bun build 与导航校验，你只需确认 llm-tsx/app.tsx 存在（缺失则用 write_file 补全），然后输出 completed: true。禁止探索或重复构建。"
+        instruction: "构建 + 验证 — 本步骤由门禁自动执行 bun build 与导航校验（OpenActivity 路径由 layout 重定向到 Prototypes/Open），你只需确认 llm-tsx/app.tsx 存在（缺失则用 write_file 补全），然后输出 completed: true。禁止探索或重复构建。native（android/ios）不在本适配器（走 alioth-mobile）。"
         tools: [read_file, write_file]
         schema: {type: object, required: [prototype_path]}
         gates:
@@ -40,7 +48,15 @@ tracks:
             args: ["scripts/check/check-prototype-render.ts", "--changed", "--fail"]
             timeout_sec: 300
 source:
-  content_sha256: 4cd351522b6129a6dd8f7fc9fdc9036d5fb20c9f39f3777ef495fa5aa2ee1667
+  content_sha256: f48bc963ef6de5f8a18a6812dfd48a5cc9625d9b73b9d2c67456d134c85d22ea
+  # 2026-12-07 重记 + fix round 1/2：SKILL.md 增宿主分派/原生/ID 条款（upgrade-design-host-surfaces），
+  #   并明确 OA app.json MUST NOT 写 host: "openactivity"（canonical schema 仅 gateway|dubhe-agent；
+  #   OA 由 Prototypes/Open/Apps 路径派生）。typed 链仅保留 Gateway/Dubhe 路径；OA/native 在 preflight
+  #   写前 fail-closed（OA → 人工 alioth-app OA 链，native → alioth-mobile），无 OA 分支产出 Gateway；
+  #   Dubhe 壳经 Profile.prototypeAdapter。version 2.4 → 2.6
+  # 2026-11-19 重记：SKILL.md 构建纪律行补「交付闭合（缺陷≠未覆盖）」（change harden-skill-delivery-closure）；
+  #   按统一规则 version 2.3 → 2.4
+  # 2026-10-25 重记：SKILL.md 增内容区滚动门禁路由（`content-scroll` 提交档红 → alioth-content-scroll-calibration）——38c479206c
   # 2026-10-08 重记：SKILL.md 增「App 壳 Tab 表单源（MUST）」——import 派生件
   # llm-tsx/generated/app-tabs（禁手写三表）——derive-app-shell-tabs-from-declaration
   # 2026-09-24 重记：SKILL.md 经 ee2bf5b72a 禁令文本指针化，typed Track/Step/gate 内容未变（join-loop 收尾核验）

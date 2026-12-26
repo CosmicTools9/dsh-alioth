@@ -132,7 +132,7 @@ pub struct SchemePositionTemplate {
     /// 内联建范例名（缺省回退 category_code）。
     #[serde(default)]
     pub name: Option<String>,
-    /// 内联必填：岗位类别 code（zc_id_category 基表行，子族字典不派生）。
+    /// 内联必填：岗位类别 code（zc_id_category 基表行或 zc_id_cate-position 叶表行）。
     #[serde(default)]
     pub category_code: Option<String>,
     /// 编制上限（仅内联形态；template_id 引用互斥 → 400）：落内联范例行
@@ -240,7 +240,11 @@ pub fn register(cfg: &mut actix_web::web::ServiceConfig) {
         .service(
             web::resource("/org-scheme/active").route(web::get().to(get_active_scheme_handler)),
         )
-        .service(web::resource("/org-scheme").route(web::post().to(create_scheme_handler)))
+        .service(
+            web::resource("/org-scheme")
+                .route(web::get().to(list_schemes_handler))
+                .route(web::post().to(create_scheme_handler)),
+        )
         .service(
             web::resource("/org-scheme/{id}")
                 .route(web::get().to(get_scheme_handler))
@@ -342,14 +346,14 @@ pub async fn publish_scheme(
                     .filter(|s| !s.is_empty())
                     .ok_or_else(|| {
                         ApiError::BadRequest(
-                            "内联条目 category_code 必填：岗位必须绑定 zc_id_category 基表行"
+                            "内联条目 category_code 必填：岗位必须绑定 zc_id_category 基表行或 zc_id_cate-position 叶表行"
                                 .into(),
                         )
                     })?;
                 let category_id: i64 = sqlx::query_scalar(
                     r#"SELECT c.id FROM isahl.zc_id_category c
                        WHERE c.code = $1 AND c.deleted_at IS NULL
-                         AND c.tableoid = 'isahl.zc_id_category'::regclass"#,
+                         AND c.tableoid IN ('isahl.zc_id_category'::regclass, 'isahl.zc_id_cate-position'::regclass)"#,
                 )
                 .bind(category)
                 .fetch_one(&mut *tx)
@@ -664,6 +668,45 @@ pub async fn create_scheme(
     fetch_scheme(pool, id).await
 }
 
+/// GET /org-scheme — 方案资产分页列表（活行，id 倒序）。
+/// 信封对齐 `org_tree::list_positions`：`{items, total, page, page_size}`。
+pub async fn list_schemes(
+    pool: &PgPool,
+    page: i64,
+    page_size: i64,
+) -> Result<serde_json::Value, ApiError> {
+    let page = page.max(1);
+    let page_size = page_size.clamp(1, 100);
+    let offset = (page - 1) * page_size;
+
+    let rows: Vec<SchemeRow> = sqlx::query_as(
+        "SELECT id, code, title, scope, content, state, version, created_by_id, \
+                updated_by_id, created_at, updated_at \
+         FROM isahl_auth.org_design_scheme \
+         WHERE deleted_at IS NULL ORDER BY id DESC LIMIT $1 OFFSET $2",
+    )
+    .bind(page_size)
+    .bind(offset)
+    .fetch_all(pool)
+    .await
+    .map_err(ApiError::from_sqlx)?;
+    let items: Vec<SchemeOut> = rows.into_iter().map(SchemeOut::from).collect();
+
+    let total: (i64,) = sqlx::query_as(
+        "SELECT COUNT(*) FROM isahl_auth.org_design_scheme WHERE deleted_at IS NULL",
+    )
+    .fetch_one(pool)
+    .await
+    .map_err(ApiError::from_sqlx)?;
+
+    Ok(serde_json::json!({
+        "items": items,
+        "total": total.0,
+        "page": page,
+        "page_size": page_size,
+    }))
+}
+
 /// GET /org-scheme/active — 当前生效方案（state=active 最新；激活迁移保证单活行，
 /// 按 id 倒序取顶兜底）。无 active → 404。
 pub async fn get_active_scheme(pool: &PgPool) -> Result<SchemeOut, ApiError> {
@@ -974,14 +1017,14 @@ async fn validate_activation_content(
                     .filter(|s| !s.is_empty())
                     .ok_or_else(|| {
                         ApiError::BadRequest(
-                            "内联条目 category_code 必填：岗位必须绑定 zc_id_category 基表行"
+                            "内联条目 category_code 必填：岗位必须绑定 zc_id_category 基表行或 zc_id_cate-position 叶表行"
                                 .into(),
                         )
                     })?;
                 let found: Option<i64> = sqlx::query_scalar(
                     r#"SELECT c.id FROM isahl.zc_id_category c
                        WHERE c.code = $1 AND c.deleted_at IS NULL
-                         AND c.tableoid = 'isahl.zc_id_category'::regclass"#,
+                         AND c.tableoid IN ('isahl.zc_id_category'::regclass, 'isahl.zc_id_cate-position'::regclass)"#,
                 )
                 .bind(category)
                 .fetch_optional(pool)
@@ -989,7 +1032,7 @@ async fn validate_activation_content(
                 .map_err(ApiError::from_sqlx)?;
                 if found.is_none() {
                     return Err(ApiError::BadRequest(format!(
-                        "未知岗位类别 code: '{}'（须为 zc_id_category 基表行，子族字典不派生）",
+                        "未知岗位类别 code: '{}'（须为 zc_id_category 基表行或 zc_id_cate-position 叶表行）",
                         category
                     )));
                 }
@@ -1003,16 +1046,9 @@ async fn validate_activation_content(
             }
         }
         if let Some(dept) = item.department_id {
-            let ok: bool = sqlx::query_scalar(
-                r#"SELECT EXISTS (SELECT 1 FROM isahl."zc_id_orga-department"
-                       WHERE id = $1 AND deleted_at IS NULL)
-                    OR EXISTS (SELECT 1 FROM isahl."zc_id_orga-non-banking-legal"
-                       WHERE id = $1 AND deleted_at IS NULL)"#,
-            )
-            .bind(dept)
-            .fetch_one(pool)
-            .await
-            .map_err(ApiError::from_sqlx)?;
+            let ok = common::ngac_org::org_node_exists(pool, dept)
+                .await
+                .map_err(ApiError::from_sqlx)?;
             if !ok {
                 return Err(ApiError::BadRequest(format!(
                     "departmentId {} 不存在或已删除（编制部门须为在册组织）",
@@ -1163,7 +1199,7 @@ async fn realize_scheme_template(
                 .filter(|s| !s.is_empty())
                 .ok_or_else(|| {
                     ApiError::BadRequest(
-                        "内联条目 category_code 必填：岗位必须绑定 zc_id_category 基表行".into(),
+                        "内联条目 category_code 必填：岗位必须绑定 zc_id_category 基表行或 zc_id_cate-position 叶表行".into(),
                     )
                 })?;
             // 锁类别基表行（FOR UPDATE）：串行化同类别内联建链——find-or-create
@@ -1172,7 +1208,7 @@ async fn realize_scheme_template(
             let category_id: i64 = sqlx::query_scalar(
                 r#"SELECT c.id FROM isahl.zc_id_category c
                    WHERE c.code = $1 AND c.deleted_at IS NULL
-                     AND c.tableoid = 'isahl.zc_id_category'::regclass
+                     AND c.tableoid IN ('isahl.zc_id_category'::regclass, 'isahl.zc_id_cate-position'::regclass)
                    FOR UPDATE"#,
             )
             .bind(category)
@@ -1372,6 +1408,26 @@ pub async fn get_active_scheme_handler(
     require_resource_access(pool.get_ref(), user_id, "positions", 0, "read").await?;
     ensure_org_design_scheme(pool.get_ref()).await?;
     let out = get_active_scheme(pool.get_ref()).await?;
+    Ok(HttpResponse::Ok().json(ApiResponse::success(out)))
+}
+
+/// GET /org-scheme 分页查询参数（复用框架 `ListQuery`：`page` / `pageSize`）。
+#[derive(Debug, Deserialize)]
+pub struct SchemeListQuery {
+    #[serde(flatten)]
+    base: common::ListQuery,
+}
+
+/// GET /org-scheme — 方案资产分页列表（权限对齐岗位列表：`positions` 资源 `list`）。
+pub async fn list_schemes_handler(
+    req: HttpRequest,
+    pool: web::Data<PgPool>,
+    query: web::Query<SchemeListQuery>,
+) -> Result<HttpResponse, ApiError> {
+    let user_id = require_auth(&req)?;
+    require_resource_access(pool.get_ref(), user_id, "positions", 0, "list").await?;
+    ensure_org_design_scheme(pool.get_ref()).await?;
+    let out = list_schemes(pool.get_ref(), query.base.page, query.base.page_size).await?;
     Ok(HttpResponse::Ok().json(ApiResponse::success(out)))
 }
 

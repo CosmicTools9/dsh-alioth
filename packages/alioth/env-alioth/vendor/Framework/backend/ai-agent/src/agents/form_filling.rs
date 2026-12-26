@@ -58,7 +58,8 @@ impl FormFillingAgent {
 - 不编造数据；无法识别的字段标记为 null 并要求确认
 - 金额、日期等关键字段必须附带提取来源说明
 - 批量填单时按记录分组输出
-"#.to_string(),
+"#
+            .to_string() + "\n\n" + super::a2ui_surface_prompt::SURFACE_INSTRUCTION,
             model_override: None,
             generation_params: None,
             user_selectable: true,

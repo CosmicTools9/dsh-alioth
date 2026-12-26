@@ -1,16 +1,17 @@
 use actix_web::{web, HttpRequest, HttpResponse};
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
-use sqlx::AssertSqlSafe;
 use sqlx::FromRow;
 use sqlx::PgPool;
+
+use common::sql_dispatch::{DynamicSql, SqlFragment, SqlPart};
 
 use crate::auth::AuthState;
 
 // B-0 consolidate-ngac-cognition-source：认知/委托派生链唯一实现上提 common
 // （NGAC_SPEC §2.2.3/§2.2.4），本模块与 /auth/me 矩阵、permissions.rs、Gateway
 // resolve_user_permissions 一律消费 common 常量/函数，禁止本地副本。
-use common::ngac_org::{ensure_cognition_uas, COGNITION_CTE, DELEGATED_CTE};
+use common::ngac_org::ensure_cognition_uas;
 
 #[derive(Debug, Clone, Serialize, Deserialize, FromRow)]
 pub struct NgacUserAttribute {
@@ -151,61 +152,29 @@ impl PostgresPip {
         &self.pool
     }
 
+    /// 用户继承有效 UA 行（直派 ∪ 认知派生 ∪ 委托派生 ∪ 祖先闭包）——**唯一实现** =
+    /// `common::ngac_org::inherited_user_attributes`（openspec add-ai-agent-relation-search
+    /// D1-A 移入）；本处薄转发 + 行型映射（`NgacUserAttribute` = 本模块 wire 行型），
+    /// 禁止本地 SQL 副本。
     async fn get_inherited_user_attributes(
         &self,
         fk_user: i64,
     ) -> sqlx::Result<Vec<NgacUserAttribute>> {
-        // 认知派生 UA 先物化（幂等），再参与有效 UA 集解析（design D1/D2）
-        ensure_cognition_uas(&self.pool, fk_user).await;
-        let sql = format!(
-            r#"
-            WITH RECURSIVE {COGNITION_CTE},
-            {DELEGATED_CTE},
-            user_attr_inheritance AS (
-                SELECT ua.id, ua.o_name, ua.fk_policy_class, ua.ancestor_ids, ua.children_ids, ua.property, ua.created_at
-                FROM isahl_auth.ngac_user_attribute ua
-                INNER JOIN isahl_auth.ngac_user_rr_attribute ura ON ua.id = ura.fk_user_attribute
-                WHERE ura.fk_user = $1
-                  AND ura.deleted_at IS NULL
-                  AND (ura.expires_at IS NULL OR ura.expires_at > NOW())
-                  AND ua.deleted_at IS NULL
-
-                UNION ALL
-
-                -- 认知派生 UA（岗位 position:{{code}} / 视角标签 view:{{code}}）
-                SELECT ua.id, ua.o_name, ua.fk_policy_class, ua.ancestor_ids, ua.children_ids, ua.property, ua.created_at
-                FROM isahl_auth.ngac_user_attribute ua
-                INNER JOIN cognition_ua_names cn ON cn.o_name = ua.o_name
-                WHERE ua.deleted_at IS NULL
-
-                UNION ALL
-
-                -- 委托派生 UA（add-ngac-delegation D2：active + 时间窗内）
-                SELECT ua.id, ua.o_name, ua.fk_policy_class, ua.ancestor_ids, ua.children_ids, ua.property, ua.created_at
-                FROM isahl_auth.ngac_user_attribute ua
-                INNER JOIN delegated_ua du ON du.id = ua.id
-                WHERE ua.deleted_at IS NULL
-
-                UNION ALL
-
-                SELECT parent.id, parent.o_name, parent.fk_policy_class, parent.ancestor_ids, parent.children_ids, parent.property, parent.created_at
-                FROM isahl_auth.ngac_user_attribute parent
-                INNER JOIN user_attr_inheritance child ON parent.id = ANY(child.ancestor_ids)
-                WHERE parent.deleted_at IS NULL
-            )
-            SELECT DISTINCT id, o_name, fk_policy_class, ancestor_ids, children_ids, property, created_at
-            FROM user_attr_inheritance
-            ORDER BY id
-            "#,
-            COGNITION_CTE = COGNITION_CTE,
-            DELEGATED_CTE = DELEGATED_CTE
-        );
-        let attributes = sqlx::query_as::<_, NgacUserAttribute>(AssertSqlSafe(sql.as_str()))
-            .bind(fk_user)
-            .fetch_all(&self.pool)
-            .await?;
-
-        Ok(attributes)
+        Ok(
+            common::ngac_org::inherited_user_attributes(&self.pool, fk_user)
+                .await?
+                .into_iter()
+                .map(|r| NgacUserAttribute {
+                    id: r.id,
+                    o_name: r.o_name,
+                    fk_policy_class: r.fk_policy_class,
+                    ancestor_ids: r.ancestor_ids,
+                    children_ids: r.children_ids,
+                    property: r.property,
+                    created_at: r.created_at,
+                })
+                .collect(),
+        )
     }
 
     async fn get_inherited_object_attributes(
@@ -270,9 +239,12 @@ impl PostgresPip {
         // 认知派生 UA 先物化（幂等），与全局入口同序
         ensure_cognition_uas(&self.pool, fk_user).await;
         let mut attrs = self.get_inherited_user_attributes(fk_user).await?;
-        let sql = format!(
+        // 运行期来源：ngac_host::ownership_cte()（编译期常量派生的属权 CTE 文本，非用户输入；
+        // 整段 CTE 片段槽位表达不了，故经 runtime 受控文本通道）
+        let ownership_frag = SqlFragment::runtime(ngac_host::ownership_cte());
+        let sql = DynamicSql::build(
             r#"
-            WITH RECURSIVE {ownership},
+            WITH RECURSIVE {},
             ownership_tree AS (
                 SELECT ua.id, ua.o_name, ua.fk_policy_class, ua.ancestor_ids, ua.children_ids, ua.property, ua.created_at
                 FROM isahl_auth.ngac_user_attribute ua
@@ -290,12 +262,15 @@ impl PostgresPip {
             FROM ownership_tree
             ORDER BY id
             "#,
-            ownership = ngac_host::ownership_cte()
-        );
-        let extra: Vec<NgacUserAttribute> = sqlx::query_as(AssertSqlSafe(sql.as_str()))
+            &[SqlPart::Fragment(ownership_frag)],
+        )
+        .map_err(|e| sqlx::Error::Protocol(e.to_string()))?;
+        let resource_table = crate::ngac::pdp::resolve_table(resource_type, None);
+        let extra: Vec<NgacUserAttribute> = sqlx::query_as(sql.sql_safe())
             .bind(fk_user)
             .bind(resource_type)
             .bind(fk_resource)
+            .bind(resource_table) // $4 = p_table（lifecycle_own_res）；不可解析 ⇒ 空集 fail-closed
             .fetch_all(&self.pool)
             .await?;
         let mut seen: std::collections::HashSet<i64> = attrs.iter().map(|a| a.id).collect();
@@ -358,12 +333,32 @@ impl Pip for PostgresPip {
         fk_user_attribute: i64,
         conditions: Option<serde_json::Value>,
     ) -> sqlx::Result<i64> {
-        sqlx::query_scalar::<_, i64>(
-            "INSERT INTO isahl_auth.ngac_user_rr_attribute (fk_user, fk_user_attribute, conditions) VALUES ($1, $2, $3) RETURNING id"
+        // 唯一键 `(fk_user, fk_user_attribute)` 覆盖软删行：
+        // - 无行：插入；
+        // - 仅软删行：恢复同一行（`deleted_at = NULL`、`updated_at = NOW()`、写入本次 conditions）；
+        // - 有效绑定已存在：冲突更新被 WHERE 跳过，回查现有 id 幂等返回（不改写业务行）。
+        let restored: Option<i64> = sqlx::query_scalar(
+            "INSERT INTO isahl_auth.ngac_user_rr_attribute (fk_user, fk_user_attribute, conditions) \
+             VALUES ($1, $2, $3) \
+             ON CONFLICT (fk_user, fk_user_attribute) DO UPDATE \
+             SET deleted_at = NULL, updated_at = NOW(), conditions = EXCLUDED.conditions \
+             WHERE ngac_user_rr_attribute.deleted_at IS NOT NULL \
+             RETURNING id",
         )
         .bind(fk_user)
         .bind(fk_user_attribute)
         .bind(&conditions)
+        .fetch_optional(&self.pool)
+        .await?;
+        if let Some(id) = restored {
+            return Ok(id);
+        }
+        sqlx::query_scalar(
+            "SELECT id FROM isahl_auth.ngac_user_rr_attribute \
+             WHERE fk_user = $1 AND fk_user_attribute = $2",
+        )
+        .bind(fk_user)
+        .bind(fk_user_attribute)
         .fetch_one(&self.pool)
         .await
     }
@@ -373,8 +368,11 @@ impl Pip for PostgresPip {
         fk_user: i64,
         fk_user_attribute: i64,
     ) -> sqlx::Result<()> {
+        // 与 NGAC user_rr 软删语义一致：保留行并置 deleted_at，供后续重绑恢复。
         sqlx::query(
-            "DELETE FROM isahl_auth.ngac_user_rr_attribute WHERE fk_user = $1 AND fk_user_attribute = $2"
+            "UPDATE isahl_auth.ngac_user_rr_attribute \
+             SET deleted_at = NOW(), updated_at = NOW() \
+             WHERE fk_user = $1 AND fk_user_attribute = $2 AND deleted_at IS NULL",
         )
         .bind(fk_user)
         .bind(fk_user_attribute)
@@ -399,286 +397,26 @@ impl Pip for PostgresPip {
             .await
     }
 
-    /// RLS 可见行解析（deny-overrides 同源化，fix-ngac-decision-consistency D2）：
-    ///
-    /// 两段式——SQL 收敛候选超集（用户有效 UA 闭包 + 闭包内任一 association 触及的
-    /// 行 OA），Rust 侧对每行跑 `Pdp::evaluate_pair_in`（UA 闭包 × 行 OA 闭包，
-    /// deny-overrides + conditions fail-closed），与单条 decide 严格同一语义；
-    /// prohibition 命中的行 MUST NOT 出现在结果。禁止第二份授权逻辑。
+    /// RLS 可见行解析（deny-overrides 同源化，fix-ngac-decision-consistency D2）——
+    /// **唯一实现** = `common::ngac_org::accessible_resource_ids`（openspec
+    /// add-ai-agent-relation-search D1-A 移入：候选超集 SQL + 逐资源闭包/属权/Rhai
+    /// 条件/deny-overrides/creator 派生循环，与单条 decide 严格同一语义）；本处薄转发 +
+    /// SQL 单源消费，禁止本地副本。
     async fn get_accessible_resource_ids(
         &self,
         fk_user: i64,
         resource_type: &str,
         action: &str,
     ) -> sqlx::Result<Vec<i64>> {
-        // 认知派生 UA 先物化（幂等），再参与可见 ID 解析（design D1/D2/D3）
-        ensure_cognition_uas(&self.pool, fk_user).await;
-
-        // 用户有效 UA 闭包（直接指派 ∪ 认知派生 ∪ 委托派生 ∪ 祖先闭包）：id + 名
-        let ua_sql = format!(
-            r#"
-            WITH RECURSIVE {COGNITION_CTE},
-            {DELEGATED_CTE},
-            user_attrs AS (
-                SELECT fk_user_attribute AS ua_id, 0 AS depth
-                FROM isahl_auth.ngac_user_rr_attribute
-                WHERE fk_user = $1
-                  AND deleted_at IS NULL
-                  AND (expires_at IS NULL OR expires_at > NOW())
-                UNION ALL
-                SELECT ua.id, 0
-                FROM isahl_auth.ngac_user_attribute ua
-                INNER JOIN cognition_ua_names cn ON cn.o_name = ua.o_name
-                WHERE ua.deleted_at IS NULL
-                UNION ALL
-                SELECT du.id, 0
-                FROM delegated_ua du
-                UNION ALL
-                SELECT unnest(ua.ancestor_ids)::BIGINT, depth + 1
-                FROM isahl_auth.ngac_user_attribute ua
-                INNER JOIN user_attrs AS ua_cte ON ua.id = ua_cte.ua_id
-                WHERE depth < 10
-            )
-            SELECT DISTINCT ua.id, ua.o_name
-            FROM user_attrs c
-            JOIN isahl_auth.ngac_user_attribute ua ON ua.id = c.ua_id
-            WHERE ua.deleted_at IS NULL
-            "#,
-            COGNITION_CTE = COGNITION_CTE,
-            DELEGATED_CTE = DELEGATED_CTE
-        );
-        let user_attrs: Vec<(i64, String)> = sqlx::query_as(AssertSqlSafe(ua_sql.as_str()))
-            .bind(fk_user)
-            .fetch_all(&self.pool)
-            .await?;
-
-        // 候选行 OA 超集：行 OA 闭包（自身 ∪ ancestor_ids）内存在用户 UA 闭包
-        // 的任一 association（rights/conditions 不限——Rust 侧精确求值收敛）
-        // 属权派生（资源受限）：把 `ownership_cte()` 的 $2/$3 绑定到外层行表达式后嵌入 LATERAL
-        // 子查询（单源用法二，见 `ngac_host::ownership_cte` 文档；禁复制 SQL）。
-        // LATERAL 结构 = `WITH {ownership_cte()} SELECT (ua_ids 子查询), (ua_names 子查询),
-        // ({CREATOR_DERIVED_EXISTS_OA}) AS creator_ua`——creator 判定与 own_res 同层求值
-        // （视图单次枚举；MUST NOT 移回外层 WHERE，见该常量文档）。
-        // 属权 UA 随资源行变化 ⇒ MUST 逐行解析，MUST NOT 并入全局 `effective_ua_ids`。
-        let ownership_row_cte = ngac_host::ownership_cte()
-            .replace("$2", "oa.resource_type")
-            .replace("$3", "oa.fk_resource");
-        let cand_sql = format!(
-            r#"
-            WITH RECURSIVE {COGNITION_CTE},
-            {DELEGATED_CTE},
-            user_attrs AS (
-                SELECT fk_user_attribute AS ua_id, 0 AS depth
-                FROM isahl_auth.ngac_user_rr_attribute
-                WHERE fk_user = $1
-                  AND deleted_at IS NULL
-                  AND (expires_at IS NULL OR expires_at > NOW())
-                UNION ALL
-                SELECT ua.id, 0
-                FROM isahl_auth.ngac_user_attribute ua
-                INNER JOIN cognition_ua_names cn ON cn.o_name = ua.o_name
-                WHERE ua.deleted_at IS NULL
-                UNION ALL
-                SELECT du.id, 0
-                FROM delegated_ua du
-                UNION ALL
-                SELECT unnest(ua.ancestor_ids)::BIGINT, depth + 1
-                FROM isahl_auth.ngac_user_attribute ua
-                INNER JOIN user_attrs AS ua_cte ON ua.id = ua_cte.ua_id
-                WHERE depth < 10
-            )
-            SELECT DISTINCT oa.id, oa.fk_resource,
-                   COALESCE(own.ua_ids, '{{}}'::bigint[]) AS own_ua_ids,
-                   COALESCE(own.ua_names, '{{}}'::text[]) AS own_ua_names,
-                   (oa.property ->> 'label') AS label_code
-            FROM isahl_auth.ngac_object_attribute oa
-            LEFT JOIN LATERAL (
-                WITH {ownership_row_cte}
-                SELECT
-                    (SELECT array_agg(DISTINCT ua.id)
-                       FROM ownership_ua ou
-                       INNER JOIN isahl_auth.ngac_user_attribute ua
-                               ON ua.id = ou.ua_id AND ua.deleted_at IS NULL) AS ua_ids,
-                    (SELECT array_agg(DISTINCT ua.o_name)
-                       FROM ownership_ua ou
-                       INNER JOIN isahl_auth.ngac_user_attribute ua
-                               ON ua.id = ou.ua_id AND ua.deleted_at IS NULL) AS ua_names,
-                    ({creator_exists}) AS creator_ua
-            ) own ON TRUE
-            WHERE oa.resource_type = $2
-              AND oa.deleted_at IS NULL
-              AND (EXISTS (
-                  SELECT 1
-                  FROM isahl_auth.ngac_association a
-                  WHERE a.deleted_at IS NULL
-                    AND a.fk_object_attribute = ANY(oa.id || COALESCE(oa.ancestor_ids, '{{}}'::bigint[]))
-                    AND (a.fk_user_attribute IN (SELECT c.ua_id FROM user_attrs c)
-                         OR a.fk_user_attribute = ANY(COALESCE(own.ua_ids, '{{}}'::bigint[])))
-              )
-              OR own.creator_ua)
-            "#,
-            COGNITION_CTE = COGNITION_CTE,
-            DELEGATED_CTE = DELEGATED_CTE,
-            ownership_row_cte = ownership_row_cte,
-            creator_exists = ngac_host::CREATOR_DERIVED_EXISTS_OA
-        );
-        let candidates: Vec<(i64, i64, Vec<i64>, Vec<String>, Option<String>)> =
-            sqlx::query_as(AssertSqlSafe(cand_sql.as_str()))
-                .bind(fk_user)
-                .bind(resource_type)
-                .fetch_all(&self.pool)
-                .await?;
-
-        // 该 resource_type 全部 OA（闭包解析与 conditions 的 object_attr_in 求值用）
-        let oas: Vec<(i64, String, Vec<i64>)> = sqlx::query_as(
-            r#"
-            SELECT id, o_name, COALESCE(ancestor_ids, '{}'::bigint[])
-            FROM isahl_auth.ngac_object_attribute
-            WHERE resource_type = $1 AND deleted_at IS NULL
-            "#,
+        let resource_table = crate::ngac::pdp::resolve_table(resource_type, None);
+        common::ngac_org::accessible_resource_ids_scoped(
+            &self.pool,
+            fk_user,
+            resource_type,
+            action,
+            resource_table.as_deref(),
         )
-        .bind(resource_type)
-        .fetch_all(&self.pool)
-        .await?;
-
-        // 策略图确保加载（版本信号驱动；失败 fail-closed 上抛）
-        let pdp = crate::ngac::pdp::Pdp::global();
-        pdp.ensure_policy_loaded(self)
-            .await
-            .map_err(|e| sqlx::Error::Protocol(format!("policy load failed: {e}")))?;
-        let pg = pdp.policy_graph();
-
-        // 索引化求值原语（indexed-evaluation-primitive）：一次建索引、逐行求值，
-        // 替代原先逐行自写的 deny-overrides 合并循环（唯一实现 = ngac-decision crate）。
-        let indexed = ngac_decision::IndexedPolicyGraph::from(&pg);
-
-        let oa_index: std::collections::HashMap<i64, (String, Vec<i64>)> = oas
-            .into_iter()
-            .map(|(id, name, ancestors)| (id, (name, ancestors)))
-            .collect();
-        let ua_ids: Vec<i64> = user_attrs.iter().map(|(id, _)| *id).collect();
-        let ua_names: Vec<String> = user_attrs.iter().map(|(_, n)| n.clone()).collect();
-        let now = Utc::now();
-
-        // 分级（密级）上限预取（NGAC_SPEC §2.7）：白名单 / 标签等级 / UA clearance 等级。
-        // 逐行 N+1 不可接受 ⇒ 一次取全、逐行按同一规则（`ngac_org::label_clearance_denies_rule`）
-        // 收敛。非白名单 ⇒ 完全不查（零成本）。表缺失（ns 库未 ensure）⇒ 视为无数据 + 告警。
-        let label_whitelisted: bool = sqlx::query_scalar(
-            "SELECT EXISTS(SELECT 1 FROM isahl_auth.org_policy_class c \
-              WHERE c.deleted_at IS NULL AND c.state = 'active' AND c.scope IS NOT NULL \
-                AND c.scope -> 'resource_types' @> to_jsonb($1::text))",
-        )
-        .bind(resource_type)
-        .fetch_one(&self.pool)
         .await
-        .unwrap_or_else(|e| {
-            log::warn!("label ceiling unavailable (whitelist query), skipping: {e}");
-            false
-        });
-        let label_ranks: std::collections::HashMap<String, i32> = if label_whitelisted {
-            sqlx::query_as::<_, (String, i32)>(
-                "SELECT code, rank FROM isahl_auth.org_policy_label WHERE deleted_at IS NULL AND is_active",
-            )
-            .fetch_all(&self.pool)
-            .await
-            .unwrap_or_default()
-            .into_iter()
-            .collect()
-        } else {
-            std::collections::HashMap::new()
-        };
-        let ua_clearance: std::collections::HashMap<i64, i32> = if label_whitelisted {
-            sqlx::query_as::<_, (i64, i32)>(
-                "SELECT ua.id, l.rank FROM isahl_auth.ngac_user_attribute ua \
-                 JOIN isahl_auth.org_policy_label l \
-                   ON l.code = (ua.property ->> 'clearance') AND l.deleted_at IS NULL AND l.is_active \
-                 WHERE ua.deleted_at IS NULL",
-            )
-            .fetch_all(&self.pool)
-            .await
-            .unwrap_or_default()
-            .into_iter()
-            .collect()
-        } else {
-            std::collections::HashMap::new()
-        };
-
-        // 创建者派生资源集（单查预取；逐行成员判定，避免 N+1）——同源实现 =
-        // common::ngac_org::creator_derived_resource_ids（与 decide/内层门同一谓词族）。
-        let creator_derived: std::collections::HashSet<i64> =
-            ngac_host::creator_derived_resource_ids(&self.pool, fk_user)
-                .await
-                .unwrap_or_default()
-                .into_iter()
-                .collect();
-        let mut visible: Vec<i64> = Vec::new();
-        for (oa_id, fk_resource, own_ua_ids, own_ua_names, label_code) in candidates {
-            // 行 OA 祖先闭包（含自身；ancestor_ids 为直接父边，迭代求可达集）
-            let mut closure: Vec<i64> = Vec::new();
-            let mut seen: std::collections::HashSet<i64> = std::collections::HashSet::new();
-            let mut stack = vec![oa_id];
-            while let Some(id) = stack.pop() {
-                if !seen.insert(id) {
-                    continue;
-                }
-                closure.push(id);
-                if let Some((_, ancestors)) = oa_index.get(&id) {
-                    stack.extend(ancestors.iter().copied());
-                }
-            }
-            // 属权派生（资源受限）并入本行求值：UA id 集与条件求值的 UA 名集
-            // （`user_attr_in` 需含属权派生名，§2.4 一致性义务）。
-            let mut row_ua_ids: Vec<i64> = ua_ids.clone();
-            row_ua_ids.extend(own_ua_ids.iter().copied());
-            let mut row_ua_names: Vec<String> = ua_names.clone();
-            row_ua_names.extend(own_ua_names.iter().cloned());
-            // 分级（密级）上限（NGAC_SPEC §2.7）：白名单资源上 clearance < 标签等级 ⇒ 该行不可见。
-            // 规则实现单源 = `common::ngac_org::label_clearance_denies_rule`（与单条 decide 同规则）。
-            // **主体 clearance 只取全局有效 UA 集**（密级 = 主体属性）：MUST NOT 并入本行的
-            // 属权派生 UA（`own_ua_ids`，资源级授权）——后者是「对该资源的操作权」，不是主体的密级。
-            if label_whitelisted {
-                let res_rank = label_code
-                    .as_deref()
-                    .and_then(|c| label_ranks.get(c))
-                    .copied();
-                let subj_rank = ua_ids
-                    .iter()
-                    .filter_map(|id| ua_clearance.get(id))
-                    .copied()
-                    .max();
-                if ngac_host::label_clearance_denies_rule(true, res_rank, subj_rank) {
-                    continue;
-                }
-            }
-            let ctx = crate::ngac::pdp::ConditionContext {
-                now,
-                user_ua_names: row_ua_names.clone(),
-                oa_closure_names: closure
-                    .iter()
-                    .filter_map(|id| oa_index.get(id).map(|(n, _)| n.clone()))
-                    .collect(),
-                // 切片 B：RLS 列表与真决策**同源消费** `{"rhai": …}` 条件（逐行资源上下文，
-                // 主体 = 本请求用户）——否则「列表不可见而详情可读」的分叉。
-                rhai_eval: Some(ngac_host::rhai_condition_evaluator(
-                    fk_user,
-                    format!("{resource_type}:{fk_resource}"),
-                    action.to_string(),
-                )),
-            };
-            // deny-overrides 合并走唯一实现（ngac-decision 索引原语；不构建轨迹 + Deny 短路）。
-            let pair_decision =
-                indexed.evaluate_decision(&row_ua_ids, &closure, action, &ctx, false);
-            let denied = pair_decision == ngac_decision::Decision::Deny;
-            let saw_permit = pair_decision == ngac_decision::Decision::Permit;
-            // 派生命中同样受 deny-overrides（denied 即排除）与密级上限（上方 continue）约束；
-            // 与单条 decide 同序：物理 Permit OR 派生命中。
-            if !denied && (saw_permit || creator_derived.contains(&fk_resource)) {
-                visible.push(fk_resource);
-            }
-        }
-        visible.sort_unstable();
-        visible.dedup();
-        Ok(visible)
     }
 }
 
@@ -694,12 +432,17 @@ pub struct AuditContext {
 
 /// UA 指派 + 同事务审计（add-ngac-access-request D3 提取）——唯一实现，
 /// `set_user_attribute` 与 access-request approve 共用；禁止第二份实现。
-/// 语义与 `set_user_attribute` 完全一致：INSERT（含 expires_at）→ 行镜像 →
-/// 审计 insert/user_assignment；失败由调用方事务整体回滚。
+/// 唯一键覆盖软删行：先锁行判定现有绑定状态——
+/// - 有效绑定已存在：幂等返回现有 id，不写审计；
+/// - 仅软删行存在：恢复同一行（`deleted_at = NULL`、`updated_at = NOW()`、
+///   `updated_by_id = audit.actor`、`conditions`/`expires_at` 取本次请求值），写
+///   `entity_type=user_assignment`、`action=update` 的 old/new 双镜像审计；
+/// - 无行：插入并写 `action=insert` 审计。
+///
+/// 审计写入失败随调用方事务整体回滚。
+///
 /// 指派级 `conditions` 的写径校验（唯一实现 = [`validate_assignment_conditions`]）由调用方
 /// 在进入本函数前执行（HTTP 面 ⇒ 400）。
-///
-/// 审计 insert/user_assignment；失败由调用方事务整体回滚。
 pub async fn assign_ua_with_audit_tx(
     tx: &mut sqlx::PgConnection,
     fk_user: i64,
@@ -708,6 +451,58 @@ pub async fn assign_ua_with_audit_tx(
     expires_at: Option<DateTime<Utc>>,
     audit: &AuditContext,
 ) -> sqlx::Result<i64> {
+    // 先锁行判定现有绑定状态：唯一键覆盖软删行，`ON CONFLICT DO NOTHING`
+    // 无法区分「有效绑定已存在」与「仅软删行存在」（后者必须恢复而非静默成功无写入）。
+    let existing: Option<(i64, bool)> = sqlx::query_as(
+        "SELECT id, (deleted_at IS NOT NULL) FROM isahl_auth.ngac_user_rr_attribute \
+         WHERE fk_user = $1 AND fk_user_attribute = $2 FOR UPDATE",
+    )
+    .bind(fk_user)
+    .bind(fk_user_attribute)
+    .fetch_optional(&mut *tx)
+    .await?;
+    if let Some((binding_id, is_deleted)) = existing {
+        if !is_deleted {
+            // 有效绑定已存在：幂等返回现有 id，零写入零审计。
+            return Ok(binding_id);
+        }
+        let old_values =
+            crate::ngac::audit_writer::user_rr_mirror_tx(&mut *tx, fk_user, fk_user_attribute)
+                .await?;
+        let r = sqlx::query(
+            "UPDATE isahl_auth.ngac_user_rr_attribute \
+             SET deleted_at = NULL, updated_at = NOW(), updated_by_id = $2, \
+                 conditions = $3, expires_at = $4 \
+             WHERE id = $1 AND deleted_at IS NOT NULL",
+        )
+        .bind(binding_id)
+        .bind(audit.actor)
+        .bind(&conditions)
+        .bind(expires_at)
+        .execute(&mut *tx)
+        .await?;
+        if r.rows_affected() == 0 {
+            return Ok(binding_id);
+        }
+        let new_values =
+            crate::ngac::audit_writer::user_rr_mirror_tx(&mut *tx, fk_user, fk_user_attribute)
+                .await?;
+        crate::ngac::audit_writer::write_audit_tx(
+            &mut *tx,
+            &crate::ngac::audit_writer::AuditRecord {
+                action: "update",
+                entity_type: "user_assignment",
+                entity_id: binding_id,
+                old_values,
+                new_values,
+                actor: audit.actor,
+                session_id: audit.session_id.clone(),
+                ip_address: audit.ip_address.clone(),
+            },
+        )
+        .await?;
+        return Ok(binding_id);
+    }
     let id = sqlx::query_scalar::<_, i64>(
         "INSERT INTO isahl_auth.ngac_user_rr_attribute (fk_user, fk_user_attribute, conditions, expires_at) VALUES ($1, $2, $3, $4) RETURNING id",
     )

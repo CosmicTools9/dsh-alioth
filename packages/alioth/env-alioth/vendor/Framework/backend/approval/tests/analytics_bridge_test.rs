@@ -50,7 +50,7 @@ async fn status_id(pool: &sqlx::PgPool, code: &str, notice: &str) -> i64 {
         Some(id) => id,
         None => sqlx::query_scalar::<_, i64>(
             r#"INSERT INTO isahl."zc_id_stus-approve" (id, code, notice, flag)
-               VALUES (isahl.gen_next_uid(73), $1, $2, 'end') RETURNING id"#,
+               VALUES (isahl.gen_next_uid(101), $1, $2, 'end') RETURNING id"#,
         )
         .bind(code)
         .bind(notice)
@@ -83,7 +83,7 @@ async fn mark_terminal(pool: &sqlx::PgPool, instance_id: i64, code: &str) {
     let sid = status_id(pool, code, "测试终态").await;
     sqlx::query(
         r#"INSERT INTO isahl."zc_id_lifecycle_r_primary-status" (id, ref_left, ref_right)
-           VALUES (isahl.gen_next_uid(260), $1, $2)"#,
+           VALUES (isahl.gen_next_uid(317), $1, $2)"#,
     )
     .bind(instance_id)
     .bind(sid)

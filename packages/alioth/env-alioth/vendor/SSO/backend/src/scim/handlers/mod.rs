@@ -76,15 +76,7 @@ mod tests {
     const SCIM_TOKEN: &str = "test-scim-token";
 
     async fn test_pool() -> PgPool {
-        let url = std::env::var("DATABASE_URL")
-            .or_else(|_| std::env::var("SSO_TEST_DATABASE_URL"))
-            .unwrap_or_else(|_| {
-                let user = std::env::var("USER").unwrap_or_else(|_| "william.d.zk".to_string());
-                format!("postgres://{}@localhost:5432/aliothstudio_test", user)
-            });
-        PgPool::connect(&url)
-            .await
-            .expect("无法连接测试库，请先运行 `bash scripts/db/reset-db.sh --test`")
+        common::testing::connect_test_db().await
     }
 
     fn auth_req() -> HttpRequest {

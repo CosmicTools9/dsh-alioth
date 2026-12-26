@@ -146,13 +146,13 @@ impl FileService {
         .fetch_one(&mut *tx)
         .await?;
         let stor_id: i64 = sqlx::query_scalar(
+            // v10.1.1 起地址改为 place_rr_address 关系桥
             r#"INSERT INTO isahl."zc_id_stor-plc-url"
-               (id, notice, code, fk_address, created_by_id, dk_scene, dk_factor, dk_function)
-               VALUES (isahl.gen_next_zuid(), $1, $2, $3, $4, $5, $6, $7) RETURNING id"#,
+               (id, notice, code, created_by_id, dk_scene, dk_factor, dk_function)
+               VALUES (isahl.gen_next_zuid(), $1, $2, $3, $4, $5, $6) RETURNING id"#,
         )
         .bind(format!("FIL-{} 存储位置", file_id))
         .bind(&code)
-        .bind(info_id)
         .bind(req.created_by_id)
         .bind(req.dk_scene)
         .bind(req.dk_factor)
@@ -160,9 +160,18 @@ impl FileService {
         .fetch_one(&mut *tx)
         .await?;
         sqlx::query(
+            r#"INSERT INTO isahl.zc_id_place_rr_address
+               (ref_left, ref_right, created_by_id) VALUES ($1, $2, $3)"#,
+        )
+        .bind(stor_id)
+        .bind(info_id)
+        .bind(req.created_by_id)
+        .execute(&mut *tx)
+        .await?;
+        sqlx::query(
             r#"INSERT INTO isahl."zc_id_file_rr_url"
                (id, notice, ref_left, ref_right, created_by_id)
-               VALUES (isahl.gen_next_uid(335), $1, $2, $3, $4)"#,
+               VALUES (isahl.gen_next_uid(427), $1, $2, $3, $4)"#,
         )
         .bind(format!("file-{} → url", file_id))
         .bind(file_id)
@@ -606,6 +615,12 @@ pub fn content_type_for(filename: &str) -> &'static str {
         "mpg" | "mpeg" => "video/mpeg",
         "3gp" => "video/3gpp",
         "wmv" => "video/x-ms-wmv",
+        // 音频族（同理：缺项会退化为 application/octet-stream ⇒ 前端只能下载）。
+        // `.opus` 唯一封装即 Ogg ⇒ 与 `.ogg` 同供 `audio/ogg`。
+        "wav" => "audio/wav",
+        "ogg" | "opus" => "audio/ogg",
+        "m4a" => "audio/mp4",
+        "mp3" => "audio/mpeg",
         "doc" => "application/msword",
         "docx" => "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
         "xls" => "application/vnd.ms-excel",
@@ -627,7 +642,9 @@ pub fn content_type_for(filename: &str) -> &'static str {
 }
 
 /// 二进制 magic bytes 校验（静态字节签名，非结构化格式解析——NO_REGEX 合规）。
-/// txt 免检；pdf/png/jpg 固定头；doc/xls/ppt 为 OLE 复合文档；docx/xlsx/xlsm/ods/pptx/zip 为 ZIP 容器。
+/// txt 免检；pdf/png/jpg 固定头；doc/xls/ppt 为 OLE 复合文档；docx/xlsx/xlsm/ods/pptx/zip 为 ZIP 容器；
+/// 音视频族 = 各容器规范规定的固定签名（与 pdf/png/jpg 同级强度，MUST NOT 落 `_ => true` 免检兜底）。
+/// 长度门槛只保证切片安全与签名的最小完整度，不解析媒体流。
 pub fn validate_magic(ext: &str, data: &[u8]) -> bool {
     match ext {
         "pdf" => data.starts_with(b"%PDF-"),
@@ -638,6 +655,29 @@ pub fn validate_magic(ext: &str, data: &[u8]) -> bool {
             data.starts_with(&[0xD0, 0xCF, 0x11, 0xE0, 0xA1, 0xB1, 0x1A, 0xE1])
         }
         "txt" => true,
+        // ── 音视频族 ──
+        // WAV：RIFF 是通用容器头（AVI / WAVE 共用）⇒ 必须核偏移 8 的形态类型。
+        "wav" => data.starts_with(b"RIFF") && data.get(8..12) == Some(b"WAVE"),
+        // Ogg / Opus：Ogg 页捕获模式（RFC 3533；Opus 唯一文件封装即 Ogg，RFC 7845）。
+        "ogg" | "opus" => data.starts_with(b"OggS"),
+        // MP3：ID3v2 标签起始，或 MPEG 音频帧同步（首字节 FF 且次字节高 3 位全 1）。
+        "mp3" => {
+            data.starts_with(b"ID3")
+                || (data.len() >= 2 && data[0] == 0xFF && (data[1] & 0xE0) == 0xE0)
+        }
+        // MP4 / M4A：ISO-BMFF 首盒恒为 `ftyp`（盒 = 4 字节长度 + 4 字节类型）。
+        "mp4" | "m4a" => data.len() >= 12 && data.get(4..8) == Some(b"ftyp"),
+        // MOV：现代 QuickTime 以 `ftyp` 起始；QuickTime 2000 之前的 `.mov` 无 `ftyp` 盒、直接以
+        // 顶层原子起始（兼容面——原子类型是 QuickTime 文件格式规范定义的固定 4 字节类型码）。
+        "mov" => {
+            let head = data.get(4..8);
+            (data.len() >= 12 && head == Some(b"ftyp"))
+                || [b"moov", b"mdat", b"wide", b"free", b"skip", b"pnot"]
+                    .iter()
+                    .any(|atom| head == Some(*atom))
+        }
+        // WebM：EBML 头元素 ID（WebM = Matroska 子集，同头；不解析 DocType）。
+        "webm" => data.starts_with(&[0x1A, 0x45, 0xDF, 0xA3]),
         _ => true, // 白名单外扩展名由调用方（kind 白名单）拦截
     }
 }
@@ -645,6 +685,7 @@ pub fn validate_magic(ext: &str, data: &[u8]) -> bool {
 #[cfg(test)]
 mod content_type_tests {
     use super::{content_type_for, validate_magic};
+    use crate::models::FileTableKind;
 
     /// 下载/预览内容类型：视频族 MUST 非 `octet-stream`——用户报「视频点击后是下载的」即因缺项
     /// 退化为 octet-stream（前端 blob 预览随类型走 ⇒ 只能下载）。
@@ -683,5 +724,116 @@ mod content_type_tests {
         assert!(validate_magic("ppt", &ole));
         assert!(!validate_magic("pptx", b"not-a-zip"));
         assert!(!validate_magic("ppt", b"not-ole"));
+    }
+
+    /// 音频族内容类型（MIME 单源 = `content_type_for`）：此前无音频映射 ⇒ 退化为
+    /// `application/octet-stream`，前端只能下载；视频族三项已存在，一并钉住。
+    #[test]
+    fn audio_extensions_have_real_content_types() {
+        for (name, expect) in [
+            ("voice.wav", "audio/wav"),
+            ("voice.ogg", "audio/ogg"),
+            ("voice.opus", "audio/ogg"),
+            ("voice.m4a", "audio/mp4"),
+            ("voice.mp3", "audio/mpeg"),
+            ("clip.mp4", "video/mp4"),
+            ("clip.mov", "video/mp4"),
+            ("clip.webm", "video/webm"),
+        ] {
+            assert_eq!(content_type_for(name), expect, "{name} 内容类型");
+        }
+    }
+
+    /// 音视频容器 magic（此前落 `_ => true` 免检兜底）：8 个新扩展名全部有固定签名判据，
+    /// 伪造扩展名 MUST 被拒；`.mov` 保留 QuickTime 旧式顶层原子兼容面。
+    #[test]
+    fn audio_video_magic_is_enforced() {
+        // 各容器最小合法头
+        let wav: &[u8] = b"RIFF\x24\x00\x00\x00WAVEfmt ";
+        let ogg: &[u8] = b"OggS\x00\x02\x00\x00\x00\x00\x00\x00\x00\x00";
+        let mp3_id3: &[u8] = b"ID3\x03\x00\x00\x00\x00\x00\x00";
+        let mp3_sync: &[u8] = &[0xFF, 0xFB, 0x90, 0x64, 0x00, 0x00];
+        let ftyp: &[u8] = b"\x00\x00\x00\x18ftypisom\x00\x00\x02\x00isomiso2";
+        let webm: &[u8] = &[0x1A, 0x45, 0xDF, 0xA3, 0x01, 0x00, 0x00, 0x00];
+
+        // 正例：各容器真实头
+        for (ext, data) in [
+            ("wav", wav),
+            ("ogg", ogg),
+            ("opus", ogg),
+            ("mp3", mp3_id3),
+            ("mp3", mp3_sync),
+            ("mp4", ftyp),
+            ("m4a", ftyp),
+            ("mov", ftyp),
+            ("webm", webm),
+        ] {
+            assert!(validate_magic(ext, data), ".{ext} 合法头应通过");
+        }
+        // `.mov` 兼容面：QuickTime 2000 之前的旧式顶层原子（无 ftyp 首盒）MUST 放行
+        for atom in [b"moov", b"mdat", b"wide", b"free", b"skip", b"pnot"] {
+            let mut data = b"\x00\x00\x00\x08".to_vec();
+            data.extend_from_slice(atom);
+            assert!(
+                validate_magic("mov", &data),
+                ".mov 旧式原子 {} 应放行",
+                String::from_utf8_lossy(atom)
+            );
+        }
+
+        // 负例：纯文本内容冒充 8 个扩展名 ⇒ 全拒
+        for ext in ["wav", "ogg", "opus", "m4a", "mp3", "mp4", "mov", "webm"] {
+            assert!(
+                !validate_magic(ext, b"plain text, not a media container"),
+                ".{ext} 文本内容应拒"
+            );
+        }
+        // RIFF 非 WAVE（AVI 形态）/ 截断
+        assert!(!validate_magic("wav", b"RIFF\x24\x00\x00\x00AVI LIST"));
+        assert!(!validate_magic("wav", b"RIFF\x24\x00\x00\x00WAV"));
+        // 非帧同步：首字节非 FF / 次字节高 3 位非全 1
+        assert!(!validate_magic("mp3", &[0xFE, 0xFF, 0x00, 0x00]));
+        assert!(!validate_magic("mp3", &[0xFF, 0x1F, 0x00, 0x00]));
+        // ftyp 偏移错位（偏移 4 为 moov）；mp4 / m4a 不放宽旧式原子；ftyp 盒截断（< 12）
+        assert!(!validate_magic("mp4", b"\x00\x00\x00\x0Cmoovftyp"));
+        assert!(!validate_magic("mp4", b"\x00\x00\x00\x0Cmoov"));
+        assert!(!validate_magic("m4a", b"\x00\x00\x00\x0Cmoov"));
+        assert!(!validate_magic("mp4", b"\x00\x00\x00\x0Cftyp"));
+        // `.mov` 未知顶层原子 / 原子头截断
+        assert!(!validate_magic("mov", b"\x00\x00\x00\x08junk"));
+        assert!(!validate_magic("mov", b"\x00\x00\x00\x08moo"));
+        // EBML 头错 / Ogg 捕获模式错
+        assert!(!validate_magic("webm", &[0x1A, 0x45, 0xDF, 0xA4, 0x00]));
+        assert!(!validate_magic("ogg", b"OggX\x00\x02"));
+        assert!(!validate_magic("opus", b"OpusHead"));
+    }
+
+    /// Document 白名单成员：8 个新扩展名归 Document（不新增 kind），其余 kind 白名单不变；
+    /// 既有 22 个 document 扩展名逐字保留。
+    #[test]
+    fn av_extensions_belong_to_document_kind_only() {
+        let document = FileTableKind::Document.allowed_extensions();
+        for ext in ["wav", "ogg", "opus", "m4a", "mp3", "mp4", "mov", "webm"] {
+            assert!(document.contains(&ext), "Document 白名单须含 {ext}");
+            for kind in [
+                FileTableKind::Image,
+                FileTableKind::Avatar,
+                FileTableKind::Package,
+                FileTableKind::Versioned,
+            ] {
+                assert!(
+                    !kind.allowed_extensions().contains(&ext),
+                    "{kind:?} 白名单不应含 {ext}"
+                );
+            }
+        }
+        // 既有 22 个逐字不变（逐字集合正本 = `file-storage :: file-storage-upload-limits`）
+        for ext in [
+            "pdf", "png", "jpg", "jpeg", "doc", "docx", "xls", "xlsx", "xlsm", "ods", "ppt",
+            "pptx", "txt", "md", "markdown", "csv", "tsv", "json", "log", "yaml", "yml", "xml",
+        ] {
+            assert!(document.contains(&ext), "既有扩展名 {ext} 须保留");
+        }
+        assert_eq!(document.len(), 30, "22 既有 + 8 音视频");
     }
 }

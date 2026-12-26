@@ -115,6 +115,10 @@ async fn handle_event(pool: &PgPool, event: DomainEvent) {
         return;
     }
     let Ok(payload) = serde_json::from_value::<EntityCreatedPayload>(event.payload.clone()) else {
+        eprintln!(
+            "auto-initiate: EntityCreated payload 解析失败: {:?}",
+            event.payload
+        );
         common::telemetry::warn!(
             "auto-initiate: EntityCreated payload 解析失败: {:?}",
             event.payload
@@ -125,6 +129,12 @@ async fn handle_event(pool: &PgPool, event: DomainEvent) {
     if let Err(e) =
         maybe_auto_initiate(pool, &payload.entity_table, payload.entity_id, user, None).await
     {
+        // eprintln 双通道：测试进程不初始化 logger（telemetry::warn 进黑洞）——
+        // 自动发起失败原因 MUST 可达（2026-11-10 取证教训，同 knowledge_graph_seed 族）。
+        eprintln!(
+            "auto-initiate failed for {}#{}: {}",
+            payload.entity_table, payload.entity_id, e
+        );
         common::telemetry::warn!(
             "auto-initiate failed for {}#{}: {}",
             payload.entity_table,
@@ -140,6 +150,7 @@ pub fn subscribe_auto_initiate(bus: Arc<dyn DomainEventBus>, pool: PgPool) {
         let mut subscriber = match bus.subscribe("EntityCreated").await {
             Ok(s) => s,
             Err(e) => {
+                eprintln!("auto-initiate: subscribe EntityCreated failed: {}", e);
                 common::telemetry::error!("auto-initiate: subscribe EntityCreated failed: {}", e);
                 return;
             }

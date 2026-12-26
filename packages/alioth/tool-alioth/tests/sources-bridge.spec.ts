@@ -144,20 +144,30 @@ describe("gen-bridge client", () => {
 
 describe("verifyCargoCompile policy (D2)", () => {
   it("mode off skips explicitly; if-available outside Meta checkout reports skipped honestly; required fails", async () => {
-    const dir = makeDir("plain");
-    expect(
-      (await verifyCargoCompile(dir, "demo-service-x", "off")).status,
-    ).toBe("skipped");
-    const ifAvail = await verifyCargoCompile(
-      dir,
-      "demo-service-x",
-      "if-available",
-    );
-    expect(ifAvail.status).toBe("skipped");
-    expect(ifAvail.detail).toContain("not inside AliothMeta");
-    await expect(
-      verifyCargoCompile(dir, "demo-service-x", "required"),
-    ).rejects.toThrow(/cargoVerify=required/);
+    // Isolate from process.env.ALIOTH_META_ROOT left behind by other suites in
+    // the same worker: without isolation `required` resolves that fake checkout
+    // and spawns a stub cargo-check script instead of taking the non-Meta path.
+    const prevMetaRoot = process.env.ALIOTH_META_ROOT;
+    delete process.env.ALIOTH_META_ROOT;
+    try {
+      const dir = makeDir("plain");
+      expect(
+        (await verifyCargoCompile(dir, "demo-service-x", "off")).status,
+      ).toBe("skipped");
+      const ifAvail = await verifyCargoCompile(
+        dir,
+        "demo-service-x",
+        "if-available",
+      );
+      expect(ifAvail.status).toBe("skipped");
+      expect(ifAvail.detail).toContain("not inside AliothMeta");
+      await expect(
+        verifyCargoCompile(dir, "demo-service-x", "required"),
+      ).rejects.toThrow(/cargoVerify=required/);
+    } finally {
+      if (prevMetaRoot === undefined) delete process.env.ALIOTH_META_ROOT;
+      else process.env.ALIOTH_META_ROOT = prevMetaRoot;
+    }
   });
 });
 

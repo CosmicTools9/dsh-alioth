@@ -102,6 +102,32 @@ pub fn level_requires_confirmation(level: &ConfirmationLevel) -> bool {
     )
 }
 
+/// 步数上限摘要里逐项列出的工具数上限（有界，不随调用数增长）。
+const STEP_LIMIT_DIGEST_MAX_TOOLS: usize = 8;
+
+/// 步数上限摘要（compress-chat-tool-result-display P3）：达 `max_execution_steps` 时
+/// 返回给用户的正文 MUST 是有界紧凑摘要 —— 工具名逐项最多
+/// [`STEP_LIMIT_DIGEST_MAX_TOOLS`] 个，MUST NOT 回吐累积 prompt（系统提示 / 页面上下文 /
+/// 历史 / 工具原始输出）。
+fn step_limit_digest(executed: &[ExecutedToolCall], steps: u32) -> String {
+    let mut out = format!("已达到工具调用步数上限（{steps} 步），本轮未完成任务。");
+    if executed.is_empty() {
+        out.push_str("本轮未执行工具。");
+    } else {
+        let shown: Vec<String> = executed
+            .iter()
+            .take(STEP_LIMIT_DIGEST_MAX_TOOLS)
+            .map(|c| format!("{}（{}）", c.name, if c.success { "成功" } else { "失败" }))
+            .collect();
+        out.push_str(&format!("已执行的工具：{}。", shown.join("、")));
+        if executed.len() > STEP_LIMIT_DIGEST_MAX_TOOLS {
+            out.push_str("…（其余记录略）");
+        }
+    }
+    out.push_str("请缩小问题范围后重试；详细记录见「回答溯源」。");
+    out
+}
+
 // ============================================
 // Domain Types
 // ============================================
@@ -123,6 +149,11 @@ pub enum ToolStreamEvent {
         success: bool,
         output: String,
     },
+    /// A2UI 增量帧：单条 A2UI v1.0 消息（`{version:"1.0", <payload>}`）。
+    ///
+    /// 生成阶段确定的 surface 在 final 之前逐条下发，前端据此增量渲染；
+    /// final 仍携带完整 `structured.surface`，可作为权威回放。
+    A2ui(serde_json::Value),
 }
 
 pub struct ToolRunContext {
@@ -177,7 +208,8 @@ impl<'a> ToolOrchestrator<'a> {
                 r#"<tool_result name="{name}" success="{success}">{output}</tool_result>"#
                     .to_string(),
             continuation_prompt:
-                "\n\n## 工具执行结果\n{results}\n\n请根据工具执行结果继续回答用户。".to_string(),
+                "\n\n## 工具执行结果\n{results}\n\n请根据工具执行结果继续回答用户：用简洁的业务语言归纳结论与关键数据（指标、数量、异常），不得原样粘贴工具原始输出（JSON、整段查询结果或日志）；确需明细时只列关键字段与少量代表性行并说明总量；用户明确要求原文时从其要求。各 agent 自身输出契约要求的结构化块（如 ```json actions 提案）按其契约原样保留，不受本约束。"
+                    .to_string(),
             event_sink: None,
         }
     }
@@ -212,8 +244,11 @@ impl<'a> ToolOrchestrator<'a> {
 
         loop {
             if step >= self.max_steps {
+                // 达上限的正文 MUST 是有界紧凑摘要（compress-chat-tool-result-display P3）：
+                // 旧行为把累积 prompt（系统提示 / 页面上下文 / 历史 / 工具原始输出整体）
+                // 当作用户可见正文——工具结果「直出」的最严重形态，已废止。
                 return Ok(ToolRunResult {
-                    final_text: current_prompt,
+                    final_text: step_limit_digest(&executed_calls, step),
                     tool_calls: executed_calls,
                     steps_taken: step,
                     truncated: true,
@@ -378,18 +413,26 @@ impl<'a> ToolOrchestrator<'a> {
 
         match result {
             Ok(tool_result) => {
+                // 失败须带原因进模型上下文与事件流（枚举契约：success=false 时 output 为错误信息）。
+                // 只在 output 为空（拒绝/语法错误的常态，如 schema 白名单拒绝返回 null）时才用 error
+                // 替换；已有结构化失败载荷（如行级 NGAC 拒绝的 `{error, denied:true}`）MUST 原样保留，
+                // 否则 `denied` 等字段会被纯文本抹掉。旧实现一律取 output ⇒ 模型只见 `null`。
+                let output_text = match (&tool_result.error, tool_result.success) {
+                    (Some(err), false) if tool_result.output.is_null() => err.clone(),
+                    _ => tool_result.output.to_string(),
+                };
                 let executed = ExecutedToolCall {
                     id: id.to_string(),
                     name: name.to_string(),
                     arguments: arguments.clone(),
                     success: tool_result.success,
-                    output: tool_result.output.to_string(),
+                    output: output_text.clone(),
                 };
                 let rendered = self
                     .result_template
                     .replace("{name}", name)
                     .replace("{success}", &tool_result.success.to_string())
-                    .replace("{output}", &tool_result.output.to_string());
+                    .replace("{output}", &output_text);
                 (executed, rendered)
             }
             Err(e) => {
@@ -510,6 +553,9 @@ pub struct DbToolAdapter {
     /// 表单契约（change `add-form-contract-seam`，ADR D-053）：本轮页面登记后随上下文注入。
     /// `None` = 无可用契约 ⇒ `validate_form` MUST fail-closed（`CONTRACT_UNAVAILABLE`）。
     form_contract: Option<crate::tools::form_contract::FormContract>,
+    /// 外部网页工具稳定端口（Search/Fetch）：由组合根注入；
+    /// `None` ⇒ `web_search`/`web_fetch` fail-closed。
+    web_tools: Option<std::sync::Arc<dyn crate::tools::WebTools>>,
 }
 
 impl DbToolAdapter {
@@ -518,6 +564,7 @@ impl DbToolAdapter {
             pool,
             allowed_tools: std::collections::HashSet::new(),
             form_contract: None,
+            web_tools: None,
         }
     }
 
@@ -535,6 +582,15 @@ impl DbToolAdapter {
         contract: Option<crate::tools::form_contract::FormContract>,
     ) -> Self {
         self.form_contract = contract;
+        self
+    }
+
+    /// 注入外部网页工具稳定端口（Search/Fetch）：由宿主组合根传入。
+    pub fn with_web_tools(
+        mut self,
+        tools: Option<std::sync::Arc<dyn crate::tools::WebTools>>,
+    ) -> Self {
+        self.web_tools = tools;
         self
     }
 
@@ -571,6 +627,7 @@ impl ToolExecutionPort for DbToolAdapter {
             // （Gateway ActionHandler）经自定义执行端口注入。
             action_handler: None,
             form_contract: self.form_contract.clone(),
+            web_tools: self.web_tools.clone(),
         };
         registry.execute(call, &ctx).await
     }
@@ -598,13 +655,17 @@ pub struct FakeStreamTurn {
     pub outcome: Option<llm::StreamToolCallOutcome>,
 }
 
+/// 假 LLM 的调用记录（prompt + 暴露的工具定义）。`Arc` 使测试在 adapter 被移入
+/// `Box<dyn LlmGenerationPort>` 后仍可经 [`FakeLlmAdapter::log_handle`] 读取。
+pub type FakeLlmCallLog = std::sync::Arc<std::sync::Mutex<Vec<(String, Vec<llm::ToolDefinition>)>>>;
+
 pub struct FakeLlmAdapter {
     responses: Vec<llm::LlmResponse>,
     /// 非流式 usage 预设：与 responses 按调用序对齐；缺口 = None（按 0 计）。
     usages: Vec<Option<TokenUsage>>,
     /// 流式场景预设：按调用序消费；空 = 流式不支持。
     stream_turns: Vec<FakeStreamTurn>,
-    pub call_log: std::sync::Mutex<Vec<(String, Vec<llm::ToolDefinition>)>>,
+    pub call_log: FakeLlmCallLog,
 }
 
 impl FakeLlmAdapter {
@@ -613,8 +674,13 @@ impl FakeLlmAdapter {
             responses,
             usages: vec![],
             stream_turns: vec![],
-            call_log: std::sync::Mutex::new(vec![]),
+            call_log: std::sync::Arc::new(std::sync::Mutex::new(vec![])),
         }
+    }
+
+    /// 调用日志句柄（在 adapter 被移入 `Box` 前取一份，供测试断言注入模型的 prompt）。
+    pub fn log_handle(&self) -> FakeLlmCallLog {
+        std::sync::Arc::clone(&self.call_log)
     }
 
     /// usage 预设（与 responses 按调用序对齐；缺失槽位 = None）。
@@ -731,6 +797,41 @@ mod tests {
         let mut names: Vec<String> = defs.into_iter().map(|d| d.name).collect();
         names.sort();
         names
+    }
+
+    /// compress-chat-tool-result-display P3：达上限摘要有界（工具名 ≤8）且不含原始输出。
+    #[test]
+    fn step_limit_digest_is_bounded_and_omits_raw_output() {
+        let calls: Vec<ExecutedToolCall> = (0..10)
+            .map(|i| ExecutedToolCall {
+                id: i.to_string(),
+                name: format!("tool{i}"),
+                arguments: serde_json::json!({}),
+                success: i % 2 == 0,
+                output: "RAW_OUTPUT_SHOULD_NOT_APPEAR".to_string(),
+            })
+            .collect();
+        let text = step_limit_digest(&calls, 10);
+        assert!(text.contains("10 步"), "含步数: {text}");
+        assert!(text.contains("tool0（成功）"), "含成/败: {text}");
+        assert_eq!(
+            text.matches("tool").count(),
+            STEP_LIMIT_DIGEST_MAX_TOOLS,
+            "工具名逐项 ≤8: {text}"
+        );
+        assert!(text.contains("其余记录略"), "超限标记: {text}");
+        assert!(
+            !text.contains("RAW_OUTPUT_SHOULD_NOT_APPEAR"),
+            "MUST NOT 含工具原始输出: {text}"
+        );
+    }
+
+    /// 无工具执行时摘要仍自洽（不产生空正文）。
+    #[test]
+    fn step_limit_digest_empty_calls() {
+        let text = step_limit_digest(&[], 1);
+        assert!(text.contains("已达到工具调用步数上限"), "{text}");
+        assert!(text.contains("本轮未执行工具"), "{text}");
     }
 
     #[tokio::test]

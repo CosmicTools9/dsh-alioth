@@ -758,15 +758,7 @@ I7d2nOglc+s0JfFW+7E6o3tMBoGz/GrmiLGKH9XV+AejzNhYJZ3zEnEWjw==
     use crate::auth::client_secret::hash_client_secret;
 
     async fn test_pool() -> sqlx::PgPool {
-        let url = std::env::var("DATABASE_URL")
-            .or_else(|_| std::env::var("SSO_TEST_DATABASE_URL"))
-            .unwrap_or_else(|_| {
-                let user = std::env::var("USER").unwrap_or_else(|_| "william.d.zk".to_string());
-                format!("postgres://{}@localhost:5432/aliothstudio_test", user)
-            });
-        sqlx::PgPool::connect(&url)
-            .await
-            .expect("无法连接测试库，请先运行 `bash scripts/db/reset-db.sh --test`")
+        common::testing::connect_test_db().await
     }
 
     async fn ensure_oidc_clients_table(pool: &sqlx::PgPool) {

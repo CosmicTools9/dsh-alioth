@@ -5,21 +5,11 @@ use common::actor_identity::ActorIdentity;
 /// 买卖主体对（甲 = 买方 / 乙 = 卖方）。
 ///
 /// 产品行按方向取用：`fk_subj-demand` ← 买方、`fk_subj-provider` ← 卖方；
-/// 合约行按 `ContractParty` 顺序定 P1/P2。
+/// 合约行按 `ContractParty` 顺序定 P1/P2。一式两份镜像沿用同序（不互换）。
 #[derive(Debug, Clone, Copy)]
 pub struct DocParties {
     pub buyer: i64,
     pub seller: i64,
-}
-
-impl DocParties {
-    /// 一式两份镜像侧：甲/乙互换。
-    pub fn swapped(&self) -> Self {
-        Self {
-            buyer: self.seller,
-            seller: self.buyer,
-        }
-    }
 }
 
 /// 合同方行（顺序即 `code` 序号：`P1` 甲 / `P2` 乙 / `P3` 结算方…）。
@@ -154,7 +144,7 @@ pub struct ProductRowInput<'a> {
     pub user_id: i64,
 }
 
-/// 运输产品**成对**写件入参（一式两份：主族 + 相反族 + `{code}-R`；**镜像互换买卖主体对**）。
+/// 运输产品**成对**写件入参（一式两份：主族 + 相反族 + `{code}-R`；镜像主体对与主一致，不互换）。
 #[derive(Debug, Clone)]
 pub struct ProductPairInput<'a> {
     /// 主产品方向（销售向 = `-sales`；镜像自动落相反族）

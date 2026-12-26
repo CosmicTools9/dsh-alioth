@@ -106,6 +106,23 @@ const TOOLS: Record<string, ToolSpec> = {
       };
     },
   },
+  // ns 页面字面量棘轮（check-ns-page-literals.ts）：条目 = `file|kind`（hex/className-px，跨 ns 单文件）。
+  // 三轮 token 收敛后的欠账保持机制（goal ns-ui-optimization）——只拦新增。本工具自带正规维护入口
+  // （--dump-baseline），不在本入口复制采集逻辑。
+  "ns-page-literals": {
+    baselineRel: "scripts/check/baselines/ns-page-literals.baseline.txt",
+    scope: "global",
+    pendingReason:
+      "本工具自带正规维护入口（`bun scripts/check/check-ns-page-literals.ts --dump-baseline > scripts/check/baselines/ns-page-literals.baseline.txt`，**仅平台仓根**，需 6 个 ns 挂载可达）：判定面 = ns 页面/组件 hex 与 className-px 字面量；写入经重定向落盘（内容与门禁判定同源同序）。清偿 = 修字面量后重跑收缩（只减不增）；打印内嵌 CSS 语境经基线登记豁免。",
+  },
+  // 设计宿主身份门禁（check-design-host-surfaces.ts）：存量 Not verified（缺 design-target
+  // 元数据/身份字段）ratchet 基线。自带正规维护入口（--init，仅平台仓根），不在本入口复制采集。
+  "design-host-not-verified": {
+    baselineRel: "scripts/check/baselines/design-host-not-verified.txt",
+    scope: "global",
+    pendingReason:
+      "本工具自带正规维护入口（`bun scripts/check/check-design-host-surfaces.ts --init`，**仅平台仓根**）：判定面 = Pre-Proc 设计产物/报告缺失 design-target 元数据或身份字段的存量 Not verified 项；写入经唯一入口 `writeBaseline`（INV-1）。新增 Not verified 即阻断，清偿（补元数据）后重跑 `--init` 收缩（只减不增）。",
+  },
   // 信封解包单源门禁（check-sources-envelope-unwrap.ts）：判定面 = ns Sources TS/TSX 内的重定义
   // （条目归 ns 内容、基线单源在平台仓）。ns 仓被 INV-1 拒绝、平台仓对 ns 面判据按归属跳过 ⇒ 两侧
   // 都不产基线 ⇒ 本工具自带正规维护入口，不在本入口复制采集逻辑（复制会绕过 ns 仓自拒守卫）。
@@ -126,6 +143,16 @@ const TOOLS: Record<string, ToolSpec> = {
     pendingReason:
       "人工维护的「本我声明待办」登记（无自动采集器；条目 = ns 名 + 状态说明，完成声明的 ns 由 owner 从本文件删除——门禁对达成后留册判红，只减不增）。消费端 = scripts/check/check-ns-subject-bootstrap.sh 断言 5（非占位本我绑定）；写入门禁 = scripts/check/lib/baseline-store.ts（平台仓单源，INV-1）。",
   },
+  // plan 面表达式方言棘轮（expression-engine :: 门禁覆盖表达式方言，plan 面）：条目 = 各 ns
+  // flow-plan.json 的非法 Rhai expression 键（跨 ns 单文件）。判据 = runtime-engine
+  // extension_yaml_dialect.rs::plan_face_expressions_are_valid_rhai（违规 ⊆ 基线、stale 即红）。
+  // 无自动采集器（违规发现自 Rust 测试运行期；条目修复后人工删除，只减不增）。
+  "plan-face-dialect": {
+    baselineRel: "scripts/check/baselines/plan-face-dialect.json",
+    scope: "global",
+    pendingReason:
+      "人工维护的 plan 面方言归线登记（无自动采集器；判据跑在 Framework/backend/runtime-engine 测试内，违规键由测试输出、修复后人工从 allowed 删除——stale 即失败，只减不增）。消费端 = scripts/check/baselines/plan-face-dialect.json 被该测试读取（框架测试内嵌基线路径）；写入口 = 平台仓人工编辑（INV-1 单源）。",
+  },
   // 原型卫生三判据（check-prototype-hygiene.ts，2026-10-09 立）：条目 = `<ns>|<path>|<message>`（跨 ns 单文件）。
   // 判据 = ① i18n 字典覆盖（裸 t() 回显裸键）② 页脚品牌串味 ③ 声明版视觉证据（html+report 双在 ∧ report mtime ≥ html）。
   // 本工具自带正规维护入口，不在本入口复制采集逻辑（复制会绕过 ns 仓自拒/归属守卫）。
@@ -134,6 +161,26 @@ const TOOLS: Record<string, ToolSpec> = {
     scope: "global",
     pendingReason:
       "本工具自带正规维护入口（`bun scripts/check/check-prototype-hygiene.ts --update-baseline`，**仅平台仓根**）：判定面 = 原型卫生三判据；写入经唯一入口 `writeBaseline`（INV-1）。存量 = 他 ns 的 footerBrand 串味与声明版缺视觉证据（归属方修后 `--update-baseline` 收缩，只减不增）。前置 = 平台仓根且 5 个 ns 挂载可达；MUST NOT 由本入口复制该逻辑。",
+  },
+  // 账本 Open 处置棘轮基线（agent-loading-protocol :: ledger-open-disposition，change
+  // add-ledger-disposition-lint）：条目 = `.planning/ledger/*.md` 平台仓本地路径（非 ns 内容；
+  // D 段判定系条目人读摘要列偶含 `Pre-Proc/` 字面而触发登记义务）。维护入口 = 工具自带 --init。
+  "task-ledger-disposition": {
+    baselineRel: "scripts/check/baselines/task-ledger-disposition.baseline.tsv",
+    scope: "global",
+    pendingReason:
+      "本工具自带正规维护入口（`bun scripts/check/check-task-ledger.ts --init`，**仅平台仓根**）：判定面 = `.planning/ledger/*.md` Open 条目处置声明（平台仓本地内容，非 ns 面判据）；写入经唯一入口 `writeBaseline`（INV-1）。条目关闭/回填后基线过期即败 ⇒ `--init` 收缩（只减不增）。MUST NOT 由本入口复制该逻辑。",
+  },
+  // 账本 Verified 段证据棘轮基线（agent-loading-protocol :: ledger-format-lint 的
+  // verified-evidence-required 判据，change harden-anti-semantic-collapse）：条目 =
+  // `.planning/ledger/*.md` 平台仓本地路径（同 disposition 面——D 段判定系条目人读摘要列
+  // 偶含 ns/Pre-Proc 字面而触发登记义务）。维护入口 = 工具自带 --init。
+  "task-ledger-verified-evidence": {
+    baselineRel:
+      "scripts/check/baselines/task-ledger-verified-evidence.baseline.tsv",
+    scope: "global",
+    pendingReason:
+      "本工具自带正规维护入口（`bun scripts/check/check-task-ledger.ts --init`，**仅平台仓根**）：判定面 = `.planning/ledger/*.md` Verified 段 ✓/✗ 条目的 `verified by:`/`refuted by:` 证据绑定（平台仓本地内容，非 ns 面判据）；写入经唯一入口 `writeBaseline`（INV-1）。条目补证据后基线过期即败 ⇒ `--init` 收缩（只减不增）。MUST NOT 由本入口复制该逻辑。",
   },
   // 三层 ESM 集成契约门禁（check-prototype-contract.sh）存量归线（2026-10-08 立）：
   // 条目 = `<ns>|<unit>|<判据原文>`（跨 ns 单文件）。本工具自带正规维护入口，不在本入口复制采集逻辑
@@ -220,11 +267,29 @@ const TOOLS: Record<string, ToolSpec> = {
       };
     },
   },
-  "dynamic-table-name": {
-    baselineRel: "scripts/check/baselines/dynamic-table-name.baseline.json",
+  // 存量窄屏布局劣化（`check-visual-verify.ts`，unify-baseline-layout 迁入 baselines/）：
+  // 人工维护的存量登记（无自动采集器——条目是「某原型在某档位劣化」的人工判定），
+  // 修复后由 owner 删除对应行；只减不增。
+  "visual-layout": {
+    baselineRel: "scripts/check/baselines/visual-layout.txt",
     scope: "global",
     pendingReason:
-      "本工具自带正规维护入口（`bun scripts/check/check-dynamic-table-name.ts --refresh-lines`，平台仓执行）：行号再锚定 + 组内 1:1 保序 + **孤儿/枚举外 source 拒写**（禁臆造 source/reason），写入经归属守卫（`writeBaseline(ROOT,…)`）；扫描面经 `statSync` 穿透 `Pre-Proc/*` 符号链接挂载（2026-09-28 实测平台仓扫到 ns 内容：2240 文件 / 373 站点，基线内命中 0 新）。MUST NOT 由本入口复制该逻辑（会绕过拒写护栏）",
+      "人工维护的存量窄屏劣化登记（无自动采集器；条目 = `<原型路径>[#<viewport>]`，修复后由 owner 删行/删文件，只减不增）。消费端 = `bun scripts/check/check-visual-verify.ts --fail`（经唯一入口 `baseline-store.ts` 读取，INV-2 归属过滤）；写入门禁 = `scripts/check/lib/baseline-store.ts`（平台仓单源，INV-1）。",
+  },
+  // 评分门禁线存量欠账（`raise-visual-pass-line-to-98`，2026-10-27 立）：条目 = 判定分 < 98 的原型 html 路径。
+  // 与 visual-layout 不同：**有机械采集器**（重算全部报告）⇒ 指向自带入口，不在此复制逻辑。
+  "visual-score": {
+    baselineRel: "scripts/check/baselines/visual-score.txt",
+    scope: "global",
+    pendingReason:
+      "本工具自带正规维护入口（`bun scripts/check/check-visual-verify.ts --update-score-baseline`，**仅平台仓根**；`--dry-run` 预览）：用评分模型 `SCORING_VERSION` 扫全部原型报告（机械口径按报告内测量重算、manual 用自记分）→ **默认只减不增**（只重写「候选 ∩ 既有登记」，新缺口打印为「未登记，仍判 FAIL」而不写入）；确需接受新债 MUST 显式 `--accept-new` **并同步抬高本台账水位**（`bun scripts/check/check-anti-pattern-baseline.ts --init`），否则 `expansion:` 阻断。写入经唯一入口 `writeBaseline`（INV-1）。消费端 = `bun scripts/check/check-visual-verify.ts --ns <ns> --all --require-declared`（经 `baseline-store.ts` 读取，INV-2 归属过滤）。MUST NOT 由本入口复制该逻辑。",
+  },
+  // i18n 覆盖率存量（`check-i18n-coverage.ts`）：自带 `--emit-baseline`，经唯一入口写盘。
+  "i18n-coverage": {
+    baselineRel: "scripts/check/baselines/i18n-coverage.tsv",
+    scope: "global",
+    pendingReason:
+      "本工具自带正规维护入口（`bun scripts/check/check-i18n-coverage.ts --emit-baseline`，**平台仓根**执行）：emit 模式按名纳入全部挂载 ns 面（普通审计仍按 realpath 归属收窄）；ns 仓执行或判据面不完整 ⇒ rc=2 拒写（fix-i18n-coverage-emit-scope）。条目 = `判据<TAB>文件<TAB>标识<TAB>理由`；写入经唯一入口 `writeBaseline`（INV-1）。清理后重跑该入口收缩；新增条目受 `check-anti-pattern-baseline` 扩张阻断。MUST NOT 由本入口复制该逻辑。",
   },
   // 种子边界（`check-seed-layer-ownership.ts`）：自带 `--init`；扫描面按名枚举 `Pre-Proc`/`Deploy`
   // 下的 ns 目录（符号链接按名可见，2026-09-28 实测平台仓扫到 Pre-Proc+Deploy 147 文件）。
@@ -240,7 +305,7 @@ const TOOLS: Record<string, ToolSpec> = {
     baselineRel: "scripts/check/baselines/check-all-baseline.json",
     scope: "global",
     pendingReason:
-      "运行快照（`bash scripts/check/check-all.sh --init` 冻结的 T1 结论），非 ns 条目型基线：其中的 `Pre-Proc/...` 出现位于检查摘要文本内，不承载 ns 归属；重生成即整文件重跑快照（平台仓执行）",
+      "运行快照（`bun scripts/pre/run-gates.ts t1 --init` 冻结的 T1 结论），非 ns 条目型基线：其中的 `Pre-Proc/...` 出现位于检查摘要文本内，不承载 ns 归属；重生成即整文件重跑快照（平台仓执行）",
   },
   // 资源注册覆盖率（`check-resource-registry-coverage.ts`）：自带 `--write-baseline`；扫描面按名枚举
   // `Pre-Proc/*/Sources/{Apps/}Services/*/service.json`（符号链接挂载按名可见，平台仓可完整采集）。
@@ -294,6 +359,14 @@ const TOOLS: Record<string, ToolSpec> = {
     scope: "global",
     pendingReason:
       "本工具自带正规维护入口（`bun scripts/check/check-generated-artifact-freshness.ts --refresh-baseline`，**仅平台仓**执行；前置 = 平台仓根 + 5 ns 挂载可达）：条目 = `Pre-Proc/{ns}/Apps/**` 三件产物的越集模块/块 id 与陈旧 prototype（键=rule|file|subject，逐条带 reason），经唯一入口 `writeBaseline(ROOT,…)`（INV-1）重写，存量条目按 key 保留原 reason。MUST NOT 由本入口复制该逻辑（复制会绕过 ns 仓归属守卫）。产物本身的出口 = 重跑 AppAgent 流水线 / alioth-compose（非本基线职责）。",
+  },
+  // 架构规则（`check-archunit.ts`，change add-archunit-architecture-rules）：条目 = 「定位:规则 id」，
+  // 跨 ns 单文件（Service 后端 Rust 分层 + 模块前端 pages/跨模块面）。
+  archunit: {
+    baselineRel: "scripts/check/baselines/archunit.baseline.txt",
+    scope: "global",
+    pendingReason:
+      "本工具自带正规维护入口（`bun scripts/check/check-archunit.ts --update-baseline`，**仅平台仓根**；前置 = ns 挂载可达）：条目 = `<仓库相对路径>:<规则 id>`（Rust 行号已剥离 ⇒ 行漂移不 re-key；pages-flat 按子目录归键）——修复后重跑该入口收缩（只减不增），新增存量登记 MUST 同步 `check-anti-pattern-baseline.ts --init` 抬水位；写入经唯一入口 `writeBaseline`（INV-1）。MUST NOT 由本入口复制该逻辑。",
   },
 };
 

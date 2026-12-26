@@ -81,8 +81,6 @@ pub trait AuthContext: Clone + Send + Sync + 'static {
     fn email(&self) -> Option<String>;
     /// 用户名
     fn username(&self) -> Option<String>;
-    /// 是否超级管理员
-    fn is_superuser(&self) -> bool;
 }
 
 // ── NGAC PEP JWT 中间件 ─────────────────────────────────────────────────────

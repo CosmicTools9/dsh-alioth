@@ -70,32 +70,32 @@ async fn seed_client(pool: &PgPool, client_id: &str, secret: &str, scopes: &[&st
 }
 
 async fn cleanup(pool: &PgPool, client_id: &str) {
-    sqlx::query(
+    ::common::testing::cleanup_exec!(
+        pool,
         r#"DELETE FROM isahl_auth.api_subscriptions
            WHERE fk_client IN (SELECT id FROM isahl_auth.api_clients WHERE client_id = $1)"#,
+        client_id
     )
-    .bind(client_id)
-    .execute(pool)
-    .await
     .expect("cleanup subscription");
-    sqlx::query(
+    ::common::testing::cleanup_exec!(
+        pool,
         r#"DELETE FROM isahl_auth.api_plans
            WHERE code = $1"#,
+        format!("test-plan-{client_id}")
     )
-    .bind(format!("test-plan-{client_id}"))
-    .execute(pool)
-    .await
     .expect("cleanup plan");
-    sqlx::query(r#"DELETE FROM isahl_auth.api_clients WHERE client_id = $1"#)
-        .bind(client_id)
-        .execute(pool)
-        .await
-        .expect("cleanup api_client");
-    sqlx::query(r#"DELETE FROM isahl_auth.auth_users WHERE username = $1"#)
-        .bind(format!("svc:{client_id}"))
-        .execute(pool)
-        .await
-        .expect("cleanup service user");
+    ::common::testing::cleanup_exec!(
+        pool,
+        r#"DELETE FROM isahl_auth.api_clients WHERE client_id = $1"#,
+        client_id
+    )
+    .expect("cleanup api_client");
+    ::common::testing::cleanup_exec!(
+        pool,
+        r#"DELETE FROM isahl_auth.auth_users WHERE username = $1"#,
+        format!("svc:{client_id}")
+    )
+    .expect("cleanup service user");
 }
 async fn post_token(pool: &PgPool, body: &str) -> (u16, serde_json::Value) {
     let ast = test_auth_state();

@@ -73,7 +73,7 @@ pub async fn ensure_default_capacity_pool(
     // 建容量标量（默认近乎无限）
     let cap_id: i64 = sqlx::query_scalar(
         r#"INSERT INTO "isahl"."zc_id_scal-common" (id, code, notice, mark, created_by_id)
-       VALUES (isahl.gen_next_uid(419), $1, $2, 999999999, 1) RETURNING id"#,
+       VALUES (isahl.gen_next_uid(554), $1, $2, 999999999, 1) RETURNING id"#,
     )
     .bind(format!("CAP-DEFAULT-{}", line_id))
     .bind(format!("线路 {} 默认容量", line_id))
@@ -111,7 +111,7 @@ pub async fn ensure_default_capacity_pool(
     sqlx::query(
         r#"INSERT INTO "isahl"."zc_id_prod-payload_rr_stor-container"
        (id, code, notice, ref_left, ref_right, qk_p_capacity, created_by_id)
-       VALUES (isahl.gen_next_uid(517), $1, $2, $3, $4, $5, 1)"#,
+       VALUES (isahl.gen_next_uid(498), $1, $2, $3, $4, $5, 1)"#,
     )
     .bind(format!("CAP-LINE-STO-{}", line_id))
     .bind(format!("线路 {} 默认容量绑定", line_id))

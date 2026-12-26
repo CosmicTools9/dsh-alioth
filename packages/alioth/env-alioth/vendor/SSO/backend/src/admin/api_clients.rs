@@ -11,8 +11,10 @@
 //! 服务令牌经 Gateway PEP 解析为 `svc_user_id` 走 NGAC PDP 决策。
 
 use actix_web::{web, HttpRequest, HttpResponse};
-use sqlx::{AssertSqlSafe, PgPool};
+use sqlx::PgPool;
 use uuid::Uuid;
+
+use common::sql_dispatch::{fragments_join, DynamicSql, SqlFragment, SqlPart};
 
 use crate::auth::api_clients_common::{
     create_api_client as shared_create_api_client, generate_api_key, generate_client_secret,
@@ -282,6 +284,13 @@ pub async fn rotate_api_client_secret(
     }
 }
 
+/// SQL 装配失败 → 500（模板/槽位均为编译期常量，正常不可达）。
+fn sql_build_error(e: common::sql_dispatch::SqlBuildError) -> HttpResponse {
+    log::error!("api_clients update sql build error: {}", e);
+    HttpResponse::InternalServerError()
+        .json(serde_json::json!({"error": "Failed to update client"}))
+}
+
 /// PUT /api/admin/api-clients/{id}
 pub async fn update_api_client(
     _req: HttpRequest,
@@ -292,11 +301,13 @@ pub async fn update_api_client(
 ) -> HttpResponse {
     let client_id = path.into_inner();
 
-    let mut sets: Vec<String> = Vec::new();
-    let mut idx = 1usize;
-    let mut q = String::from("UPDATE isahl_auth.api_clients SET ");
+    let mut sets: Vec<SqlFragment> = Vec::new();
+    let mut idx = 1i64;
     if body.client_name.is_some() {
-        sets.push(format!("client_name = ${}", idx));
+        match DynamicSql::build("client_name = ${}", &[SqlPart::Number(idx)]) {
+            Ok(s) => sets.push(SqlFragment::of(&s)),
+            Err(e) => return sql_build_error(e),
+        }
         idx += 1;
     }
     if let Some(scopes) = body.scopes.as_ref() {
@@ -313,15 +324,24 @@ pub async fn update_api_client(
                 "details": invalid,
             }));
         }
-        sets.push(format!("scopes = ${}::TEXT[]", idx));
+        match DynamicSql::build("scopes = ${}::TEXT[]", &[SqlPart::Number(idx)]) {
+            Ok(s) => sets.push(SqlFragment::of(&s)),
+            Err(e) => return sql_build_error(e),
+        }
         idx += 1;
     }
     if body.enabled.is_some() {
-        sets.push(format!("enabled = ${}", idx));
+        match DynamicSql::build("enabled = ${}", &[SqlPart::Number(idx)]) {
+            Ok(s) => sets.push(SqlFragment::of(&s)),
+            Err(e) => return sql_build_error(e),
+        }
         idx += 1;
     }
     if body.expires_at.is_some() {
-        sets.push(format!("expires_at = ${}", idx));
+        match DynamicSql::build("expires_at = ${}", &[SqlPart::Number(idx)]) {
+            Ok(s) => sets.push(SqlFragment::of(&s)),
+            Err(e) => return sql_build_error(e),
+        }
         idx += 1;
     }
     if sets.is_empty() {
@@ -329,10 +349,19 @@ pub async fn update_api_client(
             "error": "No update fields provided"
         }));
     }
-    q.push_str(&sets.join(", "));
-    q.push_str(&format!(" WHERE id = ${} AND deleted_at IS NULL", idx));
+    let sets_frag = match fragments_join(", ", &sets) {
+        Ok(s) => s,
+        Err(e) => return sql_build_error(e),
+    };
+    let q = match DynamicSql::build(
+        "UPDATE isahl_auth.api_clients SET {} WHERE id = ${} AND deleted_at IS NULL",
+        &[SqlPart::Fragment(sets_frag), SqlPart::Number(idx)],
+    ) {
+        Ok(s) => s,
+        Err(e) => return sql_build_error(e),
+    };
 
-    let mut query = sqlx::query(AssertSqlSafe(q.as_str()));
+    let mut query = sqlx::query(q.sql_safe());
     if let Some(name) = &body.client_name {
         query = query.bind(name);
     }

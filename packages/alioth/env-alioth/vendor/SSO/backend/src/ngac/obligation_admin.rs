@@ -130,7 +130,7 @@ pub async fn list_obligations(req: HttpRequest, pool: web::Data<PgPool>) -> Http
     if let Err(resp) = guard_admin(&req, pool.get_ref()).await {
         return resp;
     }
-    // 编译期字面量 SQL（零运行期拼接——dynamic-table-name 门禁合规）。
+    // 编译期字面量 SQL（零运行期拼接——静态分发判据合规）。
     match sqlx::query_as::<_, ObligationRow>(
         "SELECT id, o_name, event_pattern, response_ops, is_active, priority, conditions, phase \
            FROM isahl_auth.ngac_obligation \

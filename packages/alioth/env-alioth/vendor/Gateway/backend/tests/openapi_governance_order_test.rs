@@ -9,7 +9,8 @@
 //! 3. `replayed_request_is_metered`（DB）：幂等重放返回快照且 `api_usage` 为该重放 +1。
 //!
 //! 装配面 = `OpenApiGovernance::install`（与组合根同一函数）——生产/测试同源；
-//! 需要授权透传的用例走 `NGAC_FAIL_OPEN=true`（dev/standalone 交付语义，与 pep 套件同法）。
+//! 需要授权透传的用例走 **standalone 形态**（`sso_service_url` 空 ⇒ 无 PDP 客户端
+//! ⇒ 持有效 JWT 即放行；dev 逃生门开关已退役，与 pep 套件同法）。
 //!
 //! 依赖真实测试库（aliothstudio_test）。测试数据自建自清。
 
@@ -161,7 +162,7 @@ fn forged(token: &str) -> String {
     format!("{}.{}.Zm9yZ2VkLXNpZ25hdHVyZQ", parts[0], parts[1])
 }
 
-/// 治理管线用 PEP：测试公钥 + 无 PDP 端点（配合 NGAC_FAIL_OPEN 透传）+ iss/aud 绑定。
+/// 治理管线用 PEP：测试公钥 + 无 PDP 端点（standalone 形态透传）+ iss/aud 绑定。
 fn test_pep(pool: &PgPool) -> NgacEnforcer {
     NgacEnforcer::new(
         pool.clone(),
@@ -231,22 +232,20 @@ async fn create_fixture(pool: &PgPool, suffix: &str) -> (String, i64, i64) {
 }
 
 async fn cleanup_fixture(pool: &PgPool, client_id: &str) {
-    let _ = sqlx::query(
+    let _ = ::common::testing::cleanup_exec!(
+        pool,
         r#"DELETE FROM isahl_auth.api_idempotency_keys k
            USING isahl_auth.api_clients c
            WHERE k.fk_client = c.id AND c.client_id = $1"#,
-    )
-    .bind(client_id)
-    .execute(pool)
-    .await;
-    let _ = sqlx::query(
+        client_id
+    );
+    let _ = ::common::testing::cleanup_exec!(
+        pool,
         r#"DELETE FROM isahl_auth.api_usage u
            USING isahl_auth.api_subscriptions s, isahl_auth.api_clients c
            WHERE u.fk_subscription = s.id AND s.fk_client = c.id AND c.client_id = $1"#,
-    )
-    .bind(client_id)
-    .execute(pool)
-    .await;
+        client_id
+    );
     let plan_id: Option<i64> = sqlx::query_scalar(
         r#"SELECT s.fk_plan FROM isahl_auth.api_subscriptions s
            JOIN isahl_auth.api_clients c ON s.fk_client = c.id
@@ -256,19 +255,19 @@ async fn cleanup_fixture(pool: &PgPool, client_id: &str) {
     .fetch_optional(pool)
     .await
     .unwrap_or(None);
-    let _ = sqlx::query(
+    let _ = ::common::testing::cleanup_exec!(
+        pool,
         r#"DELETE FROM isahl_auth.api_subscriptions s
            USING isahl_auth.api_clients c
            WHERE s.fk_client = c.id AND c.client_id = $1"#,
-    )
-    .bind(client_id)
-    .execute(pool)
-    .await;
+        client_id
+    );
     if let Some(pid) = plan_id {
-        let _ = sqlx::query("DELETE FROM isahl_auth.api_plans WHERE id = $1")
-            .bind(pid)
-            .execute(pool)
-            .await;
+        let _ = ::common::testing::cleanup_exec!(
+            pool,
+            "DELETE FROM isahl_auth.api_plans WHERE id = $1",
+            pid
+        );
     }
     let svc: Option<i64> = sqlx::query_scalar(
         "SELECT fk_service_user FROM isahl_auth.api_clients WHERE client_id = $1",
@@ -278,15 +277,17 @@ async fn cleanup_fixture(pool: &PgPool, client_id: &str) {
     .await
     .unwrap_or(None);
     if let Some(uid) = svc {
-        let _ = sqlx::query("DELETE FROM isahl_auth.auth_users WHERE id = $1")
-            .bind(uid)
-            .execute(pool)
-            .await;
+        let _ = ::common::testing::cleanup_exec!(
+            pool,
+            "DELETE FROM isahl_auth.auth_users WHERE id = $1",
+            uid
+        );
     }
-    let _ = sqlx::query("DELETE FROM isahl_auth.api_clients WHERE client_id = $1")
-        .bind(client_id)
-        .execute(pool)
-        .await;
+    let _ = ::common::testing::cleanup_exec!(
+        pool,
+        "DELETE FROM isahl_auth.api_clients WHERE client_id = $1",
+        client_id
+    );
 }
 
 async fn usage_count(pool: &PgPool, client_id: &str) -> i64 {
@@ -343,7 +344,6 @@ fn counting_handler(
 /// 绿（目标序）：PEP 先行 401 短路，全部副作用为零，合法请求不受影响。
 #[tokio::test]
 async fn forged_token_leaves_no_side_effects() {
-    std::env::set_var("NGAC_FAIL_OPEN", "true");
     let pool = connect_test_db().await;
     let (client_id, _sub, svc_user) = create_fixture(&pool, "forged").await;
 
@@ -422,7 +422,6 @@ async fn forged_token_leaves_no_side_effects() {
 /// 绿（目标序）：重放先过 metering ⇒ 用量 +1。
 #[tokio::test]
 async fn replayed_request_is_metered() {
-    std::env::set_var("NGAC_FAIL_OPEN", "true");
     let pool = connect_test_db().await;
     let (client_id, _sub, svc_user) = create_fixture(&pool, "replay").await;
 

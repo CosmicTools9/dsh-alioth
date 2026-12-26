@@ -1,4 +1,4 @@
-use prometheus::{CounterVec, HistogramOpts, HistogramVec, Opts, Registry};
+use prometheus::{CounterVec, Gauge, HistogramOpts, HistogramVec, Opts, Registry};
 use std::time::Instant;
 
 const LATENCY_BUCKETS: &[f64] = &[
@@ -9,6 +9,9 @@ pub struct Metrics {
     pub requests_total: CounterVec,
     pub request_duration_seconds: HistogramVec,
     pub errors_total: CounterVec,
+    /// `isahl.mv_inventory` 就绪/已填充状态（1/0；交接单 §2）
+    pub mv_inventory_ready: Gauge,
+    pub mv_inventory_populated: Gauge,
     pub registry: Registry,
 }
 
@@ -63,16 +66,42 @@ impl Metrics {
         registry
             .register(Box::new(request_duration_seconds.clone()))
             .expect("Failed to register request_duration");
+        let mv_inventory_ready = Gauge::new(
+            "mv_inventory_ready",
+            "isahl.mv_inventory readiness (1=ready, 0=degraded)",
+        )
+        .expect("Failed to create mv_inventory_ready gauge");
+        let mv_inventory_populated = Gauge::new(
+            "mv_inventory_populated",
+            "isahl.mv_inventory pg_matviews.ispopulated (1=populated, 0=not)",
+        )
+        .expect("Failed to create mv_inventory_populated gauge");
+
         registry
             .register(Box::new(errors_total.clone()))
             .expect("Failed to register errors_total");
+        registry
+            .register(Box::new(mv_inventory_ready.clone()))
+            .expect("Failed to register mv_inventory_ready");
+        registry
+            .register(Box::new(mv_inventory_populated.clone()))
+            .expect("Failed to register mv_inventory_populated");
 
         Metrics {
             requests_total,
             request_duration_seconds,
             errors_total,
+            mv_inventory_ready,
+            mv_inventory_populated,
             registry,
         }
+    }
+
+    /// 刷新库存物化视图可观测 gauge（抓取时按实况设置）。
+    pub fn set_mv_inventory_status(&self, ready: bool, populated: bool) {
+        self.mv_inventory_ready.set(if ready { 1.0 } else { 0.0 });
+        self.mv_inventory_populated
+            .set(if populated { 1.0 } else { 0.0 });
     }
 
     pub fn inc_requests(&self, method: &str, route: &str, status: u16) {

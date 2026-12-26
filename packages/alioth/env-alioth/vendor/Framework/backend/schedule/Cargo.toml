@@ -17,3 +17,7 @@ crud = { path = "../crud" }
 ontology-binding = { path = "../ontology-binding" }
 framework-scheduler = { path = "../scheduler" }
 tokio = { workspace = true }
+
+# 继承平台根 [workspace.lints.cargo]（cargo 1.100 目录 manifest 裁决，见根 Cargo.toml）。
+[lints]
+workspace = true

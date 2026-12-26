@@ -84,9 +84,10 @@ pub struct WebauthnBeginRequest {
     /// 注册时：凭据类型（默认 passkey）
     #[serde(default)]
     pub credential_type: Option<String>,
-    /// 登录时：用户邮箱，用于定位该用户的凭据（当前库版本要求已知用户）
-    #[serde(default)]
-    pub email: Option<String>,
+    /// 登录时：账号标识（email 或 username），用于定位该用户的凭据（当前库版本要求已知用户）。
+    /// `email` 为滚动发布兼容别名（旧 FE 仍发该字段）；FE 资产与 SSO 同窗口发布后可移除。
+    #[serde(default, alias = "email")]
+    pub identifier: Option<String>,
     /// 注册时：设备名（展示用）
     #[serde(default)]
     pub device_name: Option<String>,
@@ -159,14 +160,26 @@ fn build_webauthn(req: &HttpRequest) -> Result<Webauthn, HttpResponse> {
     })?;
 
     WebauthnBuilder::new(&rp_id, &origin)
-        .map_err(|_| {
+        .map_err(|e| {
+            log::error!(
+                "WebAuthn configuration invalid: rp_id={} origin={} error={:?} (SSO_DOMAIN MUST be an effective domain of the request origin, or be unset)",
+                rp_id,
+                origin,
+                e
+            );
             HttpResponse::InternalServerError().json(AuthError {
                 error: "Invalid webauthn configuration".into(),
             })
         })?
         .rp_name("Alioth Studio")
         .build()
-        .map_err(|_| {
+        .map_err(|e| {
+            log::error!(
+                "WebAuthn configuration invalid: rp_id={} origin={} error={:?} (SSO_DOMAIN MUST be an effective domain of the request origin, or be unset)",
+                rp_id,
+                origin,
+                e
+            );
             HttpResponse::InternalServerError().json(AuthError {
                 error: "Invalid webauthn configuration".into(),
             })
@@ -238,19 +251,24 @@ async fn delete_challenge(pool: &PgPool, challenge: &str) -> Result<(), sqlx::Er
     Ok(())
 }
 
-/// 按 email 解析**唯一**候选账号（复用 `auth::identifier` 的候选解析唯一实现；
+/// 按账号标识解析**唯一**候选账号（复用 `auth::identifier` 的候选解析唯一实现：
+/// 含 `@` → email（大小写不敏感），否则 → username（精确匹配）；
 /// 0 匹配 / 多匹配 → None ⇒ 调用方 fail-closed，MUST NOT 任取一行）。
-async fn lookup_user_by_email(pool: &PgPool, email: &str) -> Result<Option<i64>, sqlx::Error> {
-    let ids = crate::auth::identifier::resolve_candidate_ids(
-        pool,
-        crate::auth::identifier::IdentifierColumn::Email,
-        &email.trim().to_lowercase(),
-    )
-    .await?;
+async fn lookup_user_by_identifier(
+    pool: &PgPool,
+    identifier: &str,
+) -> Result<Option<i64>, sqlx::Error> {
+    use crate::auth::identifier::{resolve_candidate_ids, IdentifierColumn};
+    let column = IdentifierColumn::detect(identifier);
+    let ids = resolve_candidate_ids(pool, column, identifier.trim()).await?;
     match ids.len() {
         1 => Ok(Some(ids[0])),
         n if n > 1 => {
-            log::warn!("WebAuthn: email 命中 {} 个账号，MUST NOT 任取一行", n);
+            log::warn!(
+                "WebAuthn: identifier 命中 {} 个账号（{:?}），MUST NOT 任取一行",
+                n,
+                column
+            );
             Ok(None)
         }
         _ => Ok(None),
@@ -429,7 +447,7 @@ pub async fn register_complete(
                 Ok(p) => p,
                 Err(e) => return bad_request(&format!("Registration failed: {}", e)),
             };
-            let cred_id = passkey.cred_id().as_ref().to_vec();
+            let cred_id = passkey.cred_id().to_vec();
             let transports = extract_transports(&reg.response.transports);
             let exists = match credential_exists(pool.get_ref(), &cred_id).await {
                 Ok(b) => b,
@@ -480,7 +498,7 @@ pub async fn register_complete(
                 Ok(s) => s,
                 Err(e) => return bad_request(&format!("Registration failed: {}", e)),
             };
-            let cred_id = sk.cred_id().as_ref().to_vec();
+            let cred_id = sk.cred_id().to_vec();
             let transports = extract_transports(&reg.response.transports);
             let exists = match credential_exists(pool.get_ref(), &cred_id).await {
                 Ok(b) => b,
@@ -541,14 +559,14 @@ pub async fn login_begin(
         Err(resp) => return resp,
     };
 
-    let email = match &body.email {
-        Some(e) => e.clone(),
-        None => {
-            return bad_request("Email is required to begin passkey authentication (this library requires a known user)")
+    let identifier = match &body.identifier {
+        Some(i) if !i.trim().is_empty() => i.trim().to_string(),
+        _ => {
+            return bad_request("Identifier is required to begin passkey authentication (this library requires a known user)")
         }
     };
 
-    let user_id = match lookup_user_by_email(pool.get_ref(), &email).await {
+    let user_id = match lookup_user_by_identifier(pool.get_ref(), &identifier).await {
         Ok(Some(id)) => id,
         Ok(None) => return bad_request("Unknown user"),
         Err(e) => {
@@ -649,7 +667,7 @@ pub async fn login_complete(
         _ => return bad_request("Challenge purpose mismatch"),
     };
 
-    let cred_id = auth_result.cred_id().as_ref().to_vec();
+    let cred_id = auth_result.cred_id().to_vec();
 
     // 定位凭据所属用户（discovery / 已知用户均以此为准）
     let (owner_id, cred_kind, blob) = match lookup_credential_by_id(pool.get_ref(), &cred_id).await
@@ -966,7 +984,7 @@ async fn issue_session_and_tokens(
         &user_id.to_string(),
         "",
         false,
-        state.jwt_access_expiry_secs,
+        crate::auth::token_ttl::access_secs(),
     );
     claims.sid = session.session_token.clone();
 
@@ -982,7 +1000,7 @@ async fn issue_session_and_tokens(
     let refresh_token = match encode_refresh_token(
         &claims,
         &state.jwt_private_key,
-        state.jwt_refresh_expiry_secs,
+        crate::auth::token_ttl::refresh_secs(),
     ) {
         Ok(t) => t,
         Err(_) => {
@@ -992,7 +1010,7 @@ async fn issue_session_and_tokens(
         }
     };
 
-    let expires_at = Utc::now() + TimeDelta::seconds(state.jwt_refresh_expiry_secs);
+    let expires_at = Utc::now() + TimeDelta::seconds(crate::auth::token_ttl::refresh_secs());
     if let Err(e) = store_refresh_token(pool, user_id, &refresh_token, expires_at).await {
         log::error!("Failed to store refresh token: {}", e);
     }
@@ -1007,11 +1025,16 @@ async fn issue_session_and_tokens(
         candidates: Vec::new(),
     });
 
-    let response = set_access_cookie(response, &access_token, state.jwt_access_expiry_secs, None);
+    let response = set_access_cookie(
+        response,
+        &access_token,
+        crate::auth::token_ttl::access_secs(),
+        None,
+    );
     let response = set_refresh_cookie(
         response,
         &refresh_token,
-        state.jwt_refresh_expiry_secs,
+        crate::auth::token_ttl::refresh_secs(),
         None,
     );
     // 与密码登录同批契约：签发 CSRF（scope 命名 = 请求头 x-auth-cookie-scope）

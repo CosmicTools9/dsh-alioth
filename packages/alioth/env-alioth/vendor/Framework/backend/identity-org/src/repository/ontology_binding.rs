@@ -8,7 +8,10 @@ pub type Coords = (&'static str, &'static str, &'static str);
 pub fn coords_for_entity(entity: &str) -> Result<Coords, ApiError> {
     match entity {
         "Identity" => Ok(("JE", "FJA", "↑_DA")),
-        "Environment" => Ok(("JC", "GEC", "↑_DA")),
+        // env_config 的声明面三处一致（Alioth environment/language + WZ isahl-db 的
+        // Environment 实体）= JE/GEC/↑_DA；原 JC 为同表异值，会使 JC 行在 JE 声明的
+        // 实体列表（entity-coordinate-isolation 坐标过滤）中不可见 ⇒ 归一到声明值。
+        "Environment" => Ok(("JE", "GEC", "↑_DA")),
         "License" => Ok(("JC", "GID", "↑_DA")),
         "Vehicle" => Ok(("GC", "FJA", "↓_GG")),
         "NaturalPerson" => Ok(("GC", "FJA", "↓_GG")),
@@ -40,6 +43,11 @@ pub fn coords_for_entity(entity: &str) -> Result<Coords, ApiError> {
         "EmploymentAgent" => Ok(("ZJ", "LNC", "↓_EH")),
         "SubjectCountry" => Ok(("UB", "LNC", "↓_DA")),
         "SubjectBank" => Ok(("ZH", "LNK", "↓_DA")),
+        "NonBankingLegal" => Ok(("JE", "FJA", "↑_DA")),
+        "CommercialBank" => Ok(("ZH", "LNK", "↓_DA")),
+        "CentralBank" => Ok(("UB", "LNC", "↓_DA")),
+        "Department" => Ok(("TX", "FJA", "↓_GG")),
+        "Position" => Ok(("TX", "FJA", "↓_GG")),
         "SubjectMinistry" => Ok(("UB", "LNC", "↓_DA")),
         "SubjectSovereign" => Ok(("UB", "LNC", "↓_DA")),
         "SubjectSupranational" => Ok(("UB", "LNC", "↓_DA")),
@@ -59,4 +67,87 @@ pub async fn resolve(pool: &PgPool, entity: &str) -> Result<(i64, i64, Option<i6
     let factor_id =
         factor_id.ok_or_else(|| ApiError::Internal(format!("resolve factor {}", coords.1)))?;
     Ok((scene_id, factor_id, function_id))
+}
+
+/// `dk_function.code` 前缀 → (`_f_`, `_t_`)：裸 SQL 写径不经 CRUD 触发器，MUST 自行派生。
+pub fn form_layer(entity: &str) -> Result<(&'static str, &'static str), ApiError> {
+    let coords = coords_for_entity(entity)?;
+    trigger_registry::lifecycle::derive_form_type(coords.2).ok_or_else(|| {
+        ApiError::Internal(format!("{entity} function code {} 无法派生类列", coords.2))
+    })
+}
+
+/// 存量行回填：按实体绑定补齐缺失坐标，并按 `derive_form_type` 补齐类列
+/// （COALESCE 不覆盖已有值）。`sql` MUST 是静态 UPDATE 模板，参数位序 =
+/// `$1 id, $2 scene, $3 factor, $4 function, $5 _f_, $6 _t_`。
+pub async fn backfill_entity(
+    pool: &PgPool,
+    sql: &'static str,
+    id: i64,
+    entity: &str,
+) -> Result<(), ApiError> {
+    let (scene, factor, function) = resolve(pool, entity).await?;
+    let (form, layer) = form_layer(entity)?;
+    sqlx::query(sql)
+        .bind(id)
+        .bind(scene)
+        .bind(factor)
+        .bind(function)
+        .bind(form)
+        .bind(layer)
+        .execute(pool)
+        .await
+        .map_err(|e| ApiError::Internal(format!("backfill {entity} {id}: {e}")))?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 每个实体绑定 MUST 能由 function code 派生类列（裸 SQL 写径统一依赖）。
+    #[test]
+    fn every_bound_entity_derives_class() {
+        for entity in [
+            "BillCheck",
+            "CentralBank",
+            "CommercialBank",
+            "Department",
+            "DetaBillCheck",
+            "EmploymentAgent",
+            "Environment",
+            "FreightProduct",
+            "Identity",
+            "Invoice",
+            "InvoiceDetail",
+            "License",
+            "NaturalPerson",
+            "NonBankingLegal",
+            "Payment",
+            "Position",
+            "PricingAgreement",
+            "Seal",
+            "SettlementBank",
+            "SettlementCash",
+            "SettlementChannel",
+            "SubjectBank",
+            "SubjectCountry",
+            "SubjectEmployee",
+            "SubjectGroup",
+            "SubjectMinistry",
+            "SubjectSovereign",
+            "SubjectSupranational",
+            "TradeOrder",
+            "TrafficLine",
+            "TransportTracking",
+            "Vehicle",
+        ] {
+            assert!(form_layer(entity).is_ok(), "{entity} MUST 可派生 _f_/_t_");
+        }
+    }
+
+    #[test]
+    fn unknown_entity_has_no_class() {
+        assert!(form_layer("__no_such_entity__").is_err());
+    }
 }

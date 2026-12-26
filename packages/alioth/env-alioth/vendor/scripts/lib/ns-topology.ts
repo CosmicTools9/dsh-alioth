@@ -21,10 +21,19 @@
  *     `facesMountedToNs()` / `sharedFacePatterns()` 是它的两个**派生视图**，消费者只读视图。
  */
 
-import { portSlotsFromPortsConf } from './table-code-registry';
+import { portSlotsFromPortsConf } from "./table-code-registry";
 
 /** ns 集合的**编译期**面孔（顺序 = `Deploy/ports.conf` 行序）；与表行的集合一致性由 `check-ns-topology.ts` 断言。 */
-export const NS_NAMES = ['Alioth', 'Cosmic-Tools', 'WZ', 'AVIC-CAASEC', 'SE'] as const;
+export const NS_NAMES = [
+  "Alioth",
+  "Cosmic-Tools",
+  "WZ",
+  "AVIC-CAASEC",
+  "SE",
+  "MAT",
+  "IPSA",
+  "BIX",
+] as const;
 export type NsName = (typeof NS_NAMES)[number];
 
 /** 一个 ns 的端口槽位（`Deploy/ports.conf` 的一行）。 */
@@ -36,7 +45,7 @@ export interface NsSlot {
 }
 
 /** 面分型（`sharing-mode-classification` 的三类）。 */
-export type SharingClass = 'A' | 'B' | 'C';
+export type SharingClass = "A" | "B" | "C";
 
 /** 共享面登记（四元组）：`guardGates` 各项 MUST 是 `scripts/pre/gates.ts` 中真实登记且可执行的 gate id。 */
 export interface FaceRecord {
@@ -68,115 +77,143 @@ export interface FaceRecord {
  */
 export const FACE_REGISTRY: readonly FaceRecord[] = [
   {
-    face: '.agents',
+    face: ".agents",
     mounted: true,
     portalOnly: false,
-    class: 'A',
-    singleSource: '.agents/（平台仓）',
-    changeChannel: '平台仓提交；ns 仓经 LINKS 目录级符号链接即时消费',
-    guardGates: ['shared-face-annotation', 'ns-face-smoke', 'skill-adapter-sync'],
-    rollback: 'git revert 平台提交（ns 仓零副本，无需同步）',
+    class: "A",
+    singleSource: ".agents/（平台仓）",
+    changeChannel: "平台仓提交；ns 仓经 LINKS 目录级符号链接即时消费",
+    guardGates: [
+      "shared-face-annotation",
+      "ns-face-smoke",
+      "skill-adapter-sync",
+    ],
+    rollback: "git revert 平台提交（ns 仓零副本，无需同步）",
   },
   {
-    face: '.omp',
+    face: ".omp",
     mounted: true,
     portalOnly: false,
-    class: 'A',
-    singleSource: '.omp/（平台仓）',
-    changeChannel: '平台仓提交；ns 仓经 LINKS 消费',
-    guardGates: ['shared-face-annotation', 'ns-face-smoke'],
-    rollback: 'git revert 平台提交',
+    class: "A",
+    singleSource: ".omp/（平台仓）",
+    changeChannel: "平台仓提交；ns 仓经 LINKS 消费",
+    guardGates: ["shared-face-annotation", "ns-face-smoke"],
+    rollback: "git revert 平台提交",
   },
   {
-    face: 'scripts',
+    face: "scripts",
     mounted: true,
     portalOnly: false,
-    class: 'A',
-    singleSource: 'scripts/（平台仓）',
-    changeChannel: '平台仓提交；ns 仓经 LINKS 消费（含 ns 仓 hook 逻辑单源 `scripts/pre/ns-hook.sh`）',
-    guardGates: ['shared-face-annotation', 'ns-face-smoke', 'repo-wide-gates', 'gate-path-exempt'],
-    rollback: 'git revert 平台提交',
+    class: "A",
+    singleSource: "scripts/（平台仓）",
+    changeChannel:
+      "平台仓提交；ns 仓经 LINKS 消费（含 ns 仓 hook 逻辑单源 `scripts/pre/ns-hook.sh`）",
+    guardGates: [
+      "shared-face-annotation",
+      "ns-face-smoke",
+      "repo-wide-gates",
+      "gate-path-exempt",
+    ],
+    rollback: "git revert 平台提交",
   },
   {
-    face: 'Framework',
+    face: "Framework",
     mounted: true,
     portalOnly: false,
-    class: 'A',
-    singleSource: 'Framework/（平台仓；面内自带 `[workspace]` 根 manifest）',
-    changeChannel: '平台仓提交；ns 经 LINKS 源码依赖（只读，ADR D-045）',
-    guardGates: ['shared-face-annotation', 'face-dependency-closure', 'check-derived-copies'],
-    rollback: 'git revert 平台提交（ns 侧零副本）',
+    class: "A",
+    singleSource: "Framework/（平台仓；面内自带 `[workspace]` 根 manifest）",
+    changeChannel: "平台仓提交；ns 经 LINKS 源码依赖（只读，ADR D-045）",
+    guardGates: [
+      "shared-face-annotation",
+      "face-dependency-closure",
+      "check-derived-copies",
+    ],
+    rollback: "git revert 平台提交（ns 侧零副本）",
   },
   {
-    face: 'Meta',
+    face: "Meta",
     mounted: true,
     portalOnly: false,
-    class: 'A',
-    singleSource: 'Meta/（平台仓；面内自根 = `Meta/backend/Cargo.toml`）',
-    changeChannel: '平台仓提交；ns 侧用途**仅限**门禁取 `schema-info`/`meta-backend` 二进制（编译依赖面为禁，见 D-035 修订）',
-    guardGates: ['face-dependency-closure', 'ns-shared-surface-registry'],
-    rollback: 'git revert 平台提交',
+    class: "A",
+    singleSource: "Meta/（平台仓；面内自根 = `Meta/backend/Cargo.toml`）",
+    changeChannel:
+      "平台仓提交；ns 侧用途**仅限**门禁取 `schema-info`/`meta-backend` 二进制（编译依赖面为禁，见 D-035 修订）",
+    guardGates: ["face-dependency-closure", "ns-shared-surface-registry"],
+    rollback: "git revert 平台提交",
   },
   {
-    face: 'Gateway',
+    face: "Gateway",
     mounted: true,
     portalOnly: false,
-    class: 'A',
-    singleSource: 'Gateway/（平台仓；`host/` = 组合根模板单一来源）',
-    changeChannel: '平台仓提交；ns 仓实例化组合根后经 LINKS 使用框架 lib',
-    guardGates: ['shared-face-annotation', 'platform-ns-agnostic', 'ns-derived-consistency'],
-    rollback: 'git revert 平台提交 + 各 ns 重跑 `instantiate-ns-host.ts --check`',
+    class: "A",
+    singleSource: "Gateway/（平台仓；`host/` = 组合根模板单一来源）",
+    changeChannel: "平台仓提交；ns 仓实例化组合根后经 LINKS 使用框架 lib",
+    guardGates: [
+      "shared-face-annotation",
+      "platform-ns-agnostic",
+      "ns-derived-consistency",
+    ],
+    rollback:
+      "git revert 平台提交 + 各 ns 重跑 `instantiate-ns-host.ts --check`",
   },
   {
-    face: 'SSO',
+    face: "SSO",
     mounted: true,
     portalOnly: false,
-    class: 'A',
-    singleSource: 'SSO/（平台仓）',
-    changeChannel: '平台仓提交；ns 仓经 LINKS 消费（形态由 `Deploy/sso-mode.conf` 决定）',
-    guardGates: ['shared-face-annotation', 'ns-derived-consistency'],
-    rollback: 'git revert 平台提交',
+    class: "A",
+    singleSource: "SSO/（平台仓）",
+    changeChannel:
+      "平台仓提交；ns 仓经 LINKS 消费（形态由 `Deploy/sso-mode.conf` 决定）",
+    guardGates: ["shared-face-annotation", "ns-derived-consistency"],
+    rollback: "git revert 平台提交",
   },
   {
-    face: 'vendor',
+    face: "vendor",
     mounted: true,
     portalOnly: false,
-    class: 'A',
-    singleSource: 'vendor/（平台仓；根 `Cargo.toml` 的 `[patch.crates-io]` 引用）',
-    changeChannel: '平台仓提交；ns 仓经 LINKS 消费',
-    guardGates: ['repo-wide-gates'],
-    rollback: 'git revert 平台提交',
+    class: "A",
+    singleSource:
+      "vendor/（平台仓；根 `Cargo.toml` 的 `[patch.crates-io]` 引用）",
+    changeChannel: "平台仓提交；ns 仓经 LINKS 消费",
+    guardGates: ["repo-wide-gates"],
+    rollback: "git revert 平台提交",
   },
   {
-    face: 'OpenActivity',
+    face: "OpenActivity",
     mounted: true,
     portalOnly: true,
-    class: 'A',
-    singleSource: 'OpenActivity/（平台仓）',
-    changeChannel: '平台仓提交；**仅门户 ns** 经 LINKS 消费（判据 = `Open/Apps/<app>/app.json` 存在）',
-    guardGates: ['platform-ns-agnostic', 'ns-derived-consistency'],
-    rollback: 'git revert 平台提交',
+    class: "A",
+    singleSource: "OpenActivity/（平台仓）",
+    changeChannel:
+      "平台仓提交；**仅门户 ns** 经 LINKS 消费（判据 = `Open/Apps/<app>/app.json` 存在）",
+    guardGates: ["platform-ns-agnostic", "ns-derived-consistency"],
+    rollback: "git revert 平台提交",
   },
   {
-    face: '.husky',
+    face: ".husky",
     mounted: false,
     portalOnly: false,
-    class: 'A',
-    singleSource: '.husky/（平台仓薄壳 → `scripts/pre/`）',
-    changeChannel: '平台仓提交。**平台专有面**：MUST NOT 进 ns 仓 `LINKS`（ns 仓 hook 生效面 = `.alioth/hooks`）',
-    guardGates: ['gate-hook-wiring', 'shared-face-annotation'],
-    rollback: 'git revert 平台提交',
+    class: "A",
+    singleSource: ".husky/（平台仓薄壳 → `scripts/pre/`）",
+    changeChannel:
+      "平台仓提交。**平台专有面**：MUST NOT 进 ns 仓 `LINKS`（ns 仓 hook 生效面 = `.alioth/hooks`）",
+    guardGates: ["gate-hook-wiring", "shared-face-annotation"],
+    rollback: "git revert 平台提交",
   },
 ];
 
 /** ns 仓 `LINKS` 的期望面集（非门户 ns）；门户 ns 另加 `portalOnly` 面。 */
 export function facesMountedToNs(): string[] {
-  return FACE_REGISTRY.filter((r) => r.mounted && !r.portalOnly).map((r) => r.face);
+  return FACE_REGISTRY.filter((r) => r.mounted && !r.portalOnly).map(
+    (r) => r.face,
+  );
 }
 
 /** 仅门户 ns 挂载的面。 */
 export function portalFaces(): string[] {
-  return FACE_REGISTRY.filter((r) => r.mounted && r.portalOnly).map((r) => r.face);
+  return FACE_REGISTRY.filter((r) => r.mounted && r.portalOnly).map(
+    (r) => r.face,
+  );
 }
 
 /**
@@ -192,7 +229,8 @@ export function sharedFacePrefixes(): readonly string[] {
 /** 前缀 → 正则模式串（`scope` 与 checker 的 `RegExp` 构造共用）。 */
 export function sharedFacePatterns(): string[] {
   return sharedFacePrefixes().map(
-    (prefix) => `^${prefix.replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replace(/\//g, '\\/')}\\/`,
+    (prefix) =>
+      `^${prefix.replace(/[.*+?^${}()|[\]\\]/g, "\\$&").replace(/\//g, "\\/")}\\/`,
   );
 }
 
@@ -205,12 +243,17 @@ export function nsSlots(root: string): { rows: NsSlot[]; problems: string[] } {
   const rows: NsSlot[] = [];
   for (const slot of portSlotsFromPortsConf(root)) {
     if (slot.fe === null || slot.be === null || slot.sso === null) {
-      problems.push(`ns ${slot.ns} 的端口列非纯数字（表损坏）：${slot.fe}/${slot.be}/${slot.sso}`);
+      problems.push(
+        `ns ${slot.ns} 的端口列非纯数字（表损坏）：${slot.fe}/${slot.be}/${slot.sso}`,
+      );
       continue;
     }
     rows.push({ ns: slot.ns, fe: slot.fe, be: slot.be, sso: slot.sso });
   }
-  if (rows.length === 0) problems.push('Deploy/ports.conf 不可达或空表（判据面失效，MUST NOT 视作通过）');
+  if (rows.length === 0)
+    problems.push(
+      "Deploy/ports.conf 不可达或空表（判据面失效，MUST NOT 视作通过）",
+    );
   return { rows, problems };
 }
 
@@ -218,4 +261,3 @@ export function nsSlots(root: string): { rows: NsSlot[]; problems: string[] } {
 export function nsList(root: string): string[] {
   return nsSlots(root).rows.map((r) => r.ns);
 }
-

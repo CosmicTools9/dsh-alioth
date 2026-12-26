@@ -8,3 +8,5 @@ PROJECT_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 bash "${PROJECT_ROOT}/scripts/setup/fix-pnpm-native.sh" || echo '[fix-pnpm-native] 失败——pnpm 若报 SyntaxError 需手动跑该脚本'
 bash "${PROJECT_ROOT}/scripts/feedback/ensure-server.sh" || echo '[feedback] server 未启动——批注上报不可用（dev 继续）'
 bash "${PROJECT_ROOT}/scripts/ego/ensure-watcher.sh" || echo '[ego-watcher] 未启动——task space 自动回收不可用（dev 继续）'
+# OCR sidecar（门户保险识别）：路由级幂等确保（陈旧进程会被重启）；venv 缺失只告警
+bash "${PROJECT_ROOT}/scripts/ocr/ensure.sh" || echo '[ocr] sidecar 未就绪——保险识别不可用（dev 继续）'

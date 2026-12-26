@@ -38,6 +38,10 @@ async function sleepP(ms) {
 async function safeCdp(method, params = {}, timeout = 8000) {
   return withWatchdog(cdp(method, params), timeout, 'cdp ' + method + ' watchdog timeout');
 }
+// safeOpenTab: tab 创建与导航/求值同享有界语义；裸 openOrReuseTab 会把 warmup 卡在首个 CDP 步骤之前
+async function safeOpenTab(url, opts = { wait: true, timeout: 15 }, timeout = 20000) {
+  return withWatchdog(openOrReuseTab(url, opts), timeout, 'openOrReuseTab watchdog timeout');
+}
 // safeJs: 包住 ego 的 js() helper，watchdog 兜底；失败不抛，返回带 __safeJsError 的对象
 async function safeJs(expr, timeout = ${defaultJsTimeoutMs}) {
   try {
@@ -92,15 +96,51 @@ async function probeWithRetry(expr, attempts = 3) {
 }
 // waitReady: 轮询 #root 渲染就绪（与 visual-verify.ts 同谓词），每次调用有界
 async function waitReady(textCheck, { attempts = 240, interval = 250 } = {}) {
+  let lastSt = null;
+  let reason = null;
+  let consecutiveJsErrors = 0;
+  let ranAttempts = 0;
   for (let i = 0; i < attempts; i++) {
-    const st = await safeJs(\`(() => { const r = document.getElementById('root'); const b = document.getElementById('boot-skeleton'); const bootShowing = !!(b && !(b.classList.contains('removed') || getComputedStyle(b).display === 'none')); return { ready: !!(r && r.children.length > 0 && !bootShowing), rootChildren: r ? r.children.length : 0, bootShowing, text: document.body ? document.body.innerText.slice(0, 1500) : '' } })()\`);
-    if (st && st.__safeJsError) { await sleepP(interval); continue; }
+    ranAttempts = i + 1;
+    const st = await safeJs(\`(() => { const r = document.getElementById('root'); const b = document.getElementById('boot-skeleton'); const bootShowing = !!(b && !(b.classList.contains('removed') || getComputedStyle(b).display === 'none')); return { ready: !!(r && r.children.length > 0 && !bootShowing), hasRoot: !!r, rootChildren: r ? r.children.length : 0, docReady: document.readyState, bootShowing, text: document.body ? document.body.innerText.slice(0, 1500) : '' } })()\`, 4000);
+    if (st && st.__safeJsError) {
+      consecutiveJsErrors += 1;
+      if (consecutiveJsErrors >= 5) {
+        reason = 'page js() unresponsive: ' + String(st.__safeJsError).slice(0, 200);
+        return { ready: false, value: null, reason, lastRootChildren: null, attempts: ranAttempts };
+      }
+      await sleepP(interval);
+      continue;
+    }
+    consecutiveJsErrors = 0;
+    lastSt = st;
     if (st && st.ready && (!textCheck || (st.text && st.text.includes(textCheck)))) {
       return { ready: true, value: st, attempts: i + 1 };
     }
+    // 文档已加载完成仍缺 #root：10s 宽限期后提前给出精确诊断退出（避免 240 轮空转数分钟）
+    if (st && st.docReady === 'complete' && !st.hasRoot && i + 1 >= 40) {
+      reason = 'document complete but #root element is absent after 10s grace (prototype must mount into <div id="root">)';
+      break;
+    }
+    // 文档已加载完成 #root 持续为空且无 boot-skeleton：30s 上限提前报精确诊断
+    if (st && st.docReady === 'complete' && st.hasRoot && st.rootChildren === 0 && !st.bootShowing && i + 1 >= 120) {
+      reason = '#root exists but has no child elements after 30s (React root did not mount)';
+      break;
+    }
     await sleepP(interval);
   }
-  return { ready: false, value: null };
+  if (!reason) {
+    if (textCheck && lastSt && !lastSt.text.includes(textCheck)) {
+      reason = 'textCheck not matched in document body text';
+    } else if (lastSt && lastSt.bootShowing) {
+      reason = 'boot-skeleton still visible at timeout';
+    } else if (lastSt && !lastSt.hasRoot) {
+      reason = '#root element absent at timeout';
+    } else {
+      reason = '#root empty at timeout';
+    }
+  }
+  return { ready: false, value: null, reason, lastRootChildren: lastSt ? lastSt.rootChildren : null, attempts: ranAttempts };
 }
 // ═══ /preamble ═══`;
 }

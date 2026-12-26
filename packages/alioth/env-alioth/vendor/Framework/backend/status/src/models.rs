@@ -90,7 +90,7 @@ pub struct DamageReport {
     pub updated_at: Option<DateTime<Utc>>,
     pub deleted_at: Option<DateTime<Utc>>,
     #[sqlx(default)]
-    pub _refs: Option<Value>,
+    pub _refs: Option<crud::RefsJson>,
 }
 impl Identifiable for DamageReport {
     fn id(&self) -> i64 {
@@ -173,7 +173,7 @@ pub struct EventTracking {
     pub updated_at: Option<DateTime<Utc>>,
     pub deleted_at: Option<DateTime<Utc>>,
     #[sqlx(default)]
-    pub _refs: Option<Value>,
+    pub _refs: Option<crud::RefsJson>,
 }
 impl Identifiable for EventTracking {
     fn id(&self) -> i64 {

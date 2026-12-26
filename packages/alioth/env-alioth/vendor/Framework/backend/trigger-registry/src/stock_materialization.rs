@@ -45,10 +45,17 @@
 //! 仅统计 rr_storage.qk_period 覆盖 now() 的生效关系行
 //! ```
 
-use rust_decimal::prelude::FromPrimitive;
+use common::sql_dispatch::{DynamicSql, Ident, SqlPart};
+use runtime_contract::refinement::{
+    BalanceTransition, MaterializationCertificate, RollupCertificate,
+    StocktakeCalibrationCertificate, StocktakeCertificate,
+};
+use rust_decimal::prelude::{FromPrimitive, ToPrimitive};
+use rust_decimal::Decimal;
 use serde_json::Value;
 use sqlx::PgPool;
 use std::collections::HashMap;
+use std::future::Future;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 // ============================================
@@ -61,7 +68,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 /// - 基表 `zc_id_production_rr_storage`（ref_left→production_id / ref_right→storage_id）
 /// - `qk_qty` 标量 JOIN `zc_id_scal-common.mark` 取真值（物化列 qty = 实际库存）
 /// - `qk_p_capacity` 标量 JOIN `zc_id_scal-common.mark` 取真值（物化列 capacity = 品容）
-/// - `sk_unit` 直出 unit
+/// - 物化列 `qty/capacity/...` 由标量行解析；`unit_pricing`（**计价单位**）直出模型列 **`sk_unit-pricing`**
+///   （因子 `unit-pricing` → `zc_id_unit-pricing`；legacy `sk_unit` 非本关系声明面）
 /// - LATERAL 最近盘点（`zc_id_deta-counting` 实盘截止值 last_counted_qty / variance）
 /// - 过滤 deleted_at + qk_period 时空伴随（`zc_id_segm-date` 生效期覆盖 now()）
 /// - 物化为快照（REFRESH 时点求值）；读侧 StockStat 仍实时 JOIN（视图为可选读优化载体）
@@ -81,7 +89,9 @@ pub const MV_INVENTORY_DDL: &[&str] = &[
             COALESCE(vm.mark, 0) AS v_qty,
             COALESCE(am.mark, 0) AS amount,
             COALESCE(cap.mark, 0) AS capacity,
-            r.sk_unit AS unit,
+            -- 计价单位 = 模型因子 `unit-pricing`（local_key `sk_unit-pricing` → `zc_id_unit-pricing`）。
+            -- 列名含连字符 ⇒ MUST 双引号；legacy `sk_unit`（unit-common）不是本关系的模型声明面。
+            r."sk_unit-pricing" AS unit_pricing,
             cnt.counted_mark AS last_counted_qty,
             (cnt.counted_mark - COALESCE(sm.mark, 0)) AS variance,
             r.created_at,
@@ -151,6 +161,108 @@ pub const MV_TITLE_OWNERSHIP_DDL: &[&str] = &[
     r#"CREATE INDEX IF NOT EXISTS idx_mv_title_ownership_prod
        ON isahl.mv_title_ownership (production_id)"#,
 ];
+
+/// 物化视图**声明列**（与上方 DDL SELECT 别名逐字同源）。
+///
+/// 三面同轴校验（门禁 `scripts/check/check-view-declaration-consistency.ts`）：
+/// **DDL 文本 ↔ 本常量 ↔ 库内列**——任一不一致即漂移；运行期 `ensure_*` 以本常量判就绪，
+/// 失配即 DROP（CASCADE）后按 DDL 重建（「及时修正视图 DDL」的落地通道）。
+pub const MV_INVENTORY_COLUMNS: &[&str] = &[
+    "id",
+    "production_id",
+    "storage_id",
+    "qty",
+    "w_qty",
+    "v_qty",
+    "amount",
+    "capacity",
+    "unit_pricing",
+    "last_counted_qty",
+    "variance",
+    "created_at",
+    "updated_at",
+];
+
+/// `mv_inventory` 声明读取的**基表源列**（模型同步面）。
+///
+/// 模型未同步到本库时基表可能缺列（2026-10-20 实证：`sk_unit-pricing` 已入
+/// `isahl_meta.meta_fields`，ns 库未下发）——自愈 MUST 先探测，缺列即降级
+/// （warn + Ok，不阻断启动、不动既有视图；模型同步后下次自愈自动升级）。
+pub const MV_INVENTORY_BASE_COLUMNS: &[&str] = &[
+    "id",
+    "ref_left",
+    "ref_right",
+    "qk_qty",
+    "qk_w_qty",
+    "qk_v_qty",
+    "qk_amount",
+    "qk_p_capacity",
+    "qk_period",
+    "sk_unit-pricing",
+    "deleted_at",
+    "created_at",
+    "updated_at",
+];
+
+/// `mv_title_ownership` 声明列（同上语义）。
+pub const MV_TITLE_OWNERSHIP_COLUMNS: &[&str] = &[
+    "subject_id",
+    "production_id",
+    "income_total",
+    "outgo_total",
+    "net_qty",
+    "voucher_count",
+    "first_voucher_at",
+    "last_voucher_at",
+];
+
+/// 库内视图列集与声明完全一致（列名 + 顺序；缺失/多余/改名均 false）。
+async fn matview_matches_declared<'e, E>(
+    ex: E,
+    view: &str,
+    expected: &[&str],
+) -> Result<bool, String>
+where
+    E: sqlx::Executor<'e, Database = sqlx::Postgres>,
+{
+    let actual: Vec<String> = sqlx::query_scalar(
+        "SELECT a.attname::text FROM pg_attribute a \
+         JOIN pg_class c ON c.oid = a.attrelid \
+         JOIN pg_namespace n ON n.oid = c.relnamespace \
+         WHERE n.nspname = 'isahl' AND c.relname = $1 AND a.attnum > 0 AND NOT a.attisdropped \
+         ORDER BY a.attnum",
+    )
+    .bind(view)
+    .fetch_all(ex)
+    .await
+    .map_err(|e| format!("{view} 列校验失败: {e}"))?;
+    Ok(actual.len() == expected.len()
+        && actual
+            .iter()
+            .zip(expected.iter())
+            .all(|(a, b)| a.as_str() == *b))
+}
+
+/// `isahl."zc_id_production_rr_storage"` 缺哪些[`MV_INVENTORY_BASE_COLUMNS`]（按声明顺序）。
+///
+/// 空 Vec = 声明源列齐全；非空 = 模型未同步到本库的降级态（调用方 MUST 降级而非报错）。
+pub async fn mv_inventory_missing_base_columns(pool: &PgPool) -> Result<Vec<String>, String> {
+    let actual: Vec<String> = sqlx::query_scalar(
+        "SELECT a.attname::text FROM pg_attribute a \
+         JOIN pg_class c ON c.oid = a.attrelid \
+         JOIN pg_namespace n ON n.oid = c.relnamespace \
+         WHERE n.nspname = 'isahl' AND c.relname = 'zc_id_production_rr_storage' \
+           AND a.attnum > 0 AND NOT a.attisdropped",
+    )
+    .fetch_all(pool)
+    .await
+    .map_err(|e| format!("mv_inventory 基表列探测失败: {e}"))?;
+    Ok(MV_INVENTORY_BASE_COLUMNS
+        .iter()
+        .filter(|col| !actual.iter().any(|a| a == *col))
+        .map(|col| (*col).to_string())
+        .collect())
+}
 
 /// 凭证「物」（交易对象 = 货）列的库内实际列名——物权写径与视图自愈共用，保证读/写同列。
 ///
@@ -270,7 +382,7 @@ pub async fn is_currently_nested_excl(
 pub async fn ensure_stock_row(pool: &PgPool, prod: i64, storage: i64) -> Result<i64, String> {
     let rel: Option<(i64, Option<i64>)> = sqlx::query_as(
         r#"SELECT id, qk_qty FROM isahl."zc_id_production_rr_storage"
-           WHERE ref_left = $1 AND ref_right = $2 AND deleted_at IS NULL
+           WHERE ref_left = $1 AND ref_right IS NOT DISTINCT FROM $2 AND deleted_at IS NULL
            FOR UPDATE"#,
     )
     .bind(prod)
@@ -353,7 +465,7 @@ pub async fn stock_mark(pool: &PgPool, prod: i64, storage: i64) -> Result<f64, S
         r#"SELECT CAST(COALESCE(sm.mark, 0) AS float8)
            FROM isahl."zc_id_production_rr_storage" r
            LEFT JOIN isahl."zc_id_scal-common" sm ON sm.id = r.qk_qty
-           WHERE r.ref_left = $1 AND r.ref_right = $2 AND r.deleted_at IS NULL"#,
+           WHERE r.ref_left = $1 AND r.ref_right IS NOT DISTINCT FROM $2 AND r.deleted_at IS NULL"#,
     )
     .bind(prod)
     .bind(storage)
@@ -455,62 +567,11 @@ pub async fn apply_voucher(
     old: Option<&HashMap<String, Value>>,
     new: Option<&HashMap<String, Value>>,
 ) -> Result<(), String> {
-    if let Some(old) = old {
-        if let Some(prod) = get_title_id(old) {
-            // qk_income/qk_outgo/qk_qty 为标量引用（bigint 存标量 ID）——读真值
-            let income = match get_id(old, "qk_income").or_else(|| get_id(old, "qk_qty")) {
-                Some(sid) => scalar_mark(pool, sid).await?,
-                None => 0.0,
-            };
-            let outgo = match get_id(old, "qk_outgo").or_else(|| get_id(old, "qk_qty")) {
-                Some(sid) => scalar_mark(pool, sid).await?,
-                None => 0.0,
-            };
-            if let Some(obj) = get_id(old, "fk_obj-storage") {
-                apply_stock_delta(pool, prod, obj, -income).await?;
-            }
-            if let Some(subj) = get_id(old, "fk_subj-storage") {
-                apply_stock_delta(pool, prod, subj, outgo).await?;
-            }
-        }
-    }
-    if let Some(new) = new {
-        if let Some(prod) = get_title_id(new) {
-            let income = match get_id(new, "qk_income").or_else(|| get_id(new, "qk_qty")) {
-                Some(sid) => scalar_mark(pool, sid).await?,
-                None => 0.0,
-            };
-            let outgo = match get_id(new, "qk_outgo").or_else(|| get_id(new, "qk_qty")) {
-                Some(sid) => scalar_mark(pool, sid).await?,
-                None => 0.0,
-            };
-            if let Some(obj) = get_id(new, "fk_obj-storage") {
-                apply_stock_delta(pool, prod, obj, income).await?;
-            }
-            if let Some(subj) = get_id(new, "fk_subj-storage") {
-                apply_stock_delta(pool, prod, subj, -outgo).await?;
-            }
-            // 余额链回填（凭证通用逻辑：qk_pre_balance=期初余额（事实发生前），
-            // qk_balance=期末余额（事实发生后）；主储元 = 入库位（obj）优先，否则出库位（subj）。
-            // qk_* 为标量引用——创建标量行（mark=余额值）并回填其 ID。
-            // 期初余额语义（账本）：链起点（该 prod+storage 无前置凭证）期初=0；
-            // 非首笔 before = after − income + outgo（反推=前笔期末）。
-            if let Some(id) = get_id(new, "id") {
-                let main = get_id(new, "fk_obj-storage").or_else(|| get_id(new, "fk_subj-storage"));
-                if let Some(storage) = main {
-                    let after = stock_mark(pool, prod, storage).await?;
-                    // fix-wz-capacity-calculation：余额回填表感知（sto/com/tsp/slf 四族）
-                    let mut conn = pool
-                        .acquire()
-                        .await
-                        .map_err(|e| format!("balance backfill acquire: {e}"))?;
-                    backfill_voucher_balance_tx(&mut conn, prod, storage, id, income, outgo, after)
-                        .await?;
-                }
-            }
-        }
-    }
-    Ok(())
+    let mut conn = pool
+        .acquire()
+        .await
+        .map_err(|e| format!("apply voucher acquire: {e}"))?;
+    apply_voucher_tx(&mut conn, old, new).await
 }
 
 // ═══════════════════════════════════════════════════════
@@ -561,7 +622,7 @@ pub struct StockDimSql {
     insert_scalar: &'static str,
     backfill_rel: &'static str,
     add_delta: &'static str,
-    mark: &'static str,
+    mark_decimal: &'static str,
 }
 
 macro_rules! stock_dim_sql {
@@ -572,7 +633,7 @@ macro_rules! stock_dim_sql {
                 "SELECT id, ",
                 $col,
                 " FROM isahl.\"zc_id_production_rr_storage\" \
-                 WHERE ref_left = $1 AND ref_right = $2 AND deleted_at IS NULL FOR UPDATE"
+                 WHERE ref_left = $1 AND ref_right IS NOT DISTINCT FROM $2 AND deleted_at IS NULL FOR UPDATE"
             ),
             insert_scalar: concat!(
                 "INSERT INTO isahl.\"",
@@ -584,20 +645,16 @@ macro_rules! stock_dim_sql {
                 $col,
                 " = $1 WHERE id = $2"
             ),
-            add_delta: concat!(
-                "UPDATE isahl.\"",
-                $scal_table,
-                "\" SET mark = COALESCE(mark, 0) + $1 WHERE id = $2"
-            ),
-            mark: concat!(
-                "SELECT CAST(COALESCE(sm.mark, 0) AS float8) \
+            // 更新/读取走父表 `zc_id_scale`：PG 继承 UPDATE 父表覆盖全部子叶，亦覆盖历史直插父表行；
+            // 子表-only UPDATE 对父表直插行影响 0 行且不报错（2026-12-20 实测）。
+            add_delta: "UPDATE isahl.\"zc_id_scale\" SET mark = COALESCE(mark, 0) + $1 WHERE id = $2",
+            mark_decimal: concat!(
+                "SELECT COALESCE(sm.mark, 0) \
                  FROM isahl.\"zc_id_production_rr_storage\" r \
-                 LEFT JOIN isahl.\"",
-                $scal_table,
-                "\" sm ON sm.id = r.",
+                 LEFT JOIN isahl.\"zc_id_scale\" sm ON sm.id = r.",
                 $col,
                 " \
-                 WHERE r.ref_left = $1 AND r.ref_right = $2 AND r.deleted_at IS NULL"
+                 WHERE r.ref_left = $1 AND r.ref_right IS NOT DISTINCT FROM $2 AND r.deleted_at IS NULL"
             ),
         }
     };
@@ -645,6 +702,19 @@ pub async fn ensure_stock_row_dim_tx(
     storage: i64,
     dim: StockDim,
 ) -> Result<i64, String> {
+    Ok(ensure_stock_row_dim_tx_opt(conn, prod, Some(storage), dim)
+        .await?
+        .1)
+}
+
+/// 事务版（可空储元）：NULL = 未分配桶（`IS NOT DISTINCT FROM` 寻址）。
+/// 返回 `(关系行 id, 标量行 id)`——关系行供调用方回写有效期/计价单位。
+pub async fn ensure_stock_row_dim_tx_opt(
+    conn: &mut sqlx::PgConnection,
+    prod: i64,
+    storage: Option<i64>,
+    dim: StockDim,
+) -> Result<(i64, i64), String> {
     let dim_sql = dim.sql();
     let rel: Option<(i64, Option<i64>)> = sqlx::query_as(dim_sql.select_rel)
         .bind(prod)
@@ -673,7 +743,19 @@ pub async fn ensure_stock_row_dim_tx(
     };
 
     if let Some(sid) = scalar_id {
-        return Ok(sid);
+        // 历史/异常数据可能留下悬空标量引用（qk_* 非空但 zc_id_scale 无对应行）：
+        // 不能直接把 0 行更新当作成功（apply_stock_delta 会静默不动物化），
+        // 判定不存在则新建叶标量并回填关系行。
+        let scalar_exists: bool = sqlx::query_scalar(
+            r#"SELECT EXISTS (SELECT 1 FROM isahl."zc_id_scale" WHERE id = $1)"#,
+        )
+        .bind(sid)
+        .fetch_one(&mut *conn)
+        .await
+        .map_err(|e| format!("probe scalar dim tx: {}", e))?;
+        if scalar_exists {
+            return Ok((rel_id, sid));
+        }
     }
 
     let sid: i64 = sqlx::query_scalar(dim_sql.insert_scalar)
@@ -688,7 +770,7 @@ pub async fn ensure_stock_row_dim_tx(
         .await
         .map_err(|e| format!("backfill scalar dim tx: {}", e))?;
 
-    Ok(sid)
+    Ok((rel_id, sid))
 }
 
 /// 事务版：确保 (产品, 储元) 的 rr_storage 行 + 计数（qk_qty）标量行存在，返回标量行 id
@@ -709,21 +791,55 @@ pub async fn apply_stock_delta_dim_tx(
     dim: StockDim,
     delta: f64,
 ) -> Result<(), String> {
-    if delta == 0.0 {
+    apply_stock_delta_dim_tx_opt(conn, prod, Some(storage), dim, delta).await
+}
+
+/// 事务版（可空储元）：NULL = 未分配桶，不参与祖先链传播。
+pub async fn apply_stock_delta_dim_tx_opt(
+    conn: &mut sqlx::PgConnection,
+    prod: i64,
+    storage: Option<i64>,
+    dim: StockDim,
+    delta: f64,
+) -> Result<(), String> {
+    let delta =
+        Decimal::from_f64(delta).ok_or_else(|| "apply delta dim tx: delta 非有限".to_owned())?;
+    apply_stock_delta_dim_decimal_tx_opt(conn, prod, storage, dim, delta).await
+}
+
+pub async fn apply_stock_delta_dim_decimal_tx_opt(
+    conn: &mut sqlx::PgConnection,
+    prod: i64,
+    storage: Option<i64>,
+    dim: StockDim,
+    delta: Decimal,
+) -> Result<(), String> {
+    if delta.is_zero() {
         return Ok(());
     }
-    let mut targets = vec![storage];
-    targets.extend(storage_ancestors_tx(conn, storage).await?);
+    let mut targets: Vec<Option<i64>> = vec![storage];
+    if let Some(child) = storage {
+        targets.extend(
+            storage_ancestors_tx(conn, child)
+                .await?
+                .into_iter()
+                .map(Some),
+        );
+    }
 
     let dim_sql = dim.sql();
     for s in targets {
-        let sid = ensure_stock_row_dim_tx(conn, prod, s, dim).await?;
-        sqlx::query(dim_sql.add_delta)
-            .bind(rust_decimal::Decimal::from_f64(delta).unwrap_or_default())
+        let sid = ensure_stock_row_dim_tx_opt(conn, prod, s, dim).await?.1;
+        let affected = sqlx::query(dim_sql.add_delta)
+            .bind(delta)
             .bind(sid)
             .execute(&mut *conn)
             .await
-            .map_err(|e| format!("apply delta dim tx: {}", e))?;
+            .map_err(|e| format!("apply delta dim tx: {}", e))?
+            .rows_affected();
+        if affected == 0 {
+            return Err(format!("apply delta dim tx: 标量行不存在 id={sid}"));
+        }
     }
     Ok(())
 }
@@ -738,6 +854,15 @@ pub async fn apply_stock_delta_tx(
     apply_stock_delta_dim_tx(conn, prod, storage, StockDim::Qty, delta).await
 }
 
+async fn apply_stock_delta_decimal_tx(
+    conn: &mut sqlx::PgConnection,
+    prod: i64,
+    storage: i64,
+    delta: Decimal,
+) -> Result<(), String> {
+    apply_stock_delta_dim_decimal_tx_opt(conn, prod, Some(storage), StockDim::Qty, delta).await
+}
+
 /// 事务版：当前物化 mark：(产品, 储元, 计量维度)
 pub async fn stock_mark_dim_tx(
     conn: &mut sqlx::PgConnection,
@@ -745,14 +870,36 @@ pub async fn stock_mark_dim_tx(
     storage: i64,
     dim: StockDim,
 ) -> Result<f64, String> {
-    let sql = dim.sql().mark;
-    let mark: Option<f64> = sqlx::query_scalar(sql)
+    stock_mark_dim_tx_opt(conn, prod, Some(storage), dim).await
+}
+
+/// 事务版（可空储元）：NULL = 未分配桶。
+pub async fn stock_mark_dim_tx_opt(
+    conn: &mut sqlx::PgConnection,
+    prod: i64,
+    storage: Option<i64>,
+    dim: StockDim,
+) -> Result<f64, String> {
+    stock_mark_decimal_dim_tx_opt(conn, prod, storage, dim)
+        .await?
+        .to_f64()
+        .ok_or_else(|| "stock_mark_dim_tx: 数值超出 f64 表示范围".to_owned())
+}
+
+/// Decimal 多计量读取：与写入共用 StockDim 静态映射，不经 float8。
+pub async fn stock_mark_decimal_dim_tx_opt(
+    conn: &mut sqlx::PgConnection,
+    prod: i64,
+    storage: Option<i64>,
+    dim: StockDim,
+) -> Result<Decimal, String> {
+    let mark: Option<Option<Decimal>> = sqlx::query_scalar(dim.sql().mark_decimal)
         .bind(prod)
         .bind(storage)
         .fetch_optional(&mut *conn)
         .await
-        .map_err(|e| format!("stock_mark_dim_tx: {}", e))?;
-    Ok(mark.unwrap_or(0.0))
+        .map_err(|e| format!("stock_mark_decimal_dim_tx: {e}"))?;
+    Ok(mark.flatten().unwrap_or_default())
 }
 
 /// 事务版：当前物化 mark：(产品, 储元) 计数维度（单计量兼容入口）
@@ -764,20 +911,56 @@ pub async fn stock_mark_tx(
     stock_mark_dim_tx(conn, prod, storage, StockDim::Qty).await
 }
 
-/// 事务版：读标量行真值（mark）——同 scalar_mark，经父表 zc_id_scale 解析
-async fn scalar_mark_tx(conn: &mut sqlx::PgConnection, scalar_id: i64) -> Result<f64, String> {
-    let mark: Option<f64> = sqlx::query_scalar(
-        r#"SELECT CAST(COALESCE(mark, 0) AS float8) FROM isahl."zc_id_scale" WHERE id = $1"#,
+async fn stock_mark_decimal_tx(
+    conn: &mut sqlx::PgConnection,
+    prod: i64,
+    storage: i64,
+) -> Result<Decimal, String> {
+    let mark: Option<Decimal> = sqlx::query_scalar(
+        r#"SELECT COALESCE(sm.mark, 0)
+           FROM isahl."zc_id_production_rr_storage" r
+           LEFT JOIN isahl."zc_id_scale" sm ON sm.id = r.qk_qty
+           WHERE r.ref_left = $1 AND r.ref_right = $2 AND r.deleted_at IS NULL"#,
     )
-    .bind(scalar_id)
+    .bind(prod)
+    .bind(storage)
     .fetch_optional(&mut *conn)
     .await
-    .map_err(|e| format!("scalar_mark_tx: {}", e))?;
-    Ok(mark.unwrap_or(0.0))
+    .map_err(|e| format!("stock_mark_decimal_tx: {e}"))?;
+    Ok(mark.unwrap_or_default())
+}
+
+/// 已引用标量必须存在且 mark 非 NULL；只有未引用的可选腿才由调用方解释为零。
+async fn scalar_mark_decimal_tx(
+    conn: &mut sqlx::PgConnection,
+    scalar_id: i64,
+) -> Result<Decimal, String> {
+    let mark: Option<Option<Decimal>> =
+        sqlx::query_scalar(r#"SELECT mark FROM isahl."zc_id_scale" WHERE id = $1"#)
+            .bind(scalar_id)
+            .fetch_optional(&mut *conn)
+            .await
+            .map_err(|e| format!("scalar_mark_decimal_tx: {e}"))?;
+    match mark {
+        Some(Some(mark)) => Ok(mark),
+        Some(None) => Err(format!(
+            "scalar_mark_decimal_tx: mark 为 NULL id={scalar_id}"
+        )),
+        None => Err(format!(
+            "scalar_mark_decimal_tx: 标量行不存在 id={scalar_id}"
+        )),
+    }
+}
+
+async fn scalar_mark_tx(conn: &mut sqlx::PgConnection, scalar_id: i64) -> Result<f64, String> {
+    scalar_mark_decimal_tx(conn, scalar_id)
+        .await?
+        .to_f64()
+        .ok_or_else(|| format!("scalar_mark_tx: 数值超出 f64 表示范围 id={scalar_id}"))
 }
 
 /// 事务版：确保数值对应的标量行存在（find_or_create by mark），返回标量 ID
-async fn ensure_scalar_tx(conn: &mut sqlx::PgConnection, value: f64) -> Result<i64, String> {
+async fn ensure_scalar_tx(conn: &mut sqlx::PgConnection, value: Decimal) -> Result<i64, String> {
     let existing: Option<i64> = sqlx::query_scalar(
         r#"SELECT id FROM isahl."zc_id_scal-common" WHERE mark = $1 ORDER BY id LIMIT 1"#,
     )
@@ -808,44 +991,52 @@ pub async fn apply_voucher_tx(
     if let Some(old) = old {
         if let Some(prod) = get_title_id(old) {
             let income = match get_id(old, "qk_income").or_else(|| get_id(old, "qk_qty")) {
-                Some(sid) => scalar_mark_tx(conn, sid).await?,
-                None => 0.0,
+                Some(sid) => scalar_mark_decimal_tx(conn, sid).await?,
+                None => Decimal::ZERO,
             };
             let outgo = match get_id(old, "qk_outgo").or_else(|| get_id(old, "qk_qty")) {
-                Some(sid) => scalar_mark_tx(conn, sid).await?,
-                None => 0.0,
+                Some(sid) => scalar_mark_decimal_tx(conn, sid).await?,
+                None => Decimal::ZERO,
             };
             if let Some(obj) = get_id(old, "fk_obj-storage") {
-                apply_stock_delta_tx(conn, prod, obj, -income).await?;
+                apply_stock_delta_decimal_tx(conn, prod, obj, -income).await?;
             }
             if let Some(subj) = get_id(old, "fk_subj-storage") {
-                apply_stock_delta_tx(conn, prod, subj, outgo).await?;
+                apply_stock_delta_decimal_tx(conn, prod, subj, outgo).await?;
             }
         }
     }
     if let Some(new) = new {
         if let Some(prod) = get_title_id(new) {
             let income = match get_id(new, "qk_income").or_else(|| get_id(new, "qk_qty")) {
-                Some(sid) => scalar_mark_tx(conn, sid).await?,
-                None => 0.0,
+                Some(sid) => scalar_mark_decimal_tx(conn, sid).await?,
+                None => Decimal::ZERO,
             };
             let outgo = match get_id(new, "qk_outgo").or_else(|| get_id(new, "qk_qty")) {
-                Some(sid) => scalar_mark_tx(conn, sid).await?,
-                None => 0.0,
+                Some(sid) => scalar_mark_decimal_tx(conn, sid).await?,
+                None => Decimal::ZERO,
             };
-            if let Some(obj) = get_id(new, "fk_obj-storage") {
-                apply_stock_delta_tx(conn, prod, obj, income).await?;
+            let obj_storage = get_id(new, "fk_obj-storage");
+            let subj_storage = get_id(new, "fk_subj-storage");
+            if let Some(obj) = obj_storage {
+                apply_stock_delta_decimal_tx(conn, prod, obj, income).await?;
             }
-            if let Some(subj) = get_id(new, "fk_subj-storage") {
-                apply_stock_delta_tx(conn, prod, subj, -outgo).await?;
+            if let Some(subj) = subj_storage {
+                apply_stock_delta_decimal_tx(conn, prod, subj, -outgo).await?;
             }
             if let Some(id) = get_id(new, "id") {
-                let main = get_id(new, "fk_obj-storage").or_else(|| get_id(new, "fk_subj-storage"));
+                let main = obj_storage.or(subj_storage);
                 if let Some(storage) = main {
-                    let after = stock_mark_tx(conn, prod, storage).await?;
-                    // fix-wz-capacity-calculation：余额回填表感知（sto/com/tsp/slf 四族）
-                    backfill_voucher_balance_tx(conn, prod, storage, id, income, outgo, after)
-                        .await?;
+                    let after = stock_mark_decimal_tx(conn, prod, storage).await?;
+                    backfill_voucher_balance_decimal_leg_tx(
+                        conn,
+                        id,
+                        income,
+                        outgo,
+                        after,
+                        VoucherBalanceLeg::for_storages(obj_storage, subj_storage),
+                    )
+                    .await?;
                 }
             }
         }
@@ -911,6 +1102,7 @@ const VOUCHER_FAMILIES: &[VoucherFamilySql] = &[
     voucher_family_sql!("zc_id_stat-com-voucher"),
     voucher_family_sql!("zc_id_stat-tsp-voucher"),
     voucher_family_sql!("zc_id_stat-slf-voucher"),
+    voucher_family_sql!("zc_id_stat-whs-voucher"),
 ];
 
 /// 缺省族（探测未命中 / 调用方未传 id 时的既有回落口径 = sto）
@@ -936,28 +1128,98 @@ async fn voucher_balance_table_tx(
     Ok(None)
 }
 
+#[derive(Debug, Clone, Copy)]
+enum VoucherBalanceLeg {
+    Net,
+    Income,
+    Outgo,
+}
+
+impl VoucherBalanceLeg {
+    fn for_storages(obj: Option<i64>, subj: Option<i64>) -> Self {
+        match (obj, subj) {
+            (Some(obj), Some(subj)) if obj == subj => Self::Net,
+            (Some(_), _) => Self::Income,
+            (None, Some(_)) => Self::Outgo,
+            (None, None) => Self::Net,
+        }
+    }
+
+    fn effective_amounts(self, income: Decimal, outgo: Decimal) -> (Decimal, Decimal) {
+        match self {
+            Self::Net => (income, outgo),
+            Self::Income => (income, Decimal::ZERO),
+            Self::Outgo => (Decimal::ZERO, outgo),
+        }
+    }
+}
+
 /// 余额链回填（表感知）：qk_pre_balance/qk_balance 写回凭证所在表；链首判定同表。
-/// 期初余额语义（账本）：链起点（该 prod+storage 无前置凭证）期初=0；
-/// 非首笔 before = after − income + outgo（反推=前笔期末）。
-async fn backfill_voucher_balance_tx(
+/// 公开兼容入口按单账户净额 before = after − income + outgo 反推；
+/// 双边写径使用内部腿感知入口，避免目标储元重复扣减来源储元的 outgo。
+///
+/// 公开给平台 position module 复用：调用方已算好 `after` 与进出量，本函数只做
+/// 族探测 + 标量行创建 + 回写。族不在 [`VOUCHER_FAMILIES`] 内 ⇒ 诚实跳过。
+pub async fn backfill_voucher_balance_tx(
     conn: &mut sqlx::PgConnection,
-    _prod: i64,
-    _storage: i64,
     voucher_id: i64,
     income: f64,
     outgo: f64,
     after: f64,
 ) -> Result<(), String> {
+    let transition = BalanceTransition::try_from_after_f64(after, income, outgo)
+        .map_err(|e| format!("balance backfill tx: {e}"))?;
+    persist_balance_transition_tx(conn, voucher_id, transition).await
+}
+
+/// Decimal 原生余额回填入口（与旧 f64 入口同语义，单账户净额 `Net` 腿）：
+/// 调用方已用 `Decimal` 算好 `after` 与进出量，避免经 f64 舍入/精度损失。
+pub async fn backfill_voucher_balance_decimal_tx(
+    conn: &mut sqlx::PgConnection,
+    voucher_id: i64,
+    income: Decimal,
+    outgo: Decimal,
+    after: Decimal,
+) -> Result<(), String> {
+    backfill_voucher_balance_decimal_leg_tx(
+        conn,
+        voucher_id,
+        income,
+        outgo,
+        after,
+        VoucherBalanceLeg::Net,
+    )
+    .await
+}
+
+async fn backfill_voucher_balance_decimal_leg_tx(
+    conn: &mut sqlx::PgConnection,
+    voucher_id: i64,
+    income: Decimal,
+    outgo: Decimal,
+    after: Decimal,
+    leg: VoucherBalanceLeg,
+) -> Result<(), String> {
+    let (income, outgo) = leg.effective_amounts(income, outgo);
+    let transition = BalanceTransition::try_from_after(after, income, outgo)
+        .ok_or_else(|| "balance backfill tx: Decimal 溢出".to_string())?;
+    persist_balance_transition_tx(conn, voucher_id, transition).await
+}
+
+async fn persist_balance_transition_tx(
+    conn: &mut sqlx::PgConnection,
+    voucher_id: i64,
+    transition: BalanceTransition,
+) -> Result<(), String> {
     let Some(fam) = voucher_balance_table_tx(conn, voucher_id).await? else {
-        return Ok(()); // 凭证 id 不在四族表——诚实跳过，不伪造余额
+        return Ok(()); // 凭证 id 不在族表——诚实跳过，不伪造余额
     };
     // fix-wz-capacity-concurrency：期初统一反推 before = after − income + outgo——
     // 原「链起点期初=0」是纯凭证世界（库存从 0 起链）的约定；容量池存在未凭证化
     // 基线（种子/手工上架）时首个凭证期初被错记为 0（pre/bal 对内部不一致）。
-    // 反推式在两种情形下均正确：空基线时 after−delta 与 0 分支同值。
-    let before = after - income + outgo;
-    let pre_id = ensure_scalar_tx(conn, before).await?;
-    let bal_id = ensure_scalar_tx(conn, after).await?;
+    // 证书计算使用 Decimal，非有限 f64 不得经 unwrap_or_default 静默变为零。
+    let pre_id = ensure_scalar_tx(conn, transition.before).await?;
+    let bal_id = ensure_scalar_tx(conn, transition.after).await?;
     sqlx::query(fam.backfill)
         .bind(pre_id)
         .bind(bal_id)
@@ -966,6 +1228,331 @@ async fn backfill_voucher_balance_tx(
         .await
         .map_err(|e| format!("balance backfill tx: {e}"))?;
     Ok(())
+}
+
+fn voucher_materialization_recompute_sql(title_col: &str) -> Result<DynamicSql, String> {
+    let title_ident = Ident::parse(title_col).map_err(|e| format!("voucher title column: {e}"))?;
+    DynamicSql::build(
+        r#"SELECT COALESCE(SUM(
+             CASE WHEN v."fk_obj-storage" = $2 THEN COALESCE(im.mark, 0) ELSE 0 END
+             - CASE WHEN v."fk_subj-storage" = $2 THEN COALESCE(om.mark, 0) ELSE 0 END
+           ), 0),
+           COUNT(*) FILTER (
+             WHERE (v."fk_obj-storage" = $2
+                    AND COALESCE(v.qk_income, v.qk_qty) IS NOT NULL
+                    AND (im.id IS NULL OR im.mark IS NULL))
+                OR (v."fk_subj-storage" = $2
+                    AND COALESCE(v.qk_outgo, v.qk_qty) IS NOT NULL
+                    AND (om.id IS NULL OR om.mark IS NULL))
+           )
+           FROM isahl."zc_id_stat-sto-voucher" v
+           LEFT JOIN isahl."zc_id_scale" im ON im.id = COALESCE(v.qk_income, v.qk_qty)
+           LEFT JOIN isahl."zc_id_scale" om ON om.id = COALESCE(v.qk_outgo, v.qk_qty)
+           WHERE v.{} = $1 AND v.deleted_at IS NULL"#,
+        &[SqlPart::Ident(title_ident)],
+    )
+    .map_err(|e| format!("voucher materialization audit: 构造重算 SQL 失败: {e}"))
+}
+
+async fn materialized_qty_decimal_tx(
+    conn: &mut sqlx::PgConnection,
+    prod: i64,
+    storage: i64,
+) -> Result<Decimal, String> {
+    let materialized: Option<(Option<i64>, Option<Decimal>)> = sqlx::query_as(
+        r#"SELECT r.qk_qty, sm.mark
+           FROM isahl."zc_id_production_rr_storage" r
+           LEFT JOIN isahl."zc_id_scale" sm ON sm.id = r.qk_qty
+           WHERE r.ref_left = $1 AND r.ref_right = $2 AND r.deleted_at IS NULL"#,
+    )
+    .bind(prod)
+    .bind(storage)
+    .fetch_optional(&mut *conn)
+    .await
+    .map_err(|e| format!("voucher materialization audit: 读取物化值失败: {e}"))?;
+    match materialized {
+        None => Err("voucher materialization audit: 有效 rr_storage 行缺失".into()),
+        Some((None, _)) => Err("voucher materialization audit: qk_qty 缺失".into()),
+        Some((Some(scalar_id), None)) => Err(format!(
+            "voucher materialization audit: 标量缺失或 mark 为 NULL id={scalar_id}"
+        )),
+        Some((Some(_), Some(mark))) => Ok(mark),
+    }
+}
+
+async fn recompute_direct_voucher_qty_tx(
+    conn: &mut sqlx::PgConnection,
+    prod: i64,
+    storage: i64,
+) -> Result<Decimal, String> {
+    let title_col = voucher_title_column(&mut *conn).await?;
+    let recompute = voucher_materialization_recompute_sql(title_col)?;
+    let (recomputed, missing_source_values): (Decimal, i64) = sqlx::query_as(recompute.sql_safe())
+        .bind(prod)
+        .bind(storage)
+        .fetch_one(&mut *conn)
+        .await
+        .map_err(|e| format!("voucher materialization audit: 全量重算失败: {e}"))?;
+    if missing_source_values > 0 {
+        return Err(format!(
+            "voucher materialization audit: {missing_source_values} 条相关凭证引用缺失或 NULL 标量"
+        ));
+    }
+    Ok(recomputed)
+}
+
+/// 对指定 (产品, 直接储元) 的 Qty 物化值与有效凭证事实全量重算对账。
+///
+/// expected 独立于 `rr_storage.qk_qty`：目标储元收入为正、来源储元支出为负，
+/// 同一储元同时位于两侧时取净额；软删凭证不参与。未凭证化基线/盘点/嵌套
+/// 不在本证书范围，若存在会作为 drift 披露，不自动修数。
+pub async fn audit_voucher_materialization_tx(
+    conn: &mut sqlx::PgConnection,
+    prod: i64,
+    storage: i64,
+) -> Result<MaterializationCertificate, String> {
+    let incremental = materialized_qty_decimal_tx(conn, prod, storage).await?;
+    let fully_recomputed = recompute_direct_voucher_qty_tx(conn, prod, storage).await?;
+    Ok(MaterializationCertificate {
+        incremental,
+        fully_recomputed,
+    })
+}
+
+/// 独立递归重算嵌套 Qty：每节点直接凭证净变 + 直接子节点的完整重算值。
+fn audit_rollup_node_tx<'a>(
+    conn: &'a mut sqlx::PgConnection,
+    prod: i64,
+    storage: i64,
+    ancestors: Vec<i64>,
+) -> std::pin::Pin<Box<dyn Future<Output = Result<RollupCertificate, String>> + Send + 'a>> {
+    Box::pin(async move {
+        if ancestors.len() >= 50 {
+            return Err("rollup materialization audit: 嵌套深度超过 50".into());
+        }
+        if ancestors.contains(&storage) {
+            return Err(format!(
+                "rollup materialization audit: 检测到嵌套环 storage={storage}"
+            ));
+        }
+        let incremental = materialized_qty_decimal_tx(conn, prod, storage).await?;
+        let direct = recompute_direct_voucher_qty_tx(conn, prod, storage).await?;
+        let child_ids: Vec<i64> = sqlx::query_scalar(
+            r#"SELECT ref_right FROM isahl."zc_id_storage_rr_stock-in"
+               WHERE ref_left = $1 AND ref_right IS NOT NULL AND deleted_at IS NULL
+               ORDER BY ref_right, id"#,
+        )
+        .bind(storage)
+        .fetch_all(&mut *conn)
+        .await
+        .map_err(|e| format!("rollup materialization audit: 子储元读取失败: {e}"))?;
+        let mut path = ancestors;
+        path.push(storage);
+        let mut children = Vec::with_capacity(child_ids.len());
+        let mut descendants_valid = true;
+        for child in child_ids {
+            let certificate = audit_rollup_node_tx(&mut *conn, prod, child, path.clone()).await?;
+            descendants_valid &= certificate.is_valid();
+            let subtotal = certificate.try_fully_recomputed().ok_or_else(|| {
+                format!("rollup materialization audit: 子节点汇总 Decimal 溢出 child={child}")
+            })?;
+            children.push(subtotal);
+        }
+        Ok(RollupCertificate::new(
+            incremental,
+            direct,
+            children,
+            descendants_valid,
+        ))
+    })
+}
+
+/// 对指定根储元执行嵌套 Qty 物化与源面递归重算对账；不自动修数。
+pub async fn audit_rollup_materialization_tx(
+    conn: &mut sqlx::PgConnection,
+    prod: i64,
+    storage: i64,
+) -> Result<RollupCertificate, String> {
+    audit_rollup_node_tx(conn, prod, storage, Vec::new()).await
+}
+
+async fn latest_stocktake_counted_tx(
+    conn: &mut sqlx::PgConnection,
+    prod: i64,
+    storage: i64,
+) -> Result<Decimal, String> {
+    let source: Option<(Option<i64>, Option<Decimal>)> = sqlx::query_as(
+        r#"SELECT d.qk_qty, sc.mark
+           FROM isahl."zc_id_deta-counting" d
+           LEFT JOIN isahl."zc_id_scale" sc ON sc.id = d.qk_qty
+           LEFT JOIN isahl."zc_id_scal-date" sd ON sd.id = d.qk_date
+           WHERE d.fk_production = $1 AND d.fk_storage = $2 AND d.deleted_at IS NULL
+           ORDER BY sd.date DESC NULLS LAST, d.id DESC LIMIT 1"#,
+    )
+    .bind(prod)
+    .bind(storage)
+    .fetch_optional(&mut *conn)
+    .await
+    .map_err(|e| format!("stocktake projection audit: 实盘源读取失败: {e}"))?;
+    match source {
+        None => Err("stocktake projection audit: 有效盘点明细缺失".into()),
+        Some((None, _)) => Err("stocktake projection audit: qk_qty 缺失".into()),
+        Some((Some(scalar_id), None)) => Err(format!(
+            "stocktake projection audit: 实盘标量缺失或 mark 为 NULL id={scalar_id}"
+        )),
+        Some((Some(_), Some(counted))) => Ok(counted),
+    }
+}
+
+/// 对账最新有效盘点明细、账面 Qty 与 mv_inventory 的实盘/variance 投影。
+pub async fn audit_stocktake_projection_tx(
+    conn: &mut sqlx::PgConnection,
+    prod: i64,
+    storage: i64,
+) -> Result<StocktakeCertificate, String> {
+    let book = materialized_qty_decimal_tx(conn, prod, storage).await?;
+    let counted = latest_stocktake_counted_tx(conn, prod, storage).await?;
+    let projected: Option<(Option<Decimal>, Option<Decimal>)> = sqlx::query_as(
+        "SELECT last_counted_qty, variance FROM isahl.mv_inventory \
+         WHERE production_id = $1 AND storage_id = $2",
+    )
+    .bind(prod)
+    .bind(storage)
+    .fetch_optional(&mut *conn)
+    .await
+    .map_err(|e| format!("stocktake projection audit: MV 投影读取失败: {e}"))?;
+    let Some((projected_counted, projected_variance)) = projected else {
+        return Err("stocktake projection audit: mv_inventory 对应行缺失".into());
+    };
+    Ok(StocktakeCertificate::new(
+        book,
+        counted,
+        projected_counted,
+        projected_variance,
+    ))
+}
+
+fn stocktake_calibration_insert_sql(title_col: &str) -> Result<DynamicSql, String> {
+    let title = Ident::parse(title_col).map_err(|e| format!("stocktake calibration title: {e}"))?;
+    DynamicSql::build(
+        r#"INSERT INTO isahl."zc_id_stat-whs-voucher"
+           (id, code, notice, {}, "fk_obj-storage", "fk_subj-storage", qk_income, qk_outgo,
+            _t_, created_by_id, dk_scene, dk_factor, dk_function)
+           VALUES (isahl.gen_next_zuid(), $1, '盘点校准', $2, $3, $4, $5, $6,
+                   '实例', $7, $8, $9, $10) RETURNING id"#,
+        &[SqlPart::Ident(title)],
+    )
+    .map_err(|e| format!("stocktake calibration: 构造凭证 SQL 失败: {e}"))
+}
+
+/// 以最新有效实盘值编制单边校准凭证；同 code 由事务 advisory lock + 判重保证幂等。
+/// 返回 None 表示同 code 已应用；零差额返回有效证书但不写凭证。
+pub async fn apply_stocktake_calibration_tx(
+    conn: &mut sqlx::PgConnection,
+    prod: i64,
+    storage: i64,
+    code: &str,
+    dk: (Option<i64>, Option<i64>, Option<i64>),
+    user_id: i64,
+) -> Result<Option<StocktakeCalibrationCertificate>, String> {
+    let isolation: String = sqlx::query_scalar("SHOW transaction_isolation")
+        .fetch_one(&mut *conn)
+        .await
+        .map_err(|e| format!("stocktake calibration: 隔离级读取失败: {e}"))?;
+    if isolation != "read committed" {
+        return Err(format!(
+            "stocktake calibration: 需要 READ COMMITTED，当前为 {isolation}；禁止旧快照过校准"
+        ));
+    }
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtext($1))")
+        .bind(code)
+        .execute(&mut *conn)
+        .await
+        .map_err(|e| format!("stocktake calibration: 幂等锁失败: {e}"))?;
+    let existing: Option<i64> = sqlx::query_scalar(
+        r#"SELECT id FROM isahl."zc_id_stat-sto-voucher"
+           WHERE code = $1 AND deleted_at IS NULL LIMIT 1"#,
+    )
+    .bind(code)
+    .fetch_optional(&mut *conn)
+    .await
+    .map_err(|e| format!("stocktake calibration: 幂等判重失败: {e}"))?;
+    if existing.is_some() {
+        return Ok(None);
+    }
+    let locked_row: Option<i64> = sqlx::query_scalar(
+        r#"SELECT id FROM isahl."zc_id_production_rr_storage"
+           WHERE ref_left = $1 AND ref_right = $2 AND deleted_at IS NULL FOR UPDATE"#,
+    )
+    .bind(prod)
+    .bind(storage)
+    .fetch_optional(&mut *conn)
+    .await
+    .map_err(|e| format!("stocktake calibration: 库存行锁失败: {e}"))?;
+    if locked_row.is_none() {
+        return Err("stocktake calibration: 有效 rr_storage 行缺失".into());
+    }
+    let book_before = materialized_qty_decimal_tx(conn, prod, storage).await?;
+    let counted = latest_stocktake_counted_tx(conn, prod, storage).await?;
+    let delta = counted - book_before;
+    if delta.is_zero() {
+        return Ok(Some(StocktakeCalibrationCertificate::new(
+            book_before,
+            counted,
+            Decimal::ZERO,
+            book_before,
+        )));
+    }
+    let scalar: i64 = sqlx::query_scalar(
+        r#"INSERT INTO isahl."zc_id_scal-common" (code, notice, mark)
+           VALUES ($1, '盘点校准数量', $2) RETURNING id"#,
+    )
+    .bind(format!("{code}:qty"))
+    .bind(delta.abs())
+    .fetch_one(&mut *conn)
+    .await
+    .map_err(|e| format!("stocktake calibration: 数量标量写入失败: {e}"))?;
+    let (obj, subj, income, outgo) = if delta.is_sign_positive() {
+        (Some(storage), None, Some(scalar), None)
+    } else {
+        (None, Some(storage), None, Some(scalar))
+    };
+    let title_col = voucher_title_column(&mut *conn).await?;
+    let insert = stocktake_calibration_insert_sql(title_col)?;
+    let voucher_id: i64 = sqlx::query_scalar(insert.sql_safe())
+        .bind(code)
+        .bind(prod)
+        .bind(obj)
+        .bind(subj)
+        .bind(income)
+        .bind(outgo)
+        .bind(user_id)
+        .bind(dk.0)
+        .bind(dk.1)
+        .bind(dk.2)
+        .fetch_one(&mut *conn)
+        .await
+        .map_err(|e| format!("stocktake calibration: 凭证写入失败: {e}"))?;
+    let mut record = HashMap::new();
+    record.insert("id".into(), Value::from(voucher_id));
+    record.insert(title_col.into(), Value::from(prod));
+    if let Some(storage) = obj {
+        record.insert("fk_obj-storage".into(), Value::from(storage));
+        record.insert("qk_income".into(), Value::from(scalar));
+    }
+    if let Some(storage) = subj {
+        record.insert("fk_subj-storage".into(), Value::from(storage));
+        record.insert("qk_outgo".into(), Value::from(scalar));
+    }
+    apply_voucher_tx(conn, None, Some(&record)).await?;
+    let book_after = materialized_qty_decimal_tx(conn, prod, storage).await?;
+    let certificate = StocktakeCalibrationCertificate::new(book_before, counted, delta, book_after);
+    if !certificate.is_valid() {
+        return Err(format!(
+            "stocktake calibration: 校正后账面未收敛到实盘: {certificate:?}；调用方必须回滚"
+        ));
+    }
+    Ok(Some(certificate))
 }
 
 /// 嵌套置入/取出 rollup：before/after 状态迁移（行存在=置入；删除/软删=取出）
@@ -1085,75 +1672,98 @@ fn get_title_id(record: &HashMap<String, Value>) -> Option<i64> {
 // isahl.mv_inventory 自检自愈（用户定稿：视图落地 = Rust 自愈，非手工 DDL）
 // ============================================
 
+/// `mv_inventory` 可观测状态（交接单 §2）：启动自愈与周期刷新之外的统一只读探测。
+///
+/// `state` 枚举（稳定字符串，健康面/告警可对齐）：
+/// - `ready`：视图存在、列集与声明一致且 `ispopulated=true`
+/// - `unpopulated`：视图存在且列集一致但 `ispopulated=false`（PG 55000 / CT 409 对应态）
+/// - `definition_drift`：视图列集 ≠ 声明 `MV_INVENTORY_COLUMNS`
+/// - `missing`：视图不存在
+/// - `missing_base_columns`：基表缺声明源列（附缺失列清单；模型未同步降级态）
+/// - `missing_base_table`：基表不存在（旧模型降级态）
+#[derive(Debug, Clone, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MvInventoryStatus {
+    pub ready: bool,
+    pub populated: bool,
+    pub state: &'static str,
+    pub missing_base_columns: Vec<String>,
+}
+
+impl MvInventoryStatus {
+    fn degraded(state: &'static str, missing_base_columns: Vec<String>) -> Self {
+        Self {
+            ready: false,
+            populated: false,
+            state,
+            missing_base_columns,
+        }
+    }
+}
+
+/// 探测 `isahl.mv_inventory` 当前可观测状态（只读；不执行 DDL/REFRESH）。
+pub async fn mv_inventory_status(pool: &PgPool) -> Result<MvInventoryStatus, String> {
+    let base: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM information_schema.tables WHERE table_schema = 'isahl' AND table_name = 'zc_id_production_rr_storage')",
+    )
+    .fetch_one(pool)
+    .await
+    .map_err(|e| format!("mv_inventory 状态基表探测失败: {e}"))?;
+    if !base {
+        return Ok(MvInventoryStatus::degraded(
+            "missing_base_table",
+            Vec::new(),
+        ));
+    }
+
+    let missing = mv_inventory_missing_base_columns(pool).await?;
+    if !missing.is_empty() {
+        return Ok(MvInventoryStatus::degraded("missing_base_columns", missing));
+    }
+
+    let populated: Option<bool> = sqlx::query_scalar(
+        "SELECT ispopulated FROM pg_matviews WHERE schemaname = 'isahl' AND matviewname = 'mv_inventory'",
+    )
+    .fetch_optional(pool)
+    .await
+    .map_err(|e| format!("mv_inventory 状态视图探测失败: {e}"))?;
+    let Some(populated) = populated else {
+        return Ok(MvInventoryStatus::degraded("missing", Vec::new()));
+    };
+
+    let matches = matview_matches_declared(pool, "mv_inventory", MV_INVENTORY_COLUMNS).await?;
+    if !matches {
+        return Ok(MvInventoryStatus {
+            ready: false,
+            populated,
+            state: "definition_drift",
+            missing_base_columns: Vec::new(),
+        });
+    }
+
+    Ok(MvInventoryStatus {
+        ready: populated,
+        populated,
+        state: if populated { "ready" } else { "unpopulated" },
+        missing_base_columns: Vec::new(),
+    })
+}
+
 /// 自检自愈：确保 `isahl.mv_inventory` 物化视图存在（启动时调用，幂等）。
 ///
 /// 自检：`pg_matviews` 探测 `isahl.mv_inventory`——已存在直接返回 Ok（零副作用）。
-/// 自愈：基表 `zc_id_production_rr_storage` 存在时执行内嵌幂等 DDL
-/// （`MV_INVENTORY_DDL`：CREATE MATERIALIZED VIEW IF NOT EXISTS + 索引）+ 初始 REFRESH；
-/// 基表缺失（pre/prod 旧模型无此表）降级 `log::warn` 返回 Ok——不阻断启动，
-/// 视图留待模型对齐后由自愈自动落地。
+/// 自愈：基表 `zc_id_production_rr_storage` 存在且**声明读取的源列齐全**时执行内嵌幂等 DDL
+/// （`MV_INVENTORY_DDL`：CREATE MATERIALIZED VIEW IF NOT EXISTS + 索引）+ 初始 REFRESH。
+/// 降级两态（均 `log::warn` + Ok，不阻断启动；视图留待模型对齐后由自愈自动落地）：
+/// - 基表缺失（pre/prod 旧模型无此表）；
+/// - 基表缺声明源列（`MV_INVENTORY_BASE_COLUMNS`，如模型已声明但 ns 库未下发 `sk_unit-pricing`）
+///   —— MUST NOT 执行 DDL、MUST NOT DROP 既有视图（保留最后可用定义），模型同步后下一次自愈自动升级。
+///
 /// 失败返回 Err（由调用方 fail-fast 或周期重试兜底，仿 evo_agent::ensure_schema）。
 ///
 /// DDL 为本模块编译期常量数组（非用户输入）——`AssertSqlSafe` 审计标注放行
 /// （先例：`executor.rs` SideEffect::RawSql 同模式）。
 pub async fn ensure_mv_inventory(pool: &PgPool) -> Result<(), String> {
-    // 自检：视图存在且定义含全部期望列（capacity/qty/unit/variance）→ 幂等返回；
-    // 视图存在但缺列（定义漂移，如 capacity 列加入）→ DROP 后重建（自愈升级）
-    let exists: bool = sqlx::query_scalar(
-        "SELECT EXISTS (SELECT 1 FROM pg_matviews WHERE schemaname = 'isahl' AND matviewname = 'mv_inventory')",
-    )
-    .fetch_one(pool)
-    .await
-    .map_err(|e| format!("mv_inventory 自检失败: {e}"))?;
-    if exists {
-        let has_multi_metric: bool = sqlx::query_scalar(
-            "SELECT EXISTS (SELECT 1 FROM pg_attribute a JOIN pg_class c ON c.oid = a.attrelid \
-             WHERE c.relname = 'mv_inventory' AND a.attname = 'amount' \
-               AND a.attnum > 0 AND NOT a.attisdropped)",
-        )
-        .fetch_one(pool)
-        .await
-        .map_err(|e| format!("mv_inventory 列校验失败: {e}"))?;
-        if has_multi_metric {
-            // 定义就绪（含多计量列）——幂等返回前补一次刷新（启动自愈：覆盖快照滞后
-            // ——reset/重启后视图存在但数据为旧时点或空）。
-            // 批注 555ca3ab 复现链：schema 重放仅建 mv 不填充（ispopulated=false）时，
-            // CONCURRENTLY 报「不能用于物化视图未被产生之前」且永不自行恢复（死锁）——
-            // 未填充（f）先做非并发 REFRESH（初始填充），已填充（t）才 CONCURRENTLY。
-            let populated: bool = sqlx::query_scalar(
-                "SELECT ispopulated FROM pg_matviews WHERE schemaname = 'isahl' AND matviewname = 'mv_inventory'",
-            )
-            .fetch_one(pool)
-            .await
-            .unwrap_or(false);
-            if populated {
-                if let Err(e) =
-                    sqlx::query("REFRESH MATERIALIZED VIEW CONCURRENTLY isahl.mv_inventory")
-                        .execute(pool)
-                        .await
-                {
-                    log::warn!(
-                        "isahl.mv_inventory 启动 CONCURRENTLY 刷新失败（周期任务兜底）: {e}"
-                    );
-                }
-            } else if let Err(e) = sqlx::query("REFRESH MATERIALIZED VIEW isahl.mv_inventory")
-                .execute(pool)
-                .await
-            {
-                log::warn!("isahl.mv_inventory 启动初始 REFRESH 失败（周期任务兜底）: {e}");
-            }
-            return Ok(()); // 定义就绪（含多计量列）——幂等返回
-        }
-        // 定义漂移：旧版视图缺 amount 列（单计量）→ DROP 重建（后续走自愈 DDL）
-        log::warn!("isahl.mv_inventory 定义漂移（缺 amount 多计量列）——重建视图");
-        sqlx::query(sqlx::AssertSqlSafe(
-            "DROP MATERIALIZED VIEW IF EXISTS isahl.mv_inventory CASCADE",
-        ))
-        .execute(pool)
-        .await
-        .map_err(|e| format!("mv_inventory 漂移重建 DROP 失败: {e}"))?;
-    }
-
     // 基表探测：pre/prod 无 zc_id_production_rr_storage → 降级跳过（不阻断启动）
     let base: bool = sqlx::query_scalar(
         "SELECT EXISTS (SELECT 1 FROM information_schema.tables WHERE table_schema = 'isahl' AND table_name = 'zc_id_production_rr_storage')",
@@ -1168,6 +1778,50 @@ pub async fn ensure_mv_inventory(pool: &PgPool) -> Result<(), String> {
         return Ok(());
     }
 
+    // 源列预检（模型同步面）：声明读取的基表列缺任一 ⇒ 降级（warn + Ok）。
+    // 判据放在视图存在性/漂移重建**之前**——缺列时绝不 DROP 既有视图（2026-10-20 事故：
+    // 模型声明 `sk_unit-pricing` 已入 meta_fields、ns 库未下发 ⇒ 旧逻辑先 DROP 再 CREATE 失败，
+    // 视图被摧毁且启动链 fail-fast 崩溃重启）。
+    let missing = mv_inventory_missing_base_columns(pool).await?;
+    if !missing.is_empty() {
+        log::warn!(
+            "isahl.mv_inventory 自愈跳过：基表 zc_id_production_rr_storage 缺声明列 {:?}（模型未同步到本库；同步后下次自愈自动落地）",
+            missing
+        );
+        return Ok(());
+    }
+
+    // 自检：视图列集与**声明**（`MV_INVENTORY_COLUMNS`）完全一致（列名 + 顺序）→ 幂等返回；
+    // 缺失/多余/列名漂移 → DROP（CASCADE）后按内嵌 DDL 重建（自愈升级）。
+    let exists: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM pg_matviews WHERE schemaname = 'isahl' AND matviewname = 'mv_inventory')",
+    )
+    .fetch_one(pool)
+    .await
+    .map_err(|e| format!("mv_inventory 自检失败: {e}"))?;
+    if exists {
+        let ready = matview_matches_declared(pool, "mv_inventory", MV_INVENTORY_COLUMNS).await?;
+        if ready {
+            // 定义就绪——幂等返回前补一次刷新（启动自愈：覆盖快照滞后——reset/重启后
+            // 视图存在但数据为旧时点或空）。
+            // 批注 555ca3ab 复现链：schema 重放仅建 mv 不填充（ispopulated=false）时，
+            // CONCURRENTLY 报「不能用于物化视图未被产生之前」且永不自行恢复（死锁）——
+            // 未填充（f）先做非并发 REFRESH（初始填充），已填充（t）才 CONCURRENTLY。
+            if let Err(e) = crate::mv_refinement::refresh_mv_inventory_autocommit(pool).await {
+                log::warn!("isahl.mv_inventory 启动刷新失败（周期任务兜底）: {e}");
+            }
+            return Ok(()); // 定义就绪——幂等返回
+        }
+        // 定义漂移：列集 ≠ 声明 → DROP 重建（后续走自愈 DDL）
+        log::warn!("isahl.mv_inventory 定义漂移（库内列集 ≠ 声明 MV_INVENTORY_COLUMNS）——重建视图");
+        sqlx::query(sqlx::AssertSqlSafe(
+            "DROP MATERIALIZED VIEW IF EXISTS isahl.mv_inventory CASCADE",
+        ))
+        .execute(pool)
+        .await
+        .map_err(|e| format!("mv_inventory 漂移重建 DROP 失败: {e}"))?;
+    }
+
     // 自愈：执行内嵌 DDL（编译期常量数组）
     for &ddl in MV_INVENTORY_DDL {
         sqlx::query(sqlx::AssertSqlSafe(ddl))
@@ -1176,12 +1830,9 @@ pub async fn ensure_mv_inventory(pool: &PgPool) -> Result<(), String> {
             .map_err(|e| format!("mv_inventory 自愈 DDL 失败: {e}"))?;
     }
     // 初始 REFRESH（空视图或存量数据物化）
-    sqlx::query(sqlx::AssertSqlSafe(
-        "REFRESH MATERIALIZED VIEW isahl.mv_inventory",
-    ))
-    .execute(pool)
-    .await
-    .map_err(|e| format!("mv_inventory 初始 REFRESH 失败: {e}"))?;
+    crate::mv_refinement::refresh_mv_inventory_autocommit(pool)
+        .await
+        .map_err(|e| format!("mv_inventory 初始 REFRESH 失败: {e}"))?;
     log::info!("isahl.mv_inventory 物化视图已自愈创建（DDL + 索引 + 初始 REFRESH）");
     Ok(())
 }
@@ -1201,11 +1852,23 @@ pub async fn ensure_mv_inventory(pool: &PgPool) -> Result<(), String> {
 /// 内嵌 DDL 既不能创建也不能重建——既有视图定义原样保留，仅照常刷新
 /// （物权写径后的补刷依赖此分支）。
 pub async fn ensure_mv_title_ownership(pool: &PgPool) -> Result<(), String> {
+    let mut conn = pool
+        .acquire()
+        .await
+        .map_err(|e| format!("mv_title_ownership 连接获取失败: {e}"))?;
+    crate::mv_refinement::lock_mv_title_ownership_refresh_session(&mut conn).await?;
+    let outcome = ensure_mv_title_ownership_locked(&mut conn).await;
+    let unlock = crate::mv_refinement::unlock_mv_title_ownership_refresh_session(&mut conn).await;
+    crate::mv_refinement::finish_refresh_session(conn, unlock, outcome).await
+}
+
+/// title 会话 advisory lock 内的自愈主体（探测 / DROP 重建 / DDL / 初始 REFRESH / 既有视图刷新）。
+async fn ensure_mv_title_ownership_locked(conn: &mut sqlx::PgConnection) -> Result<(), String> {
     // 1. 基表探测：无 zc_id_stat-sto-voucher → 降级跳过（不阻断启动）
     let base: bool = sqlx::query_scalar(
         "SELECT EXISTS (SELECT 1 FROM information_schema.tables WHERE table_schema = 'isahl' AND table_name = 'zc_id_stat-sto-voucher')",
     )
-    .fetch_one(pool)
+    .fetch_one(&mut *conn)
     .await
     .map_err(|e| format!("mv_title_ownership 基表探测失败: {e}"))?;
     if !base {
@@ -1216,38 +1879,33 @@ pub async fn ensure_mv_title_ownership(pool: &PgPool) -> Result<(), String> {
     }
 
     // 2. 「物」列探测：库内是否已同步到当前模型列（fk_payload）
-    let title_col = voucher_title_column(pool).await?;
+    let title_col = voucher_title_column(&mut *conn).await?;
     let current_model = title_col == TITLE_COLUMN_CURRENT;
 
     // 3. 视图就绪判据：net_qty 列就绪 ∧ 定义引用当前「物」列
     let exists: bool = sqlx::query_scalar(
         "SELECT EXISTS (SELECT 1 FROM pg_matviews WHERE schemaname = 'isahl' AND matviewname = 'mv_title_ownership')",
     )
-    .fetch_one(pool)
+    .fetch_one(&mut *conn)
     .await
     .map_err(|e| format!("mv_title_ownership 自检失败: {e}"))?;
     if exists {
-        // 列校验哨兵 = net_qty（定义漂移探测，同 mv_inventory 的 amount 哨兵模式）
-        let has_net: bool = sqlx::query_scalar(
-            "SELECT EXISTS (SELECT 1 FROM pg_attribute a JOIN pg_class c ON c.oid = a.attrelid \
-             WHERE c.relname = 'mv_title_ownership' AND a.attname = 'net_qty' \
-               AND a.attnum > 0 AND NOT a.attisdropped)",
-        )
-        .fetch_one(pool)
-        .await
-        .map_err(|e| format!("mv_title_ownership 列校验失败: {e}"))?;
+        // 列集判据 = 与声明（`MV_TITLE_OWNERSHIP_COLUMNS`）完全一致（列名 + 顺序）
+        let columns_ok =
+            matview_matches_declared(&mut *conn, "mv_title_ownership", MV_TITLE_OWNERSHIP_COLUMNS)
+                .await?;
         // 定义引用判据：既有定义必须引用当前「物」列（引用旧列 fk_production → 漂移重建）
-        let def_current: bool = has_net
+        let def_current: bool = columns_ok
             && sqlx::query_scalar(
                 "SELECT EXISTS (SELECT 1 FROM pg_matviews WHERE schemaname = 'isahl' \
                  AND matviewname = 'mv_title_ownership' AND definition LIKE '%' || $1 || '%')",
             )
             .bind(TITLE_COLUMN_CURRENT)
-            .fetch_one(pool)
+            .fetch_one(&mut *conn)
             .await
             .map_err(|e| format!("mv_title_ownership 定义判据失败: {e}"))?;
         if def_current {
-            refresh_existing_title_matview(pool).await?;
+            crate::mv_refinement::refresh_mv_title_ownership_existing_conn(&mut *conn).await?;
             return Ok(()); // 定义就绪——刷新后幂等返回
         }
         if !current_model {
@@ -1256,7 +1914,7 @@ pub async fn ensure_mv_title_ownership(pool: &PgPool) -> Result<(), String> {
                 "isahl.mv_title_ownership 库内「物」列 = {}（模型未同步）——保持既有视图定义并刷新",
                 title_col
             );
-            refresh_existing_title_matview(pool).await?;
+            crate::mv_refinement::refresh_mv_title_ownership_existing_conn(&mut *conn).await?;
             return Ok(());
         }
         // 定义漂移：旧版缺 net_qty 列，或定义未引用当前「物」列 → DROP 重建（后续走自愈 DDL）
@@ -1267,7 +1925,7 @@ pub async fn ensure_mv_title_ownership(pool: &PgPool) -> Result<(), String> {
         sqlx::query(sqlx::AssertSqlSafe(
             "DROP MATERIALIZED VIEW IF EXISTS isahl.mv_title_ownership CASCADE",
         ))
-        .execute(pool)
+        .execute(&mut *conn)
         .await
         .map_err(|e| format!("mv_title_ownership 漂移重建 DROP 失败: {e}"))?;
     } else if !current_model {
@@ -1281,46 +1939,17 @@ pub async fn ensure_mv_title_ownership(pool: &PgPool) -> Result<(), String> {
     // 自愈：执行内嵌 DDL（编译期常量数组）+ 初始 REFRESH
     for &ddl in MV_TITLE_OWNERSHIP_DDL {
         sqlx::query(sqlx::AssertSqlSafe(ddl))
-            .execute(pool)
+            .execute(&mut *conn)
             .await
             .map_err(|e| format!("mv_title_ownership 自愈 DDL 失败: {e}"))?;
     }
     sqlx::query(sqlx::AssertSqlSafe(
         "REFRESH MATERIALIZED VIEW isahl.mv_title_ownership",
     ))
-    .execute(pool)
+    .execute(&mut *conn)
     .await
     .map_err(|e| format!("mv_title_ownership 初始 REFRESH 失败: {e}"))?;
     log::info!("isahl.mv_title_ownership 物化视图已自愈创建（DDL + 索引 + 初始 REFRESH）");
-    Ok(())
-}
-
-/// 既有 `isahl.mv_title_ownership` 刷新（启动补刷与物权写径后补刷共用）。
-///
-/// 未填充（schema 重放仅建不填）→ 非并发初始 REFRESH；已填充 → `CONCURRENTLY`
-/// （批注 555ca3ab 复现链，同 `ensure_mv_inventory`）。刷新失败仅 warn
-/// （周期任务 `mv-inventory-refresh` 兜底）。
-async fn refresh_existing_title_matview(pool: &PgPool) -> Result<(), String> {
-    let populated: bool = sqlx::query_scalar(
-        "SELECT ispopulated FROM pg_matviews WHERE schemaname = 'isahl' AND matviewname = 'mv_title_ownership'",
-    )
-    .fetch_one(pool)
-    .await
-    .unwrap_or(false);
-    if populated {
-        if let Err(e) =
-            sqlx::query("REFRESH MATERIALIZED VIEW CONCURRENTLY isahl.mv_title_ownership")
-                .execute(pool)
-                .await
-        {
-            log::warn!("isahl.mv_title_ownership 启动 CONCURRENTLY 刷新失败（周期任务兜底）: {e}");
-        }
-    } else if let Err(e) = sqlx::query("REFRESH MATERIALIZED VIEW isahl.mv_title_ownership")
-        .execute(pool)
-        .await
-    {
-        log::warn!("isahl.mv_title_ownership 启动初始 REFRESH 失败（周期任务兜底）: {e}");
-    }
     Ok(())
 }
 
@@ -1375,7 +2004,7 @@ pub async fn create_title_voucher_tx(
     // 份数标量行（qk_income 标量引用）
     let scalar_id: i64 = sqlx::query_scalar(
         r#"INSERT INTO isahl."zc_id_scal-common" (id, code, notice, mark, created_by_id)
-           VALUES (isahl.gen_next_uid(419), $1, '物权份数', $2::numeric, $3) RETURNING id"#,
+           VALUES (isahl.gen_next_uid(554), $1, '物权份数', $2::numeric, $3) RETURNING id"#,
     )
     .bind(code)
     .bind(rust_decimal::Decimal::from_f64(qty).unwrap_or_default())
@@ -1618,26 +2247,16 @@ pub async fn apply_guarded_voucher_tx(
     // 5. 库存物化视图刷新（校准：守卫判定与 UI 展示同源——mv_inventory 快照滞后
     //    会导致"判定可售但列表显示旧值"分叉；CONCURRENTLY 刷新，失败 warn 不阻断
     //    业务（周期自动刷新兜底，见 MvInventoryRefreshHandler））
-    //    批注 555ca3ab：mv 首建/重建后 ispopulated=false——CONCURRENTLY 对空视图报错
-    //    （"不能用于物化视图未被产生之前"）且该语句失败会 aborted 整个事务（错误被 catch
-    //    后事务不可恢复，后续语句全报"当前事务被终止"）——刷新前检查 ispopulated，未填充跳过
-    if let Ok(true) = sqlx::query_scalar::<_, bool>(
-        r#"SELECT ispopulated FROM pg_matviews
-           WHERE schemaname = 'isahl' AND matviewname = 'mv_inventory'"#,
-    )
-    .fetch_one(&mut *conn)
-    .await
-    {
-        if let Err(e) = sqlx::query("REFRESH MATERIALIZED VIEW CONCURRENTLY isahl.mv_inventory")
-            .execute(&mut *conn)
-            .await
-        {
-            log::warn!("guarded voucher: mv_inventory CONCURRENTLY 刷新失败（周期任务兜底）: {e}");
-        }
-    } else {
-        log::warn!(
-            "guarded voucher: mv_inventory 未填充（ispopulated=false），跳过 CONCURRENTLY 刷新"
-        );
+    //    批注 555ca3ab：mv 首建/重建后 ispopulated=false——CONCURRENTLY 对空视图报错；
+    //    且任何刷新错误若不在 savepoint 内会毒化整个业务事务（后续语句全报
+    //    "当前事务被终止"）。整个刷新块以 SAVEPOINT 隔离：失败 ROLLBACK TO SAVEPOINT
+    //    并仅 warn，外层业务仍可提交；未填充视图跳过而不发起非并发全锁刷新。
+    match crate::mv_refinement::refresh_mv_inventory_guarded_tx(conn).await {
+        Ok(crate::mv_refinement::MvRefreshOutcome::Refreshed) => {}
+        Ok(outcome) => log::warn!("guarded voucher: mv_inventory 跳过刷新（{outcome}）"),
+        Err(e) => log::warn!(
+            "guarded voucher: mv_inventory 刷新失败（已回滚 savepoint，周期任务兜底）: {e}"
+        ),
     }
     Ok(VoucherApply::Applied)
 }

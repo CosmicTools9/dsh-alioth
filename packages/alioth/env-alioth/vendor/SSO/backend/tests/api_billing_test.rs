@@ -36,32 +36,6 @@ fn mint_token(ast: &AuthState, user_id: i64, email: &str) -> String {
     .expect("mint token")
 }
 
-async fn ensure_ngac(pool: &PgPool) {
-    for sql in [
-        "CREATE TABLE IF NOT EXISTS isahl_auth.ngac_policy_class (
-            id BIGINT DEFAULT isahl.gen_next_zuid() NOT NULL, o_name TEXT, description TEXT,
-            created_at TIMESTAMPTZ DEFAULT NOW() NOT NULL, updated_at TIMESTAMPTZ DEFAULT NOW() NOT NULL,
-            CONSTRAINT ngac_policy_class_pkey PRIMARY KEY (id))",
-        "CREATE TABLE IF NOT EXISTS isahl_auth.ngac_user_attribute (
-            id BIGINT DEFAULT isahl.gen_next_zuid() NOT NULL, o_name TEXT, fk_policy_class BIGINT NOT NULL,
-            ancestor_ids BIGINT[] DEFAULT '{}', children_ids BIGINT[] DEFAULT '{}', property JSONB DEFAULT '{}',
-            created_at TIMESTAMPTZ DEFAULT NOW() NOT NULL, updated_at TIMESTAMPTZ DEFAULT NOW() NOT NULL,
-            created_by_id BIGINT, updated_by_id BIGINT, deleted_at TIMESTAMPTZ,
-            CONSTRAINT ngac_user_attribute_pkey PRIMARY KEY (id))",
-        "CREATE TABLE IF NOT EXISTS isahl_auth.ngac_user_rr_attribute (
-            id BIGINT DEFAULT isahl.gen_next_zuid() NOT NULL, created_at TIMESTAMPTZ DEFAULT NOW() NOT NULL,
-            updated_at TIMESTAMPTZ DEFAULT NOW() NOT NULL, created_by_id BIGINT, updated_by_id BIGINT, o_name TEXT,
-            fk_user BIGINT, fk_user_attribute BIGINT, assigned_at TIMESTAMPTZ DEFAULT NOW(), expires_at TIMESTAMPTZ,
-            conditions JSONB DEFAULT '{}', deleted_at TIMESTAMPTZ,
-            CONSTRAINT ngac_user_rr_attribute_pkey PRIMARY KEY (id))",
-        "INSERT INTO isahl_auth.ngac_policy_class (id, o_name)
-            SELECT isahl.gen_next_zuid(), 'default'
-            WHERE NOT EXISTS (SELECT 1 FROM isahl_auth.ngac_policy_class WHERE o_name = 'default')",
-    ] {
-        sqlx::query(sql).execute(pool).await.ok();
-    }
-}
-
 async fn ensure_admin(pool: &PgPool) -> i64 {
     sqlx::query(
         "INSERT INTO isahl_auth.auth_users (id, username, status, is_active, created_at, updated_at)
@@ -230,34 +204,41 @@ async fn add_usage(
 }
 
 async fn cleanup(pool: &PgPool, fixture: &Fixture, marker: &str) {
-    let _ = sqlx::query("DELETE FROM isahl_auth.api_usage WHERE fk_subscription = $1")
-        .bind(fixture.subscription_id)
-        .execute(pool)
-        .await;
-    let _ = sqlx::query("DELETE FROM isahl_auth.api_subscriptions WHERE id = $1")
-        .bind(fixture.subscription_id)
-        .execute(pool)
-        .await;
-    let _ = sqlx::query("DELETE FROM isahl_auth.api_clients WHERE client_id = $1")
-        .bind(&fixture.client_id)
-        .execute(pool)
-        .await;
-    let _ = sqlx::query("DELETE FROM isahl_auth.auth_users WHERE id = $1")
-        .bind(fixture.service_user)
-        .execute(pool)
-        .await;
-    let _ = sqlx::query("DELETE FROM isahl.\"zc_id_prod-openapi-sales\" WHERE code = $1")
-        .bind(marker)
-        .execute(pool)
-        .await;
-    let _ = sqlx::query("DELETE FROM isahl.\"zc_id_prod-openapi-sales\" WHERE code = $1")
-        .bind(format!("{}-np", marker))
-        .execute(pool)
-        .await;
-    let _ = sqlx::query("DELETE FROM isahl.\"zc_id_scal-price\" WHERE code = $1")
-        .bind(marker)
-        .execute(pool)
-        .await;
+    let _ = ::common::testing::cleanup_exec!(
+        pool,
+        "DELETE FROM isahl_auth.api_usage WHERE fk_subscription = $1",
+        fixture.subscription_id
+    );
+    let _ = ::common::testing::cleanup_exec!(
+        pool,
+        "DELETE FROM isahl_auth.api_subscriptions WHERE id = $1",
+        fixture.subscription_id
+    );
+    let _ = ::common::testing::cleanup_exec!(
+        pool,
+        "DELETE FROM isahl_auth.api_clients WHERE client_id = $1",
+        &fixture.client_id
+    );
+    let _ = ::common::testing::cleanup_exec!(
+        pool,
+        "DELETE FROM isahl_auth.auth_users WHERE id = $1",
+        fixture.service_user
+    );
+    let _ = ::common::testing::cleanup_exec!(
+        pool,
+        "DELETE FROM isahl.\"zc_id_prod-openapi-sales\" WHERE code = $1",
+        marker
+    );
+    let _ = ::common::testing::cleanup_exec!(
+        pool,
+        "DELETE FROM isahl.\"zc_id_prod-openapi-sales\" WHERE code = $1",
+        format!("{}-np", marker)
+    );
+    let _ = ::common::testing::cleanup_exec!(
+        pool,
+        "DELETE FROM isahl.\"zc_id_scal-price\" WHERE code = $1",
+        marker
+    );
 }
 
 /// 从计费响应取汇总数值（测试侧解析，仅用于断言相对增量）。
@@ -275,7 +256,7 @@ async fn billing_aggregates_usage_with_product_prices() {
     use chrono::Datelike;
     let pool = connect().await;
     common::setup_schema(&pool).await.expect("schema");
-    ensure_ngac(&pool).await;
+
     let admin = ensure_admin(&pool).await;
     let ast = test_auth_state();
     let app = awtest::init_service(

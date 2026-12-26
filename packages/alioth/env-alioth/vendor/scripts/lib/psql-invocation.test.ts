@@ -10,7 +10,7 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { scanDbCommand } from './psql-invocation.ts';
-import { decideSqlScope, parseStatements } from './sql-scope.ts';
+import { decideSqlScope, parseStatements, type ScopeCause } from './sql-scope.ts';
 
 // 解析器可用性探针（真实解析依赖 `pg-query-emscripten`，来自平台 node_modules）：
 // push 钩子的校验 worktree 是纯净检出（无 node_modules）⇒ 依赖不可用时「内容判定」整组断言
@@ -133,7 +133,7 @@ describe('内容判定：冻结面 / 声明面 / 允许面 / 只读', () => {
     ['DO 块内未限定删表', 'DO $$ BEGIN DROP TABLE zc_x; END $$', 'unknown'],
     ['DO 块内 isahl 删表', 'DO $$ BEGIN DROP TABLE isahl.x CASCADE; END $$', 'isahl'],
   ];
-  for (const [name, sql, cause] of causes) {
+  for (const [name, sql, cause] of causes as Array<[string, string, ScopeCause]>) {
     itParser(`${name} → ${cause ?? '放行'}`, async () => {
       expect((await decideSqlScope(sql)).cause).toBe(cause);
     });

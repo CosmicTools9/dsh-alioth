@@ -1,250 +1,260 @@
-//! 业务动作目录（单一真相源，change `add-action-catalogue`）。
+//! 业务动作目录（**声明消费面**，change `externalize-action-dispatch`）。
 //!
-//! 此前「业务动作」清单在平台上存在三份手工同步副本且已分歧：
-//! ① `execute_action` 工具面向 LLM 的 `enum`（4 项，`executor.rs`）；
-//! ② Gateway `run_action` 的 7 臂字符串 `match`（`tool_bridge.rs`）；
-//! ③ `confirmation_level` 的 3 臂 + `_ => Explicit` 通配（`tool_bridge.rs`）。
-//!
-//! 本模块把三者收拢为**唯一目录**：每动作一条 [`ActionSpec`]，含
-//! `id` / 描述 / 参数 schema / 确认级 / 目标 / 是否暴露给 LLM。
+//! 唯一真相源 = 同目录 [`action-catalogue.json`]（模型侧 class/instance 声明：
+//! id / 描述 / 参数 schema / 确认级 / 目标 / expose_to_llm / 执行体绑定 / NGAC 派生条款）。
+//! 本模块经 `include_str!` 编译期消费并在首次访问时解析——**不存在第二份目录面**
+//! （无生成物、无手工常量表，目录漂移结构性不可能；此前 change `add-action-catalogue`
+//! 的三副本收拢由此从「常量表单源」升级为「声明单源」）。
 //!
 //! - LLM 可见枚举：`ExecuteActionTool::definition()` 由 [`ActionCatalogue::llm_exposed_ids`]
 //!   生成（`expose_to_llm` 过滤）——NGAC 规范/策略、系统设置三个动作**只经提案
 //!   `actions[]` 可达**（`ngac_*_draft` / `system_config_draft` 工具产出），
 //!   MUST NOT 经 `execute_action` 的 `action_type` 枚举暴露给模型（否则改变行为）。
-//! - Gateway 派发：`run_action` 按 `id` 查目录取 [`ActionDispatch`] 后穷尽 match。
-//! - 确认级：`ActionHandler::confirmation_level` 默认实现由目录派生；未知 id
-//!   fail-safe 归 `Explicit`（宁可多确认不裸执行）——无手写通配。
+//! - Gateway 派发：`run_action` 按 id 查目录取执行体绑定（`local:<fn>` 平台本地执行体
+//!   键冻结面 / `trigger_crud` 通用实体推进执行体）后路由——新增动作 = 加声明实例，
+//!   复用既有执行体或通用执行体时零 Rust（协议/本地新语义仍属代码边界）。
+//! - 确认级：`ActionHandler::confirmation_level` 默认实现由目录派生；未知 id（或声明
+//!   缺失）fail-safe 归 `Explicit`（宁可多确认不裸执行）——无手写通配。
+
+use std::sync::LazyLock;
+
+use serde::Deserialize;
+use serde_json::Value;
 
 use crate::agents::ConfirmationLevel;
-use serde_json::{json, Value};
 
-/// 动作派发标识：Gateway 侧按此枚举选执行体。新增动作时在此加变体，
-/// Gateway 的穷尽 match 会在编译期强制同步（MUST NOT 退化为字符串手写清单）。
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ActionDispatch {
-    /// 批量审批 / 驳回（approvals 服务层）。
-    BatchApprove,
-    /// 发送系统通知（system_push 落库服务）。
-    SendNotification,
-    /// 通用状态推进（trigger_crud 通用 UPDATE + 触发器 NGAC）。
-    StatusTransition,
-    /// 生成单据草稿（assistant 消息落库）。
-    GenerateDocument,
-    /// NGAC 权限规范写入（SSO org-policy 服务层）。
-    NgacOrgPolicyApply,
-    /// NGAC 策略操作（association/prohibition/UA 指派）。
-    NgacStrategyApply,
-    /// 系统设置变更（凭证加密 + system_config.* 审计）。
-    SystemConfigApply,
+/// 声明文件（唯一真相源；编译期嵌入）。
+const DECLARATION: &str = include_str!("action-catalogue.json");
+
+/// 执行体绑定：`local`（平台本地执行体，`fn` = 执行体键，冻结面）| `trigger_crud`
+/// （通用实体推进执行体，目标实体驱动——ns 复用零 Rust 的通道）。
+#[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
+pub struct ExecutorBinding {
+    pub kind: String,
+    #[serde(rename = "fn")]
+    pub fn_key: Option<String>,
 }
 
-/// 动作作用目标（描述性元数据：供文档与一致性判据，不参与执行）。
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ActionTarget {
-    Approval,
-    Notification,
-    EntityRecord,
-    Document,
-    NgacPolicy,
-    NgacStrategy,
-    SystemConfig,
+/// surface `execute_action` 的生成期按用户过滤判据（`visibility`）。
+///
+/// 它只决定「生成时这条 surface 动作是否该发给当前用户」——**不是**授权正本：
+/// 执行期权威判定仍是 execute-action 端点 + NGAC PEP（用户点击后的真实写径）。
+/// 三类语义：
+/// - `authenticated`：登录用户可见（无目标行判定）；
+/// - `admin`：NGAC admin 用户可见（`is_admin_user`）；
+/// - `target_rows`：按 `params.target_ids` 的每个目标行做行级 NGAC 判定，
+///   资源类型与动作可由静态声明或参数派生（`resource_type_param` / `action_param`）。
+#[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum VisibilitySpec {
+    Authenticated,
+    Admin,
+    TargetRows {
+        /// 静态资源类型（与 `resource_type_param` 二选一）。
+        #[serde(default)]
+        resource_type: Option<String>,
+        /// 从 `params[<param>]` 读取资源类型（与 `resource_type` 二选一）。
+        #[serde(default)]
+        resource_type_param: Option<String>,
+        /// 行级 NGAC 动作（静态）。
+        action: String,
+        /// 从 `params[<param>]` 派生动作；派生值 MUST 落在 `allowed_actions`。
+        #[serde(default)]
+        action_param: Option<String>,
+        /// 允许的动作集合（仅 `action_param` 存在时非空）。
+        #[serde(default)]
+        allowed_actions: Vec<String>,
+    },
 }
 
-/// 单个动作的目录条目。
+impl VisibilitySpec {
+    /// 声明结构不变量（解析期 fail-loud；独立方法便于单测直接断言非法形态）。
+    pub fn validate(&self) -> Result<(), String> {
+        if let VisibilitySpec::TargetRows {
+            resource_type,
+            resource_type_param,
+            action,
+            action_param,
+            allowed_actions,
+        } = self
+        {
+            if action.trim().is_empty() {
+                return Err("target_rows.action MUST 非空".to_string());
+            }
+            let static_type = resource_type
+                .as_deref()
+                .is_some_and(|s| !s.trim().is_empty());
+            let param_type = resource_type_param
+                .as_deref()
+                .is_some_and(|s| !s.trim().is_empty());
+            if static_type == param_type {
+                return Err(
+                    "target_rows MUST 恰声明 resource_type / resource_type_param 之一".to_string(),
+                );
+            }
+            if let Some(param) = action_param {
+                if param.trim().is_empty() {
+                    return Err("target_rows.action_param MUST 非空".to_string());
+                }
+                if allowed_actions.is_empty() {
+                    return Err("action_param 存在时 allowed_actions MUST 非空".to_string());
+                }
+                if !allowed_actions.iter().any(|a| a == action) {
+                    return Err(format!("allowed_actions MUST 含默认动作 {action}"));
+                }
+            } else if !allowed_actions.is_empty() {
+                return Err("allowed_actions MUST NOT 在无 action_param 时声明".to_string());
+            }
+            if allowed_actions.iter().any(|a| a.trim().is_empty()) {
+                return Err("allowed_actions MUST NOT 含空项".to_string());
+            }
+        }
+        Ok(())
+    }
+}
+
+/// 动作 NGAC 判定面的派生条款（内层 PEP 派生源说明；非注册行——动作判定随目标
+/// 实体/执行模块派生，MUST NOT 要求 `resource_registry.rs` 的 with_*_defaults 手工增量）。
+#[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
+pub struct NgacBinding {
+    pub derives_from: String,
+    #[serde(default)]
+    pub note: Option<String>,
+}
+
+/// 单个动作的目录条目（声明反序列化形态）。
+#[derive(Debug, Clone, Deserialize)]
 pub struct ActionSpec {
     /// 动作 id（线上协议字段 `action_type` 的值）。
-    pub id: &'static str,
+    pub id: String,
     /// 面向 LLM / 文档的一句话描述。
-    pub description: &'static str,
-    /// 作用目标（描述性）。
-    pub target: ActionTarget,
+    pub description: String,
+    /// 作用目标（描述性：entity_record / approval / document / …）。
+    pub target: String,
     /// 该动作 `params` 的 JSON Schema（对象；描述性元数据，供文档与一致性判据）。
-    pub parameters: fn() -> Value,
-    /// 确认级（唯一来源；未知 id fail-safe 见 [`ActionCatalogue::confirmation_level`]）。
-    pub confirmation: ConfirmationLevel,
-    /// 执行体派发标识。
-    pub dispatch: ActionDispatch,
+    pub parameters: Value,
+    /// 是否必须在 `target_ids` 上操作（true ⇒ 空目标 = 假成功，`execute_action`
+    /// 必须 fail-closed `MISSING_TARGET_IDS`）。缺省 false（params 驱动的目标无关动作）。
+    #[serde(default)]
+    pub requires_targets: bool,
+    /// 确认级（字符串声明：Explicit / Preview / None；唯一来源；未知 id fail-safe 见
+    /// [`ActionCatalogue::confirmation_level`]）。
+    confirmation: String,
+    /// surface `execute_action` 的生成期按用户过滤判据（执行期 PEP 仍是授权权威）。
+    pub visibility: VisibilitySpec,
     /// 是否经 `execute_action` 工具的 `action_type` 枚举暴露给 LLM。
     pub expose_to_llm: bool,
+    /// 执行体绑定。
+    pub executor: ExecutorBinding,
+    /// NGAC 判定面派生条款（MUST 非空——动作无派生条款 = 声明不完整）。
+    pub ngac: NgacBinding,
 }
 
-fn params_status_transition() -> Value {
-    json!({
-        "type": "object",
-        "properties": {
-            "table": { "type": "string", "description": "目标表名（须落在 agent allowed_schemas 内）" },
-            "status": { "type": "string", "description": "目标状态值" },
-            "column": { "type": "string", "description": "状态列名（默认 status）" }
-        },
-        "required": ["table", "status"]
-    })
+#[derive(Debug, Deserialize)]
+struct Declaration {
+    #[allow(dead_code)] // 版本字段：声明格式演进锚点（当前 1）
+    version: u32,
+    actions: Vec<ActionSpec>,
 }
 
-fn params_batch_approve() -> Value {
-    json!({
-        "type": "object",
-        "properties": {
-            "action": { "type": "string", "enum": ["approve", "reject"], "description": "审批动作（默认 approve）" },
-            "opinion": { "type": "string", "description": "可选审批意见" }
+/// 解析声明（fail-loud：声明损坏 = panic，编译期资产损坏不可静默降级）。
+fn parse_declaration() -> Vec<ActionSpec> {
+    let decl: Declaration = serde_json::from_str(DECLARATION)
+        .expect("action-catalogue.json 声明损坏：include_str! 编译期资产 MUST 可解析");
+    // 结构不变量（声明面自检，fail-loud）：
+    // ① id 唯一；② 确认级合法；③ executor 绑定良构（local 必带 fn 键；trigger_crud 不带）；
+    // ④ ngac 派生条款非空；⑤ 参数 schema 为 object。
+    let mut seen = std::collections::HashSet::new();
+    for a in &decl.actions {
+        assert!(seen.insert(a.id.as_str()), "动作 id MUST 唯一：{}", a.id);
+        assert!(
+            matches!(a.confirmation.as_str(), "Explicit" | "Preview" | "None"),
+            "{} 确认级声明非法：{}",
+            a.id,
+            a.confirmation
+        );
+        match a.executor.kind.as_str() {
+            "local" => assert!(
+                a.executor.fn_key.as_deref().is_some_and(|k| !k.is_empty()),
+                "{} local 执行体绑定 MUST 带 fn 键",
+                a.id
+            ),
+            "trigger_crud" => assert!(
+                a.executor.fn_key.is_none(),
+                "{} trigger_crud 为通用执行体，MUST NOT 带 fn 键",
+                a.id
+            ),
+            other => panic!("{} 执行体 kind 非法：{}", a.id, other),
         }
-    })
+        assert!(
+            !a.ngac.derives_from.is_empty(),
+            "{} MUST 带 NGAC 派生条款（ngac.derives_from）",
+            a.id
+        );
+        assert!(
+            a.parameters.get("type").and_then(Value::as_str) == Some("object"),
+            "{} 参数 schema MUST 为 object",
+            a.id
+        );
+        a.visibility
+            .validate()
+            .unwrap_or_else(|e| panic!("{} visibility 声明非法：{}", a.id, e));
+    }
+    decl.actions
 }
 
-fn params_generate_document() -> Value {
-    json!({
-        "type": "object",
-        "properties": {
-            "draft_text": { "type": "string", "description": "草稿正文（或 content）" },
-            "content": { "type": "string", "description": "草稿正文（draft_text 的别名）" },
-            "doc_type": { "type": "string", "description": "单据类型标签（默认 document）" }
-        },
-        "required": ["draft_text"]
-    })
+static CATALOGUE: LazyLock<Vec<ActionSpec>> = LazyLock::new(parse_declaration);
+
+fn catalogue() -> &'static [ActionSpec] {
+    &CATALOGUE
 }
 
-fn params_send_notification() -> Value {
-    json!({
-        "type": "object",
-        "properties": {
-            "title": { "type": "string", "description": "通知标题" },
-            "content": { "type": "string", "description": "通知正文" },
-            "user_id": { "type": "integer", "description": "接收人（缺省用 target_ids[0] 或当前用户）" }
-        },
-        "required": ["title", "content"]
-    })
+fn confirmation_of(s: &str) -> ConfirmationLevel {
+    match s {
+        "Preview" => ConfirmationLevel::Preview,
+        "None" => ConfirmationLevel::None,
+        _ => ConfirmationLevel::Explicit,
+    }
 }
-
-fn params_ngac_org_policy_apply() -> Value {
-    json!({
-        "type": "object",
-        "properties": {
-            "operations": { "type": "array", "description": "规范操作清单（upsert_class/patch_class/create_rule/…）" }
-        },
-        "required": ["operations"]
-    })
-}
-
-fn params_ngac_strategy_apply() -> Value {
-    json!({
-        "type": "object",
-        "properties": {
-            "operations": { "type": "array", "description": "策略操作清单（association/prohibition/UA 指派）" }
-        },
-        "required": ["operations"]
-    })
-}
-
-fn params_system_config_apply() -> Value {
-    json!({
-        "type": "object",
-        "properties": {
-            "operations": { "type": "array", "description": "逐项配置变更（每项 op ∈ create_config/update_config/delete_config）" }
-        },
-        "required": ["operations"]
-    })
-}
-
-/// 动作目录（唯一真相源）：7 个动作。
-/// **只读分析**（NGAC dry-run / explain-paths）MUST NOT 入目录——它们经
-/// `ActionHandler::analyze` 独立可达（`wire-org-policy-declaration-fields` tasks 3.3），
-/// 以免与可执行动作共用 `execute_action` 枚举/确认级面（能力外溢）。
-pub const ACTION_CATALOGUE: &[ActionSpec] = &[
-    ActionSpec {
-        id: "status_transition",
-        description: "推进实体状态（通用 UPDATE + 触发器 NGAC 域门禁）",
-        target: ActionTarget::EntityRecord,
-        parameters: params_status_transition,
-        confirmation: ConfirmationLevel::Explicit,
-        dispatch: ActionDispatch::StatusTransition,
-        expose_to_llm: true,
-    },
-    ActionSpec {
-        id: "batch_approve",
-        description: "批量审批 / 驳回（approvals 服务层）",
-        target: ActionTarget::Approval,
-        parameters: params_batch_approve,
-        confirmation: ConfirmationLevel::Explicit,
-        dispatch: ActionDispatch::BatchApprove,
-        expose_to_llm: true,
-    },
-    ActionSpec {
-        id: "generate_document",
-        description: "生成单据草稿（assistant 消息落库）",
-        target: ActionTarget::Document,
-        parameters: params_generate_document,
-        confirmation: ConfirmationLevel::None,
-        dispatch: ActionDispatch::GenerateDocument,
-        expose_to_llm: true,
-    },
-    ActionSpec {
-        id: "send_notification",
-        description: "发送系统通知（system_push 落库服务）",
-        target: ActionTarget::Notification,
-        parameters: params_send_notification,
-        confirmation: ConfirmationLevel::Preview,
-        dispatch: ActionDispatch::SendNotification,
-        expose_to_llm: true,
-    },
-    // 以下三个动作**不暴露**给 LLM 的 execute_action 枚举——只经提案 actions[]
-    // 可达（ngac_policy_draft / ngac_strategy_draft / system_config_draft 产出）。
-    // 保持既有行为：MUST NOT 因收拢而把它们暴露给模型。
-    ActionSpec {
-        id: "ngac_org_policy_apply",
-        description: "NGAC 权限规范写入（SSO org-policy 服务层，admin 门控）",
-        target: ActionTarget::NgacPolicy,
-        parameters: params_ngac_org_policy_apply,
-        confirmation: ConfirmationLevel::Explicit,
-        dispatch: ActionDispatch::NgacOrgPolicyApply,
-        expose_to_llm: false,
-    },
-    ActionSpec {
-        id: "ngac_strategy_apply",
-        description: "NGAC 策略操作（association/prohibition/UA 指派，admin 门控）",
-        target: ActionTarget::NgacStrategy,
-        parameters: params_ngac_strategy_apply,
-        confirmation: ConfirmationLevel::Explicit,
-        dispatch: ActionDispatch::NgacStrategyApply,
-        expose_to_llm: false,
-    },
-    ActionSpec {
-        id: "system_config_apply",
-        description: "系统设置变更（凭证加密 + system_config.* 审计，admin 门控）",
-        target: ActionTarget::SystemConfig,
-        parameters: params_system_config_apply,
-        confirmation: ConfirmationLevel::Explicit,
-        dispatch: ActionDispatch::SystemConfigApply,
-        expose_to_llm: false,
-    },
-];
 
 /// 目录访问器。
 pub struct ActionCatalogue;
 
 impl ActionCatalogue {
-    /// 全部条目。
+    /// 全部条目（声明单源）。
     pub fn all() -> &'static [ActionSpec] {
-        ACTION_CATALOGUE
+        catalogue()
     }
 
     /// 按 id 查条目。
     pub fn get(id: &str) -> Option<&'static ActionSpec> {
-        ACTION_CATALOGUE.iter().find(|s| s.id == id)
+        catalogue().iter().find(|s| s.id == id)
     }
 
     /// LLM 经 `execute_action` 的 `action_type` 枚举可见的 id（目录中 `expose_to_llm` 项）。
     pub fn llm_exposed_ids() -> Vec<&'static str> {
-        ACTION_CATALOGUE
+        catalogue()
             .iter()
             .filter(|s| s.expose_to_llm)
-            .map(|s| s.id)
+            .map(|s| s.id.as_str())
             .collect()
+    }
+
+    /// 单个 id 是否属于 LLM 可见能力集（与 [`Self::llm_exposed_ids`] 同一真源
+    /// `expose_to_llm`，无中间 Vec 分配）。未知 id ⇒ `false`。
+    pub fn is_llm_exposed(id: &str) -> bool {
+        Self::get(id).is_some_and(|s| s.expose_to_llm)
+    }
+
+    /// surface 动作的生成期按用户过滤判据；未知 id ⇒ `None`（调用方 fail-closed）。
+    pub fn visibility(id: &str) -> Option<&'static VisibilitySpec> {
+        Self::get(id).map(|s| &s.visibility)
     }
 
     /// 确认级——目录派生；未知 id fail-safe 归 `Explicit`（无手写 match/通配）。
     pub fn confirmation_level(id: &str) -> ConfirmationLevel {
         Self::get(id)
-            .map(|s| s.confirmation.clone())
+            .map(|s| confirmation_of(&s.confirmation))
             .unwrap_or(ConfirmationLevel::Explicit)
     }
 }
@@ -254,39 +264,35 @@ mod tests {
     use super::*;
     use crate::tools::executor::ExecuteActionTool;
 
-    /// 全部 `ActionDispatch` 变体（测试本地清单）：用于断言目录穷尽覆盖派发面。
-    const ALL_DISPATCHES: &[ActionDispatch] = &[
-        ActionDispatch::BatchApprove,
-        ActionDispatch::SendNotification,
-        ActionDispatch::StatusTransition,
-        ActionDispatch::GenerateDocument,
-        ActionDispatch::NgacOrgPolicyApply,
-        ActionDispatch::NgacStrategyApply,
-        ActionDispatch::SystemConfigApply,
-    ];
-
-    /// 目录 = 派发可达动作集的单源：id 唯一、每个派发变体恰有一条、条数 = 变体数。
+    /// 声明结构不变量（解析期 fail-loud 之外的显式断言面）：条数 / 暴露面 / 执行体键唯一。
     #[test]
-    fn catalogue_covers_every_dispatch_exactly_once() {
+    fn declaration_structure_invariants() {
         let all = ActionCatalogue::all();
-        assert_eq!(all.len(), 7, "目录条数 = 既有 7 个动作");
-        assert_eq!(
-            all.len(),
-            ALL_DISPATCHES.len(),
-            "目录条数 MUST == 派发可达动作数"
+        // 迁移 golden 下限（=7 存量动作）：新增动作经声明加入是合法增长（R2 零 Rust），
+        // 收缩才是回归；暴露面恒 4 仍为行为 pin（新增 LLM 暴露动作 = 显式行为变更，须改 pin 过审）。
+        assert!(
+            all.len() >= 7,
+            "目录条数 MUST ≥ 迁移的 7 个存量动作（实得 {}）",
+            all.len()
         );
 
-        // id 唯一
-        let mut ids: Vec<&str> = all.iter().map(|s| s.id).collect();
-        ids.sort_unstable();
-        let before = ids.len();
-        ids.dedup();
-        assert_eq!(before, ids.len(), "动作 id MUST 唯一");
+        // 执行体键唯一：local fn 键不重复（trigger_crud 可多实例复用）
+        let mut local_fns: Vec<&str> = all
+            .iter()
+            .filter_map(|s| s.executor.fn_key.as_deref())
+            .collect();
+        local_fns.sort_unstable();
+        let before = local_fns.len();
+        local_fns.dedup();
+        assert_eq!(before, local_fns.len(), "local 执行体键 MUST 唯一");
 
-        // 每个派发变体恰有一条目录项（无遗漏、无重复）
-        for d in ALL_DISPATCHES {
-            let n = all.iter().filter(|s| s.dispatch == *d).count();
-            assert_eq!(n, 1, "派发变体 {:?} MUST 恰有一条目录项", d);
+        // 每个动作带 NGAC 派生条款（无条款 = 声明不完整，禁止新增手工注册路径）
+        for s in all {
+            assert!(
+                !s.ngac.derives_from.is_empty(),
+                "{} MUST 带 NGAC 派生条款",
+                s.id
+            );
         }
     }
 
@@ -324,6 +330,93 @@ mod tests {
         assert_eq!(enum_vals.len(), 4, "既有暴露面恒为 4 项（行为不变）");
     }
 
+    /// catalog 每个动作的 visibility MUST 与平台语义钉住；解析不变量拒绝非法形态。
+    #[test]
+    fn visibility_declarations_are_pinned_and_invariants_enforced() {
+        use VisibilitySpec::*;
+
+        assert_eq!(
+            ActionCatalogue::visibility("status_transition"),
+            Some(&TargetRows {
+                resource_type: None,
+                resource_type_param: Some("table".to_string()),
+                action: "update".to_string(),
+                action_param: None,
+                allowed_actions: vec![],
+            })
+        );
+        assert_eq!(
+            ActionCatalogue::visibility("batch_approve"),
+            Some(&TargetRows {
+                resource_type: Some("approval_instances".to_string()),
+                resource_type_param: None,
+                action: "approve".to_string(),
+                action_param: Some("action".to_string()),
+                allowed_actions: vec!["approve".to_string(), "reject".to_string()],
+            })
+        );
+        for id in ["generate_document", "send_notification"] {
+            assert_eq!(
+                ActionCatalogue::visibility(id),
+                Some(&Authenticated),
+                "{id}"
+            );
+        }
+        for id in [
+            "ngac_org_policy_apply",
+            "ngac_strategy_apply",
+            "system_config_apply",
+        ] {
+            assert_eq!(ActionCatalogue::visibility(id), Some(&Admin), "{id}");
+        }
+        assert_eq!(ActionCatalogue::visibility("no_such_action"), None);
+
+        // 目录内每条都有合法 visibility（解析期已断言，此处显式复核）。
+        for spec in ActionCatalogue::all() {
+            spec.visibility
+                .validate()
+                .unwrap_or_else(|e| panic!("{} visibility 非法：{e}", spec.id));
+        }
+
+        // 解析不变量：target_rows 的资源类型/动作派生形态 MUST 自洽。
+        let bad = |spec: VisibilitySpec| spec.validate().is_err();
+        assert!(bad(TargetRows {
+            resource_type: Some("t".into()),
+            resource_type_param: Some("table".into()),
+            action: "update".into(),
+            action_param: None,
+            allowed_actions: vec![],
+        }));
+        assert!(bad(TargetRows {
+            resource_type: None,
+            resource_type_param: None,
+            action: "update".into(),
+            action_param: None,
+            allowed_actions: vec![],
+        }));
+        assert!(bad(TargetRows {
+            resource_type: Some("t".into()),
+            resource_type_param: None,
+            action: "update".into(),
+            action_param: Some("op".into()),
+            allowed_actions: vec![],
+        }));
+        assert!(bad(TargetRows {
+            resource_type: Some("t".into()),
+            resource_type_param: None,
+            action: "update".into(),
+            action_param: None,
+            allowed_actions: vec!["update".into()],
+        }));
+        assert!(bad(TargetRows {
+            resource_type: Some("t".into()),
+            resource_type_param: None,
+            action: "update".into(),
+            action_param: Some("op".into()),
+            allowed_actions: vec!["other".into()],
+        }));
+    }
+
     /// 确认级 MUST 由目录派生且无通配依赖：每条与目录一致，未知 id fail-safe。
     #[test]
     fn confirmation_level_derived_from_catalogue_no_wildcard() {
@@ -356,10 +449,10 @@ mod tests {
             ActionCatalogue::confirmation_level("no_such_action"),
             ConfirmationLevel::Explicit
         ));
-        // 目录内每条都能被 get 命中（id 唯一、查表正确）且派发标识自洽
+        // 目录内每条都能被 get 命中（id 唯一、查表正确）且执行体绑定自洽
         for spec in ActionCatalogue::all() {
-            let found = ActionCatalogue::get(spec.id).expect("目录内 id MUST 可查");
-            assert_eq!(found.dispatch, spec.dispatch, "{} 派发标识自洽", spec.id);
+            let found = ActionCatalogue::get(spec.id.as_str()).expect("目录内 id MUST 可查");
+            assert_eq!(found.executor, spec.executor, "{} 执行体绑定自洽", spec.id);
         }
     }
 }

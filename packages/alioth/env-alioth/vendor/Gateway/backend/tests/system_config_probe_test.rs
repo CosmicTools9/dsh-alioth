@@ -57,11 +57,12 @@ fn authed_req(username: &str) -> HttpRequest {
 }
 
 async fn cleanup(pool: &sqlx::PgPool) {
-    sqlx::query(r#"DELETE FROM isahl."zc_id_prot-llm_config" WHERE code = $1"#)
-        .bind(CODE)
-        .execute(pool)
-        .await
-        .ok();
+    ::common::testing::cleanup_exec!(
+        pool,
+        r#"DELETE FROM isahl."zc_id_prot-llm_config" WHERE code = $1"#,
+        CODE
+    )
+    .ok();
 }
 
 async fn body_json(resp: actix_web::HttpResponse) -> Value {

@@ -23,6 +23,10 @@ use std::sync::Arc;
 #[derive(Debug, Deserialize)]
 pub struct ApproveRejectBody {
     pub opinion: Option<String>,
+    /// 意见附件（opinion-attachments）：file-manager file id（zuid 字符串序列化）。
+    /// 写意见行时落 `ak_attachment`；悬空引用（file 不存在）→ 400 且意见行不落。
+    #[serde(default, with = "common::serde_zuid::seq")]
+    pub attachment_ids: Vec<i64>,
 }
 
 /// 审批完成事件发布（PAGE-适航-07 闭环发布端）。
@@ -113,7 +117,16 @@ pub async fn approve(
     )
     .await?;
     let opinion = body.opinion.as_deref().unwrap_or("");
-    approve_inner(pool.get_ref(), bus.get_ref(), instance_id, user_id, opinion).await?;
+    assert_files_exist(pool.get_ref(), &body.attachment_ids).await?;
+    approve_inner(
+        pool.get_ref(),
+        bus.get_ref(),
+        instance_id,
+        user_id,
+        opinion,
+        &body.attachment_ids,
+    )
+    .await?;
 
     Ok(
         HttpResponse::Ok().json(ApiResponse::success(serde_json::json!({
@@ -123,6 +136,33 @@ pub async fn approve(
     )
 }
 
+/// 附件引用校验（opinion-attachments）：file id 必须存在于 file 族（5 张 live
+/// `zc_id_file-*` 任一；driver_directory 同款信任面——悬空引用 400 且意见不落）。
+pub(crate) async fn assert_files_exist(pool: &PgPool, file_ids: &[i64]) -> Result<(), ApiError> {
+    for fid in file_ids {
+        let ok = sqlx::query_scalar::<_, bool>(
+            r#"SELECT EXISTS (
+                 SELECT FROM isahl."zc_id_file-document" f WHERE f.id = $1 AND f.deleted_at IS NULL
+                 UNION ALL SELECT FROM isahl."zc_id_file-image" f WHERE f.id = $1 AND f.deleted_at IS NULL
+                 UNION ALL SELECT FROM isahl."zc_id_file-avatar" f WHERE f.id = $1 AND f.deleted_at IS NULL
+                 UNION ALL SELECT FROM isahl."zc_id_file-package" f WHERE f.id = $1 AND f.deleted_at IS NULL
+                 UNION ALL SELECT FROM isahl."zc_id_file-ver_ctrl" f WHERE f.id = $1 AND f.deleted_at IS NULL
+               )"#,
+        )
+        .bind(fid)
+        .fetch_one(pool)
+        .await
+        .map_err(|e| ApiError::Database(e.to_string()))?;
+        if !ok {
+            return Err(ApiError::Validation {
+                field: "attachmentIds".into(),
+                message: format!("附件引用不存在或已删除：{fid}"),
+            });
+        }
+    }
+    Ok(())
+}
+
 /// 审批意见落库（fk_list = 实例 id，避免跨实例串扰；qk_date 写当日标量时间锚）
 async fn insert_opinion(
     pool: &PgPool,
@@ -130,6 +170,7 @@ async fn insert_opinion(
     notice: &str,
     opinion: &str,
     user_id: i64,
+    attachment_ids: &[i64],
 ) -> Result<(), ApiError> {
     let date_anchor = today_date_anchor(pool).await?;
     // 坐标静态绑定（§6.12；code→ZUID 解析，禁硬编码 ZUID）：意见叶行落 dk 三元组
@@ -137,13 +178,14 @@ async fn insert_opinion(
         crate::dk::resolve_ontology_coords_pool(pool, crate::dk::DkEntity::JcFtaNc).await?;
     sqlx::query(
         r#"INSERT INTO isahl."zc_id_deta-opinion"
-           (id, notice, opinion, fk_list, fk_biller, qk_date, created_at, dk_scene, dk_factor, dk_function)
-           VALUES (isahl.gen_next_zuid(), $1, $2, $3, $4, $5, NOW(), $6, $7, $8)"#,
+           (id, notice, opinion, fk_list, fk_biller, ak_attachment, qk_date, created_at, dk_scene, dk_factor, dk_function)
+           VALUES (isahl.gen_next_zuid(), $1, $2, $3, $4, $5, $6, NOW(), $7, $8, $9)"#,
     )
     .bind(notice)
     .bind(opinion)
     .bind(instance_id)
     .bind(user_id)
+    .bind(attachment_ids)
     .bind(Some(date_anchor))
     .bind(dk_scene)
     .bind(dk_factor)
@@ -154,7 +196,10 @@ async fn insert_opinion(
 }
 
 /// 校验实例存在（批量/单条共用）
-async fn ensure_instance_exists(pool: &PgPool, instance_id: i64) -> Result<(), ApiError> {
+pub(crate) async fn ensure_instance_exists(
+    pool: &PgPool,
+    instance_id: i64,
+) -> Result<(), ApiError> {
     sqlx::query_scalar::<_, i64>(
         r#"SELECT id FROM isahl."zc_id_oper-approve" WHERE id = $1 AND deleted_at IS NULL"#,
     )
@@ -169,7 +214,7 @@ async fn ensure_instance_exists(pool: &PgPool, instance_id: i64) -> Result<(), A
 /// 实例可 approve/reject/abstain——终态实例（approved/rejected/withdrawn/
 /// cancelled/abstained，含会签竞签取消方）返回 Validation，不写意见、不推进。
 /// 与 withdraw.rs current_status 同模式（读生命周期主状态桥，非意见派生）。
-async fn assert_pending(pool: &PgPool, instance_id: i64) -> Result<(), ApiError> {
+pub(crate) async fn assert_pending(pool: &PgPool, instance_id: i64) -> Result<(), ApiError> {
     let code: Option<String> = sqlx::query_scalar(
         r#"SELECT s.code FROM isahl."zc_id_lifecycle_r_primary-status" ls
            JOIN isahl."zc_id_stus-approve" s ON s.id = ls.ref_right
@@ -182,6 +227,13 @@ async fn assert_pending(pool: &PgPool, instance_id: i64) -> Result<(), ApiError>
     .map_err(|e| ApiError::Database(e.to_string()))?
     .flatten();
     if let Some(code) = code.filter(|c| c != "pending") {
+        if code == "suspended" {
+            // 人工挂起（runtime-suspend-resume）：可操作指引——resume 后再动作
+            return Err(ApiError::Conflict(
+                "实例已人工暂停，不可审批：先 POST /approval-instances/{id}/resume 恢复"
+                    .to_string(),
+            ));
+        }
         return Err(ApiError::Validation {
             field: "instance".into(),
             message: format!("实例已 {code}，不可再操作"),
@@ -201,10 +253,19 @@ pub(crate) async fn approve_inner(
     instance_id: i64,
     user_id: i64,
     opinion: &str,
+    attachment_ids: &[i64],
 ) -> Result<(), ApiError> {
     ensure_instance_exists(pool, instance_id).await?;
     assert_pending(pool, instance_id).await?;
-    insert_opinion(pool, instance_id, APPROVE_NOTICE, opinion, user_id).await?;
+    insert_opinion(
+        pool,
+        instance_id,
+        APPROVE_NOTICE,
+        opinion,
+        user_id,
+        attachment_ids,
+    )
+    .await?;
     update_lifecycle_status(pool, instance_id, "approved", "已通过", user_id).await?;
     advance_flow(pool, instance_id, user_id, Some(bus)).await?;
     // 注册审批的 auth 域副作用（激活/禁用 + 主体绑定 + employee UA 授予）不在本层：
@@ -225,10 +286,19 @@ pub(crate) async fn reject_inner(
     instance_id: i64,
     user_id: i64,
     opinion: &str,
+    attachment_ids: &[i64],
 ) -> Result<(), ApiError> {
     ensure_instance_exists(pool, instance_id).await?;
     assert_pending(pool, instance_id).await?;
-    insert_opinion(pool, instance_id, REJECT_NOTICE, opinion, user_id).await?;
+    insert_opinion(
+        pool,
+        instance_id,
+        REJECT_NOTICE,
+        opinion,
+        user_id,
+        attachment_ids,
+    )
+    .await?;
     update_lifecycle_status(pool, instance_id, "rejected", "已拒绝", user_id).await?;
     // fix-approval-engine-semantics P1-4：任一驳回即节点驳回——会签/或签的
     // 其余在途兄弟实例取消（cancelled 桥）；sequential 无并发兄弟，调用为空操作。
@@ -269,9 +339,18 @@ pub async fn reject(
     )
     .await?;
     let opinion = body.opinion.as_deref().unwrap_or("");
+    assert_files_exist(pool.get_ref(), &body.attachment_ids).await?;
     // fix-approval-action-chain P0-3：reject_inner 补齐 rejected 生命周期桥
     // （此前 reject 只写意见+事件，桥缺失导致状态双源漂移）。
-    reject_inner(pool.get_ref(), bus.get_ref(), instance_id, user_id, opinion).await?;
+    reject_inner(
+        pool.get_ref(),
+        bus.get_ref(),
+        instance_id,
+        user_id,
+        opinion,
+        &body.attachment_ids,
+    )
+    .await?;
     // 2026-09-02 A3：vote 节点终态动作触发终局判定（quorum 未达全员已行动 → 自动驳回）
     crate::advance::vote_terminal_advance(
         pool.get_ref(),
@@ -281,7 +360,7 @@ pub async fn reject(
     )
     .await?;
     // 2026-09-02 A5：驳回路由（vote 表决与 stop 配置在 route_reject 内判定）
-    crate::advance::route_reject(pool.get_ref(), instance_id, user_id).await?;
+    crate::advance::route_reject(pool.get_ref(), instance_id, user_id, Some(bus.get_ref())).await?;
 
     Ok(
         HttpResponse::Ok().json(ApiResponse::success(serde_json::json!({
@@ -337,7 +416,16 @@ pub async fn abstain(
     }
     assert_pending(pool.get_ref(), instance_id).await?;
     let opinion = body.opinion.as_deref().unwrap_or("");
-    insert_opinion(pool.get_ref(), instance_id, "弃权", opinion, user_id).await?;
+    assert_files_exist(pool.get_ref(), &body.attachment_ids).await?;
+    insert_opinion(
+        pool.get_ref(),
+        instance_id,
+        "弃权",
+        opinion,
+        user_id,
+        &body.attachment_ids,
+    )
+    .await?;
     update_lifecycle_status(pool.get_ref(), instance_id, "abstained", "已弃权", user_id).await?;
     // 终局判定（与 reject 同策略；弃权事件不单独发布——无订阅者契约）
     crate::advance::vote_terminal_advance(
@@ -364,7 +452,8 @@ pub fn register(cfg: &mut web::ServiceConfig) {
 
 /// 更新生命周期主状态（zc_id_lifecycle_r_primary-status）
 /// pub(crate)：SLA 超时自动驳回（sla_timeout.rs）复用同一链路
-pub(crate) async fn update_lifecycle_status(
+/// 实例生命周期主状态的唯一写径（三态 upsert + 终态守卫）；跨域/测试复用同一实现。
+pub async fn update_lifecycle_status(
     pool: &PgPool,
     instance_id: i64,
     status_code: &str,
@@ -385,7 +474,7 @@ pub(crate) async fn update_lifecycle_status(
         None => {
             sqlx::query_scalar::<_, i64>(
                 r#"INSERT INTO isahl."zc_id_stus-approve" (id, code, notice, flag)
-                   VALUES (isahl.gen_next_uid(73), $1, $2, $3::isahl.status_flag) RETURNING id"#,
+                   VALUES (isahl.gen_next_uid(101), $1, $2, $3::isahl.status_flag) RETURNING id"#,
             )
             .bind(status_code)
             .bind(status_notice)
@@ -459,15 +548,9 @@ pub(crate) async fn update_lifecycle_status(
             .map_err(|e| ApiError::Database(e.to_string()))?;
         }
         None => {
-            sqlx::query(
-                r#"INSERT INTO isahl."zc_id_lifecycle_r_primary-status" (id, ref_left, ref_right)
-                   VALUES (isahl.gen_next_uid(260), $1, $2)"#,
-            )
-            .bind(instance_id)
-            .bind(status_id)
-            .execute(pool)
-            .await
-            .map_err(|e| ApiError::Database(e.to_string()))?;
+            crud::audit_outbox::upsert_primary_status(pool, instance_id, status_id, None)
+                .await
+                .map_err(|e| ApiError::Database(e.to_string()))?;
         }
     }
 
@@ -503,7 +586,15 @@ pub(crate) async fn record_system_verdict(
     notice: &str,
     opinion: &str,
 ) -> Result<(), ApiError> {
-    insert_opinion(pool, instance_id, notice, opinion, common::SYSTEM_USER_ID).await?;
+    insert_opinion(
+        pool,
+        instance_id,
+        notice,
+        opinion,
+        common::SYSTEM_USER_ID,
+        &[],
+    )
+    .await?;
     update_lifecycle_status(
         pool,
         instance_id,

@@ -45,13 +45,21 @@ fn en_dict() -> &'static HashMap<String, HashMap<String, String>> {
     })
 }
 
-/// 请求 Accept-Language 头是否解析为 en（en/en-US/en-GB 等前缀匹配）。
+/// 请求 Accept-Language 头是否走 en 显示面（en/en-US/en-GB 等前缀匹配）。
+///
+/// `fr`/`fr-FR` 也走 en 面：平台尚无法语数据字典（`locales/fr.json`），回落到英文显示名
+/// 比回落到中文 `notice` 更符合「法语界面」；待法语字典落地后再分流。
 /// 空头/其他语言一律 false（zh 默认）。
 pub fn accept_is_en(header: Option<&str>) -> bool {
     let Some(header) = header else { return false };
     header.split(',').any(|part| {
-        let lang = part.split(';').next().unwrap_or("").trim();
-        lang.eq_ignore_ascii_case("en") || lang.to_ascii_lowercase().starts_with("en-")
+        let lang = part
+            .split(';')
+            .next()
+            .unwrap_or("")
+            .trim()
+            .to_ascii_lowercase();
+        lang == "en" || lang.starts_with("en-") || lang == "fr" || lang.starts_with("fr-")
     })
 }
 
@@ -111,6 +119,14 @@ mod tests {
             localize_notice("zc_id_cons-timezone-cate", None, Some("阿比让时间"), false),
             Some("阿比让时间".to_string())
         );
+    }
+
+    #[test]
+    fn accept_language_fr_uses_en_face() {
+        assert!(accept_is_en(Some("fr-FR,fr;q=0.9")));
+        assert!(accept_is_en(Some("fr")));
+        assert!(!accept_is_en(Some("zh-CN")));
+        assert!(!accept_is_en(None));
     }
 
     #[test]
@@ -214,7 +230,7 @@ mod tests {
         assert!(accept_is_en(Some("zh-CN,en;q=0.8"))); // 含 en 即 en 优先
         assert!(!accept_is_en(Some("zh-CN,zh;q=0.9")));
         assert!(!accept_is_en(None));
-        assert!(!accept_is_en(Some("fr-FR")));
+        assert!(accept_is_en(Some("fr-FR")));
     }
 
     #[test]

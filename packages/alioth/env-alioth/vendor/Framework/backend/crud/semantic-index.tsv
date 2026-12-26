@@ -1,0 +1,145 @@
+# alioth-semantic-index	format=1
+# model_version: v10.1.26
+# generated_from: isahl_meta.meta_field_semantics（approved+effective）⇄ meta_business_terms ⇄ meta_fields.config->enum_values
+# 列序 S: collection<TAB>field<TAB>description<TAB>source_level<TAB>terms<TAB>enum_values
+# terms = 条目以 \x1F 连接；条目 = name \x1E definition \x1E synonyms；synonyms 以 \x1D 连接
+# enum_values = 条目以 \x1E 连接；条目 = code \x1D label（纯 code 数组形态 ⇒ label=code）
+# 文本转义：\\ \t \n \r \x1F \x1E \x1D（生成器转义，build.rs 还原）；空 terms/enum = 空列
+# approved-only：pending/rejected/被替换行永不出现在本产物（change add-ai-semantic-context-projection）
+S	zc_id_bom-input_rr_item	place	输入到`场所`	catalog_existing		
+S	zc_id_bom-output_rr_item	place	从`场所`中输出	catalog_existing		
+S	zc_id_cons-factor-cate	a_type_	参与交换的主体（人）在指定的空间（场），通过约定的媒介（箱），交换指定的对象（货），交换的过程信息（财）同时为参与方可见。空间包括地理空间、数据空间与信息渠道。人、箱、货、场、财可相互转化；发生转化时，时序前因由 zc_id_lifecycle.ak_source 表达。	steward_specified	交换总定义\x1E参与交换的主体（人）在指定的空间（场），通过约定的媒介（箱），交换指定的对象（货），交换的过程信息（财）同时为参与方可见。\x1E五要素交换\x1D交换定义\x1F空间\x1E交换发生的指定空间，包括地理空间、数据空间与信息渠道。\x1E信息渠道\x1D地理空间\x1D场\x1D数据空间\x1F要素转化\x1E人、箱、货、场、财可相互转化；发生转化时，其时序“因”由 zc_id_lifecycle.ak_source 中的前因生命周期行 ID 数组表达。\x1E五要素互化\x1D时序前因\x1D生命周期变换	
+S	zc_id_deta-bill-check	discount_price	原价基础上 +价或-价，原价1000，+30/-30	catalog_existing		
+S	zc_id_deta-bill-check	goods	实现-范例	catalog_existing		
+S	zc_id_deta-counting	voucher	之所以是M2O因为。voucher 是对应2个storage的，那么盘点明细就是2条；此条交易纪录后进行盘点	catalog_existing		
+S	zc_id_deta-trade_order	deal	实现实例	catalog_existing		
+S	zc_id_deta-trade_order	delivery	实现实例	catalog_existing		
+S	zc_id_deta-trade_order	demand	实现实例	catalog_existing		
+S	zc_id_deta-trade_order	goods	实现范例	catalog_existing		
+S	zc_id_devi-seal	category	铅封:集装箱、篷布、封条	catalog_existing		
+S	zc_id_even-accident	health	评估被处理的程度	catalog_existing		
+S	zc_id_even-accident	urgent	评估事件要被处理的紧急程度	catalog_existing		
+S	zc_id_even-alert	health	评估被处理的程度	catalog_existing		
+S	zc_id_even-alert	urgent	评估事件要被处理的紧急程度	catalog_existing		
+S	zc_id_even-damage	health	评估被处理的程度	catalog_existing		
+S	zc_id_even-damage	urgent	评估事件要被处理的紧急程度	catalog_existing		
+S	zc_id_even-issue	health	评估被处理的程度	catalog_existing		
+S	zc_id_even-issue	urgent	评估事件要被处理的紧急程度	catalog_existing		
+S	zc_id_even-log	health	评估被处理的程度	catalog_existing		
+S	zc_id_even-log	urgent	评估事件要被处理的紧急程度	catalog_existing		
+S	zc_id_even-report	health	评估被处理的程度	catalog_existing		
+S	zc_id_even-report	urgent	评估事件要被处理的紧急程度	catalog_existing		
+S	zc_id_even-tracking	health	评估被处理的程度	catalog_existing		
+S	zc_id_even-tracking	urgent	评估事件要被处理的紧急程度	catalog_existing		
+S	zc_id_event	health	评估被处理的程度	catalog_existing		
+S	zc_id_event	urgent	评估事件要被处理的紧急程度	catalog_existing		
+S	zc_id_lifecycle	ak_source	生命周期转化的时序“因”：保存一个或多个前因生命周期行 ID；人、箱、货、场、财发生相互转化时，以该标量 ID 数组衔接转化前后的因果链。	steward_specified	要素转化\x1E人、箱、货、场、财可相互转化；发生转化时，其时序“因”由 zc_id_lifecycle.ak_source 中的前因生命周期行 ID 数组表达。\x1E五要素互化\x1D时序前因\x1D生命周期变换	
+S	zc_id_oper-approve	arrived	只有「实现·实例」这个字段有值	catalog_existing		
+S	zc_id_oper-approve	bills	一定要注意<工单>不是单据，所以不可能出现在这个关系中	catalog_existing		
+S	zc_id_oper-audit_acc	arrived	只有「实现·实例」这个字段有值	catalog_existing		
+S	zc_id_oper-audit_acc	bills	一定要注意<工单>不是单据，所以不可能出现在这个关系中	catalog_existing		
+S	zc_id_oper-audit_prj	arrived	只有「实现·实例」这个字段有值	catalog_existing		
+S	zc_id_oper-audit_prj	bills	一定要注意<工单>不是单据，所以不可能出现在这个关系中	catalog_existing		
+S	zc_id_oper-check_bill	arrived	只有「实现·实例」这个字段有值	catalog_existing		
+S	zc_id_oper-check_bill	bills	一定要注意<工单>不是单据，所以不可能出现在这个关系中	catalog_existing		
+S	zc_id_oper-clearance_import	arrived	只有「实现·实例」这个字段有值	catalog_existing		
+S	zc_id_oper-clearance_import	bills	一定要注意<工单>不是单据，所以不可能出现在这个关系中	catalog_existing		
+S	zc_id_oper-confirm_bill	arrived	只有「实现·实例」这个字段有值	catalog_existing		
+S	zc_id_oper-confirm_bill	bills	一定要注意<工单>不是单据，所以不可能出现在这个关系中	catalog_existing		
+S	zc_id_oper-declaration_export	arrived	只有「实现·实例」这个字段有值	catalog_existing		
+S	zc_id_oper-declaration_export	bills	一定要注意<工单>不是单据，所以不可能出现在这个关系中	catalog_existing		
+S	zc_id_oper-fo_booking	arrived	只有「实现·实例」这个字段有值	catalog_existing		
+S	zc_id_oper-fo_booking	bills	一定要注意<工单>不是单据，所以不可能出现在这个关系中	catalog_existing		
+S	zc_id_oper-gate	arrived	只有「实现·实例」这个字段有值	catalog_existing		
+S	zc_id_oper-gate	bills	一定要注意<工单>不是单据，所以不可能出现在这个关系中	catalog_existing		
+S	zc_id_oper-goods_pick	arrived	只有「实现·实例」这个字段有值	catalog_existing		
+S	zc_id_oper-inbound	arrived	只有「实现·实例」这个字段有值	catalog_existing		
+S	zc_id_oper-lading	arrived	只有「实现·实例」这个字段有值	catalog_existing		
+S	zc_id_oper-lading	bills	一定要注意<工单>不是单据，所以不可能出现在这个关系中	catalog_existing		
+S	zc_id_oper-merchandise_on	arrived	只有「实现·实例」这个字段有值	catalog_existing		
+S	zc_id_oper-merchandise_on	bills	一定要注意<工单>不是单据，所以不可能出现在这个关系中	catalog_existing		
+S	zc_id_oper-move	arrived	只有「实现·实例」这个字段有值	catalog_existing		
+S	zc_id_oper-move	bills	一定要注意<工单>不是单据，所以不可能出现在这个关系中	catalog_existing		
+S	zc_id_oper-outbound	arrived	只有「实现·实例」这个字段有值	catalog_existing		
+S	zc_id_oper-payload_sort	arrived	只有「实现·实例」这个字段有值	catalog_existing		
+S	zc_id_oper-payment	arrived	只有「实现·实例」这个字段有值	catalog_existing		
+S	zc_id_oper-payment	bills	一定要注意<工单>不是单据，所以不可能出现在这个关系中	catalog_existing		
+S	zc_id_oper-pick_to_bin	arrived	只有「实现·实例」这个字段有值	catalog_existing		
+S	zc_id_oper-planing	arrived	只有「实现·实例」这个字段有值	catalog_existing		
+S	zc_id_oper-planing	bills	一定要注意<工单>不是单据，所以不可能出现在这个关系中	catalog_existing		
+S	zc_id_oper-put_in_stock	arrived	只有「实现·实例」这个字段有值	catalog_existing		
+S	zc_id_oper-put_in_stock	bills	一定要注意<工单>不是单据，所以不可能出现在这个关系中	catalog_existing		
+S	zc_id_oper-put_to_store	arrived	只有「实现·实例」这个字段有值	catalog_existing		
+S	zc_id_oper-register	arrived	只有「实现·实例」这个字段有值	catalog_existing		
+S	zc_id_oper-register	bills	一定要注意<工单>不是单据，所以不可能出现在这个关系中	catalog_existing		
+S	zc_id_oper-resp_inquiry	arrived	只有「实现·实例」这个字段有值	catalog_existing		
+S	zc_id_oper-resp_inquiry	bills	一定要注意<工单>不是单据，所以不可能出现在这个关系中	catalog_existing		
+S	zc_id_oper-sales_order	arrived	只有「实现·实例」这个字段有值	catalog_existing		
+S	zc_id_oper-sales_order	bills	一定要注意<工单>不是单据，所以不可能出现在这个关系中	catalog_existing		
+S	zc_id_oper-sign	arrived	只有「实现·实例」这个字段有值	catalog_existing		
+S	zc_id_oper-smtv_review	arrived	只有「实现·实例」这个字段有值	catalog_existing		
+S	zc_id_oper-smtv_review	bills	一定要注意<工单>不是单据，所以不可能出现在这个关系中	catalog_existing		
+S	zc_id_oper-storage	arrived	只有「实现·实例」这个字段有值	catalog_existing		
+S	zc_id_oper-storage	bills	一定要注意<工单>不是单据，所以不可能出现在这个关系中	catalog_existing		
+S	zc_id_oper-take_off_stock	arrived	只有「实现·实例」这个字段有值	catalog_existing		
+S	zc_id_oper-take_off_stock	bills	一定要注意<工单>不是单据，所以不可能出现在这个关系中	catalog_existing		
+S	zc_id_oper-test	arrived	只有「实现·实例」这个字段有值	catalog_existing		
+S	zc_id_oper-test	bills	一定要注意<工单>不是单据，所以不可能出现在这个关系中	catalog_existing		
+S	zc_id_oper-trailer	arrived	只有「实现·实例」这个字段有值	catalog_existing		
+S	zc_id_oper-trailer	bills	一定要注意<工单>不是单据，所以不可能出现在这个关系中	catalog_existing		
+S	zc_id_oper-transport_tracking	arrived	只有「实现·实例」这个字段有值	catalog_existing		
+S	zc_id_oper-transport_tracking	bills	一定要注意<工单>不是单据，所以不可能出现在这个关系中	catalog_existing		
+S	zc_id_oper-tsp_package	arrived	只有「实现·实例」这个字段有值	catalog_existing		
+S	zc_id_operation	arrived	只有「实现·实例」这个字段有值	catalog_existing		
+S	zc_id_prjt-proc_ctrl	amount	设计实例:预算\n实现范例:费用(历史)\n实现实例:费用\n	catalog_existing		
+S	zc_id_prod-freight_air-sales	period	服务时间段，设计范例：历史可用时段，设计实例：可用时段，实现范例：历史服务时段，实现实例：服务时段，	catalog_existing		
+S	zc_id_prod-freight_inland-made	period	服务时间段，设计范例：历史可用时段，设计实例：可用时段，实现范例：历史服务时段，实现实例：服务时段，	catalog_existing		
+S	zc_id_prod-freight_inland-purchase	period	服务时间段，设计范例：历史可用时段，设计实例：可用时段，实现范例：历史服务时段，实现实例：服务时段，	catalog_existing		
+S	zc_id_prod-freight_inland-request	period	服务时间段，设计范例：历史可用时段，设计实例：可用时段，实现范例：历史服务时段，实现实例：服务时段，	catalog_existing		
+S	zc_id_prod-freight_inland-sales	period	服务时间段，设计范例：历史可用时段，设计实例：可用时段，实现范例：历史服务时段，实现实例：服务时段，	catalog_existing		
+S	zc_id_prod-freight_ocean-purchase	period	服务时间段，设计范例：历史可用时段，设计实例：可用时段，实现范例：历史服务时段，实现实例：服务时段，	catalog_existing		
+S	zc_id_prod-freight_ocean-request	period	服务时间段，设计范例：历史可用时段，设计实例：可用时段，实现范例：历史服务时段，实现实例：服务时段，	catalog_existing		
+S	zc_id_prod-freight_ocean-sales	period	服务时间段，设计范例：历史可用时段，设计实例：可用时段，实现范例：历史服务时段，实现实例：服务时段，	catalog_existing		
+S	zc_id_prod-freight_rail-made	period	服务时间段，设计范例：历史可用时段，设计实例：可用时段，实现范例：历史服务时段，实现实例：服务时段，	catalog_existing		
+S	zc_id_prod-freight_rail-purchase	period	服务时间段，设计范例：历史可用时段，设计实例：可用时段，实现范例：历史服务时段，实现实例：服务时段，	catalog_existing		
+S	zc_id_prod-freight_rail-request	period	服务时间段，设计范例：历史可用时段，设计实例：可用时段，实现范例：历史服务时段，实现实例：服务时段，	catalog_existing		
+S	zc_id_prod-freight_rail-sales	period	服务时间段，设计范例：历史可用时段，设计实例：可用时段，实现范例：历史服务时段，实现实例：服务时段，	catalog_existing		
+S	zc_id_prod-freight_road-made	period	服务时间段，设计范例：历史可用时段，设计实例：可用时段，实现范例：历史服务时段，实现实例：服务时段，	catalog_existing		
+S	zc_id_prod-freight_road-purchase	period	服务时间段，设计范例：历史可用时段，设计实例：可用时段，实现范例：历史服务时段，实现实例：服务时段，	catalog_existing		
+S	zc_id_prod-freight_road-request	period	服务时间段，设计范例：历史可用时段，设计实例：可用时段，实现范例：历史服务时段，实现实例：服务时段，	catalog_existing		
+S	zc_id_prod-freight_road-request	process	实现范例	catalog_existing		
+S	zc_id_prod-freight_road-request	prod-sales	实现范例	catalog_existing		
+S	zc_id_prod-freight_road-sales	period	服务时间段，设计范例：历史可用时段，设计实例：可用时段，实现范例：历史服务时段，实现实例：服务时段，	catalog_existing		
+S	zc_id_prod-pxy-fo_express-made	period	服务时间段，设计范例：历史可用时段，设计实例：可用时段，实现范例：历史服务时段，实现实例：服务时段，	catalog_existing		
+S	zc_id_prod-pxy-fo_express-purchase	period	服务时间段，设计范例：历史可用时段，设计实例：可用时段，实现范例：历史服务时段，实现实例：服务时段，	catalog_existing		
+S	zc_id_prod-pxy-fo_express-request	period	服务时间段，设计范例：历史可用时段，设计实例：可用时段，实现范例：历史服务时段，实现实例：服务时段，	catalog_existing		
+S	zc_id_prod-pxy-fo_express-sales	period	服务时间段，设计范例：历史可用时段，设计实例：可用时段，实现范例：历史服务时段，实现实例：服务时段，	catalog_existing		
+S	zc_id_prod-pxy-fo_fcl-purchase	period	服务时间段，设计范例：历史可用时段，设计实例：可用时段，实现范例：历史服务时段，实现实例：服务时段，	catalog_existing		
+S	zc_id_prod-pxy-fo_fcl-request	period	服务时间段，设计范例：历史可用时段，设计实例：可用时段，实现范例：历史服务时段，实现实例：服务时段，	catalog_existing		
+S	zc_id_prod-pxy-fo_fcl-sales	period	服务时间段，设计范例：历史可用时段，设计实例：可用时段，实现范例：历史服务时段，实现实例：服务时段，	catalog_existing		
+S	zc_id_prod-pxy-fo_lcl-purchase	period	服务时间段，设计范例：历史可用时段，设计实例：可用时段，实现范例：历史服务时段，实现实例：服务时段，	catalog_existing		
+S	zc_id_prod-pxy-fo_lcl-request	period	服务时间段，设计范例：历史可用时段，设计实例：可用时段，实现范例：历史服务时段，实现实例：服务时段，	catalog_existing		
+S	zc_id_prod-pxy-fo_lcl-sales	period	服务时间段，设计范例：历史可用时段，设计实例：可用时段，实现范例：历史服务时段，实现实例：服务时段，	catalog_existing		
+S	zc_id_prod-pxy-fo_ltl-made	period	服务时间段，设计范例：历史可用时段，设计实例：可用时段，实现范例：历史服务时段，实现实例：服务时段，	catalog_existing		
+S	zc_id_prod-pxy-fo_ltl-purchase	period	服务时间段，设计范例：历史可用时段，设计实例：可用时段，实现范例：历史服务时段，实现实例：服务时段，	catalog_existing		
+S	zc_id_prod-pxy-fo_ltl-request	period	服务时间段，设计范例：历史可用时段，设计实例：可用时段，实现范例：历史服务时段，实现实例：服务时段，	catalog_existing		
+S	zc_id_prod-pxy-fo_ltl-sales	period	服务时间段，设计范例：历史可用时段，设计实例：可用时段，实现范例：历史服务时段，实现实例：服务时段，	catalog_existing		
+S	zc_id_prod-rdc_express-purchase	period	服务时间段，设计范例：历史可用时段，设计实例：可用时段，实现范例：历史服务时段，实现实例：服务时段，	catalog_existing		
+S	zc_id_prod-rdc_express-request	period	服务时间段，设计范例：历史可用时段，设计实例：可用时段，实现范例：历史服务时段，实现实例：服务时段，	catalog_existing		
+S	zc_id_prod-rdc_express-sales	period	服务时间段，设计范例：历史可用时段，设计实例：可用时段，实现范例：历史服务时段，实现实例：服务时段，	catalog_existing		
+S	zc_id_prod-rdc_pickup-purchase	period	服务时间段，设计范例：历史可用时段，设计实例：可用时段，实现范例：历史服务时段，实现实例：服务时段，	catalog_existing		
+S	zc_id_prod-rdc_pickup-request	period	服务时间段，设计范例：历史可用时段，设计实例：可用时段，实现范例：历史服务时段，实现实例：服务时段，	catalog_existing		
+S	zc_id_prod-rdc_pickup-sales	period	服务时间段，设计范例：历史可用时段，设计实例：可用时段，实现范例：历史服务时段，实现实例：服务时段，	catalog_existing		
+S	zc_id_prod-traffic	period	服务时间段，设计范例：历史可用时段，设计实例：可用时段，实现范例：历史服务时段，实现实例：服务时段，	catalog_existing		
+S	zc_id_prod-transfer_p2p-purchase	period	服务时间段，设计范例：历史可用时段，设计实例：可用时段，实现范例：历史服务时段，实现实例：服务时段，	catalog_existing		
+S	zc_id_prod-transfer_p2p-request	period	服务时间段，设计范例：历史可用时段，设计实例：可用时段，实现范例：历史服务时段，实现实例：服务时段，	catalog_existing		
+S	zc_id_prod-transfer_p2p-sales	period	服务时间段，设计范例：历史可用时段，设计实例：可用时段，实现范例：历史服务时段，实现实例：服务时段，	catalog_existing		
+S	zc_id_prod-transport_rr_stop	period	st_date,ed_date	catalog_existing		
+S	zc_id_production	project	产品目标 1:N 子项目\n项目 1:N 项目产出	catalog_existing		
+S	zc_id_project	amount	设计实例:预算\n实现范例:费用(历史)\n实现实例:费用\n	catalog_existing		
+S	zc_id_standard	reference	引用其他标准	catalog_existing		
+S	zc_id_storage_rr_stock-in	period	in_timestamp, out_timestamp	catalog_existing		
+S	zc_id_storage_rr_stock-in	qk_period	置入时间段（标量引用 → zc_id_segm-date）	catalog_existing		
+S	zc_id_storage_rr_stock-in	ref_left	父容器（储元）	catalog_existing		
+S	zc_id_storage_rr_stock-in	ref_right	子储元	catalog_existing		
+S	zc_id_task-counting	fk_place	盘点储位（储元引用）	catalog_existing		

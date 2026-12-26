@@ -65,10 +65,11 @@ impl TriggerTemplate for ForeignKeyRelationMapperTemplate {
 
         let id: i64 = get_field(new, "id").unwrap_or(0);
         let created_by_id: Option<i64> = get_field(new, "created_by_id");
-        let created_at: Option<String> = get_field(new, "created_at");
         let updated_by_id: Option<i64> = get_field(new, "updated_by_id");
-        let updated_at: Option<String> = get_field(new, "updated_at");
 
+        // 桥表 created_at / updated_at 均为 timestamptz 且有 DEFAULT now()：
+        // 执行器 bind_value 把 Value::String 绑成 TEXT，直接参数绑定会类型不匹配；
+        // 故桥行时间戳一律走 DB 默认值，不在值的映射里携带时间列。
         let mut result = TriggerResult::new();
         let mut has_changes = false;
 
@@ -96,18 +97,10 @@ impl TriggerTemplate for ForeignKeyRelationMapperTemplate {
                                     .unwrap_or(Value::Null),
                             );
                             values.insert(
-                                "created_at".to_string(),
-                                created_at.clone().map(Value::String).unwrap_or(Value::Null),
-                            );
-                            values.insert(
                                 "updated_by_id".to_string(),
                                 updated_by_id
                                     .map(|v| Value::Number(v.into()))
                                     .unwrap_or(Value::Null),
-                            );
-                            values.insert(
-                                "updated_at".to_string(),
-                                updated_at.clone().map(Value::String).unwrap_or(Value::Null),
                             );
                             values
                         },
@@ -141,18 +134,10 @@ impl TriggerTemplate for ForeignKeyRelationMapperTemplate {
                                     .unwrap_or(Value::Null),
                             );
                             values.insert(
-                                "created_at".to_string(),
-                                created_at.clone().map(Value::String).unwrap_or(Value::Null),
-                            );
-                            values.insert(
                                 "updated_by_id".to_string(),
                                 updated_by_id
                                     .map(|v| Value::Number(v.into()))
                                     .unwrap_or(Value::Null),
-                            );
-                            values.insert(
-                                "updated_at".to_string(),
-                                updated_at.clone().map(Value::String).unwrap_or(Value::Null),
                             );
                             values
                         },
@@ -208,18 +193,10 @@ impl TriggerTemplate for ForeignKeyRelationMapperTemplate {
                                     .unwrap_or(Value::Null),
                             );
                             values.insert(
-                                "created_at".to_string(),
-                                created_at.clone().map(Value::String).unwrap_or(Value::Null),
-                            );
-                            values.insert(
                                 "updated_by_id".to_string(),
                                 updated_by_id
                                     .map(|v| Value::Number(v.into()))
                                     .unwrap_or(Value::Null),
-                            );
-                            values.insert(
-                                "updated_at".to_string(),
-                                updated_at.clone().map(Value::String).unwrap_or(Value::Null),
                             );
                             values
                         },

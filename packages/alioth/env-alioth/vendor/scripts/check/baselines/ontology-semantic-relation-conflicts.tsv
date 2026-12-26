@@ -1,0 +1,5 @@
+# 关系方向冲突存量基线（棘轮：只拦新增；条目不再命中 = 过期，MUST 删除）。
+# 每行 = 违规稳定键 `<kind>:<anchor>`。修复归模型中心人工通道（isahl_meta 声明面写入 = [NEVER] 冻结面）。
+# 重生成/审阅：bun scripts/check/check-ontology-semantic-relation-conflicts.ts（报告面列全量键）。
+#
+# 2026-10-26 首盘存量（1 条，junction 共享目标不一致——两声明一桥两义）：

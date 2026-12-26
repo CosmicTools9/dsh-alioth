@@ -14,6 +14,10 @@
 
 pub mod evaluator;
 pub mod input;
+pub mod ownership_tables;
 
 pub use evaluator::{DecisionInputs, Evaluator, Verdict};
 pub use input::*;
+pub use ownership_tables::{
+    ownership_table_for, register_ownership_tables, resolve_ownership_table,
+};

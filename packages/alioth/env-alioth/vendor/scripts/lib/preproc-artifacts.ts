@@ -12,7 +12,8 @@ import { join, relative, resolve, dirname } from "node:path";
 import { spawnSync } from "node:child_process";
 import { isRecord } from "./type-guards";
 import { gatewaySourcesKindDir } from "./preproc-layout.mjs";
-import { UNRESOLVED_DSN, repoRoleOf, resolveRepoDbUrl } from "./repo-role";
+import { UNRESOLVED_DSN, resolveReadonlyDbUrl } from "./repo-role";
+import { gitSubprocessEnv } from "./git-env";
 import {
   readBaselineText,
   repoRoot,
@@ -229,11 +230,13 @@ function schemaInfoBinary(root: string): string | null {
       {
         cwd: root,
         encoding: "utf-8",
+        env: gitSubprocessEnv(),
       },
     ).stdout?.trim() ||
     spawnSync("git", ["rev-parse", "--git-common-dir"], {
       cwd: root,
       encoding: "utf-8",
+      env: gitSubprocessEnv(),
     }).stdout?.trim();
   if (common) {
     const mainRoot = dirname(resolve(root, common));
@@ -252,17 +255,17 @@ function schemaInfoBinary(root: string): string | null {
 }
 
 /**
- * 只读 DSN：显式 `DATABASE_URL`（须为真 DSN；`enc:` 密文不算）> 仓角色通道（单一实现 =
- * `db-url-resolve.sh`）。ns 仓解析不到本 ns env ⇒ 返回哨兵 DSN（**快速失败**，MUST NOT 回落平台
- * 共享库缺省——以平台库作 ns 面判定面属错误判定）；平台仓保持「组件 `.mise.toml` > 平台 dev 缺省」。
+ * 只读 DSN（单一实现 = `repo-role.ts::resolveReadonlyDbUrl`）：显式 `DATABASE_URL` / `PLATFORM_DATABASE_URL`
+ * （须为真 DSN；`enc:` 密文不算）> ns 仓本 ns env > 平台仓只读缺省。ns 仓解析不到本 ns env ⇒ 返回哨兵
+ * DSN（**快速失败**，MUST NOT 回落平台共享库缺省——以平台库作 ns 面判定面属错误判定）。
  */
 function schemaInfoDsn(root: string): string {
   const env = process.env.DATABASE_URL ?? "";
   if (env.startsWith("postgres")) return env;
-  const resolved = resolveRepoDbUrl(root);
-  if (resolved.url !== null) return resolved.url;
-  if (repoRoleOf(root) === "ns") return UNRESOLVED_DSN;
-  return "postgres://isahl@localhost:5432/aliothstudio_dev";
+  const resolved = resolveReadonlyDbUrl(root);
+  if (resolved.url !== null && resolved.url.startsWith("postgres"))
+    return resolved.url;
+  return UNRESOLVED_DSN;
 }
 
 /** 直呼 `schema-info` 执行任意子命令（不经 mise）；失败原因走返回值，由调用方决定驳回文案。 */

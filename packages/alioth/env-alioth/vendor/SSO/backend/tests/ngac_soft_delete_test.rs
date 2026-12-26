@@ -245,43 +245,48 @@ async fn cleanup(pool: &PgPool, email: &str, oa_id: i64) {
         .next()
         .unwrap_or("ngac_user")
         .replace('-', "_");
-    sqlx::query(
+    ::common::testing::cleanup_exec!(
+        pool,
         "DELETE FROM isahl_auth.ngac_user_rr_attribute \
          WHERE fk_user IN (SELECT id FROM isahl_auth.auth_users WHERE username=$1)",
+        &username
     )
-    .bind(&username)
-    .execute(pool)
-    .await
     .ok();
-    sqlx::query("DELETE FROM isahl_auth.auth_user_emails WHERE email=$1")
-        .bind(email)
-        .execute(pool)
-        .await
-        .ok();
-    sqlx::query("DELETE FROM isahl_auth.auth_users WHERE username=$1")
-        .bind(&username)
-        .execute(pool)
-        .await
-        .ok();
-    sqlx::query("DELETE FROM isahl_auth.ngac_prohibition WHERE fk_object_attribute = $1")
-        .bind(oa_id)
-        .execute(pool)
-        .await
-        .ok();
-    sqlx::query("DELETE FROM isahl_auth.ngac_association WHERE fk_object_attribute = $1")
-        .bind(oa_id)
-        .execute(pool)
-        .await
-        .ok();
-    sqlx::query("DELETE FROM isahl_auth.ngac_object_attribute WHERE id = $1")
-        .bind(oa_id)
-        .execute(pool)
-        .await
-        .ok();
-    sqlx::query("DELETE FROM isahl_auth.ngac_user_attribute WHERE o_name = 'reader_ngac_sd'")
-        .execute(pool)
-        .await
-        .ok();
+    ::common::testing::cleanup_exec!(
+        pool,
+        "DELETE FROM isahl_auth.auth_user_emails WHERE email=$1",
+        email
+    )
+    .ok();
+    ::common::testing::cleanup_exec!(
+        pool,
+        "DELETE FROM isahl_auth.auth_users WHERE username=$1",
+        &username
+    )
+    .ok();
+    ::common::testing::cleanup_exec!(
+        pool,
+        "DELETE FROM isahl_auth.ngac_prohibition WHERE fk_object_attribute = $1",
+        oa_id
+    )
+    .ok();
+    ::common::testing::cleanup_exec!(
+        pool,
+        "DELETE FROM isahl_auth.ngac_association WHERE fk_object_attribute = $1",
+        oa_id
+    )
+    .ok();
+    ::common::testing::cleanup_exec!(
+        pool,
+        "DELETE FROM isahl_auth.ngac_object_attribute WHERE id = $1",
+        oa_id
+    )
+    .ok();
+    ::common::testing::cleanup_exec!(
+        pool,
+        "DELETE FROM isahl_auth.ngac_user_attribute WHERE o_name = 'reader_ngac_sd'"
+    )
+    .ok();
 }
 
 /// 软删 association 后（bump 版本强制 reload），该边 MUST 不再参与决策：

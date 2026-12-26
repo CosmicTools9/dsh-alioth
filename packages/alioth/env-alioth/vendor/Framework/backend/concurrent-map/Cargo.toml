@@ -1,0 +1,14 @@
+[package]
+name = "concurrent-map"
+version = "0.1.0"
+edition = "2021"
+description = "平台内部并发容器：`DashMap` / `DashSet` 最小 API（替代 dashmap 旧 lock_api 线）"
+
+[lib]
+name = "concurrent_map"
+
+[dependencies]
+parking_lot = "0.13"
+
+[lints]
+workspace = true

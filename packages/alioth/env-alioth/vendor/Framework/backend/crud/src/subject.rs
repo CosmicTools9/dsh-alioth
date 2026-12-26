@@ -11,9 +11,10 @@ use crate::repository::AliothRepository;
 use crate::trigger;
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
+use common::sql_dispatch::{DynamicSql, SqlPart, StaticSql};
 use common::AliothError;
 use serde::{Deserialize, Serialize};
-use sqlx::{AssertSqlSafe, FromRow, PgPool};
+use sqlx::{FromRow, PgPool};
 
 const TABLE_NAME: &str = "zc_id_orga-non-banking-legal";
 
@@ -65,9 +66,6 @@ pub struct Subject {
     #[serde(default)]
     #[serde(with = "common::serde_zuid::opt")]
     pub ck_category: Option<i64>,
-    #[serde(default)]
-    #[serde(with = "common::serde_zuid::opt")]
-    pub sk_unit: Option<i64>,
     pub paths: Option<serde_json::Value>,
     #[serde(default)]
     #[serde(with = "common::serde_zuid::opt")]
@@ -94,7 +92,7 @@ impl AliothDbEntity for Subject {
     fn table_name() -> &'static str {
         r#"isahl."zc_id_orga-non-banking-legal""#
     }
-    const SELECT_FIELDS: &'static str = "created_at, updated_at, id, created_by_id, updated_by_id, notice, t_color_, deleted_at, code, public, comments, d_count, ak_dimensions, \"_f_\", \"_t_\", dk_scene, dk_factor, dk_function, tpl_id, sk_currency, ck_category, sk_unit, paths, lk_structure, fk_country, fk_user, deleted_by_id";
+    const SELECT_FIELDS: &'static str = "created_at, updated_at, id, created_by_id, updated_by_id, notice, t_color_, deleted_at, code, public, comments, d_count, ak_dimensions, \"_f_\", \"_t_\", dk_scene, dk_factor, dk_function, tpl_id, sk_currency, ck_category, paths, lk_structure, fk_country, fk_user, deleted_by_id";
     const SOFT_DELETE: bool = true;
     const HAS_AUDIT: bool = true;
 }
@@ -348,18 +346,21 @@ where
             .await
             .map_err(|e| AliothError::Database(e.to_string()))?;
 
-        let sql = format!(
+        let sql = DynamicSql::build(
             r#"INSERT INTO {}
                (notice, code, public, comments,
-                fk_country, paths, lk_structure, sk_currency, ck_category, sk_unit,
+                fk_country, paths, lk_structure, sk_currency, ck_category,
                 dk_scene, dk_factor, dk_function,
                 fk_user, created_by_id)
-               VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)
+               VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
                RETURNING {}"#,
-            E::table_name(),
-            E::SELECT_FIELDS
-        );
-        let item = sqlx::query_as::<_, E>(AssertSqlSafe(sql.as_str()))
+            &[
+                SqlPart::Static(StaticSql::new(E::table_name())),
+                SqlPart::Static(StaticSql::new(E::SELECT_FIELDS)),
+            ],
+        )
+        .map_err(|e| AliothError::Database(e.to_string()))?;
+        let item = sqlx::query_as::<_, E>(sql.sql_safe())
             .bind(req.name())
             .bind(req.code())
             .bind(req.public())
@@ -369,7 +370,6 @@ where
             .bind(req.lk_structure())
             .bind(req.sk_currency())
             .bind(req.ck_category())
-            .bind(req.sk_unit())
             .bind(req.dk_scene())
             .bind(req.dk_factor())
             .bind(req.dk_function())
@@ -404,7 +404,7 @@ where
             .await
             .map_err(|e| AliothError::Database(e.to_string()))?;
 
-        let sql = format!(
+        let sql = DynamicSql::build(
             r#"
             UPDATE {}
             SET notice = COALESCE($1, notice),
@@ -416,16 +416,18 @@ where
                 lk_structure = COALESCE($7, lk_structure),
                 sk_currency = COALESCE($8, sk_currency),
                 ck_category = COALESCE($9, ck_category),
-                sk_unit = COALESCE($10, sk_unit),
-                fk_user = COALESCE($11, fk_user),
+                fk_user = COALESCE($10, fk_user),
                 updated_at = NOW(),
-                updated_by_id = $12
-            WHERE id = $13 AND deleted_at IS NULL
+                updated_by_id = $11
+            WHERE id = $12 AND deleted_at IS NULL
             RETURNING {}"#,
-            E::table_name(),
-            E::SELECT_FIELDS
-        );
-        let item = sqlx::query_as::<_, E>(AssertSqlSafe(sql.as_str()))
+            &[
+                SqlPart::Static(StaticSql::new(E::table_name())),
+                SqlPart::Static(StaticSql::new(E::SELECT_FIELDS)),
+            ],
+        )
+        .map_err(|e| AliothError::Database(e.to_string()))?;
+        let item = sqlx::query_as::<_, E>(sql.sql_safe())
             .bind(req.name())
             .bind(req.code())
             .bind(req.public())
@@ -435,7 +437,6 @@ where
             .bind(req.lk_structure())
             .bind(req.sk_currency())
             .bind(req.ck_category())
-            .bind(req.sk_unit())
             .bind(req.fk_user())
             .bind(user_id)
             .bind(id)

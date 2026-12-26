@@ -30,7 +30,7 @@ use super::SeedStats;
 
 /// 注册审批 SLA 时长（zc_id_scal-duration o_number）——自检侧消费值：
 /// 供给方为模型级种子 seed-auth-approval-flows.sql（fix-register-binding-flow-gaps）。
-const REGISTRATION_SLA_HOURS: &str = "72h";
+const REGISTRATION_SLA_CODE: &str = "SLA-REG-72H";
 
 /// 审批域自检入口：一致性自检（断链修复 + tpl/SLA 回填）。
 pub async fn ensure(pool: &PgPool) -> SeedStats {
@@ -189,9 +189,9 @@ async fn self_check_approvals(
         .flatten();
         let sla_duration_id: Option<i64> = sqlx::query_scalar(
             r#"SELECT id FROM isahl."zc_id_scal-duration"
-           WHERE o_number = $1 AND deleted_at IS NULL LIMIT 1"#,
+           WHERE code = $1 AND deleted_at IS NULL LIMIT 1"#,
         )
-        .bind(REGISTRATION_SLA_HOURS)
+        .bind(REGISTRATION_SLA_CODE)
         .fetch_optional(pool)
         .await
         .ok()
@@ -612,11 +612,11 @@ async fn self_check_approvals(
         FROM isahl."zc_id_scal-duration" sd
         WHERE e.code = $1 AND e.deleted_at IS NULL
           AND e.qk_sla IS NULL
-          AND sd.o_number = $2 AND sd.deleted_at IS NULL
+          AND sd.code = $2 AND sd.deleted_at IS NULL
         "#,
     )
     .bind(event_code)
-    .bind(REGISTRATION_SLA_HOURS)
+    .bind(REGISTRATION_SLA_CODE)
     .execute(pool)
     .await
     {

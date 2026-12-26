@@ -1,0 +1,38 @@
+{
+  "gateway": {
+    "skillOwner": "alioth-design",
+    "productionShell": "Gateway/frontend/src/App.tsx",
+    "prototypeAdapter": ".agents/skills/alioth-design/references/gateway-shell.tsx",
+    "evidenceProfile": "web-gateway"
+  },
+  "openactivity": {
+    "skillOwner": "alioth-design",
+    "productionShell": "Framework/frontend/activity-shell/src/index.tsx",
+    "prototypeAdapter": ".agents/skills/alioth-design/references/activity-shell.tsx",
+    "evidenceProfile": "web-openactivity"
+  },
+  "dubhe-agent": {
+    "skillOwner": "alioth-design",
+    "productionShell": "DubheAgent/frontend/src/framework/DubheShell.tsx",
+    "prototypeAdapter": ".agents/skills/alioth-design/references/DubheShell.tsx",
+    "evidenceProfile": "web-dubhe-agent"
+  },
+  "dubhe-command": {
+    "skillOwner": "alioth-design",
+    "productionShell": "DubheAgent/frontend/src/framework/DubheShell.tsx",
+    "prototypeAdapter": ".agents/skills/alioth-design/references/DubheShell.tsx",
+    "evidenceProfile": "web-dubhe-command"
+  },
+  "android": {
+    "skillOwner": "alioth-mobile",
+    "productionShell": null,
+    "prototypeAdapter": ".agents/skills/alioth-design/references/NativeDeviceFrame.tsx",
+    "evidenceProfile": "android-design"
+  },
+  "ios": {
+    "skillOwner": "alioth-mobile",
+    "productionShell": null,
+    "prototypeAdapter": ".agents/skills/alioth-design/references/NativeDeviceFrame.tsx",
+    "evidenceProfile": "ios-design"
+  }
+}

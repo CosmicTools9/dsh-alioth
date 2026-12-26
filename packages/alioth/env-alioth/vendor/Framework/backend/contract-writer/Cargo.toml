@@ -4,14 +4,24 @@ version.workspace = true
 edition.workspace = true
 authors.workspace = true
 license.workspace = true
-description = "合约写件与一式两份镜像（合约行对/合同方/MIR 桥/镜像解析与级联/运输产品行原语）——WZ 平台 contract 与 transport-dispatch 共用，禁止各 ns 复制同语义 SQL"
+description = "合约写件与一式两份镜像（合约行对/合同方/MIR 桥/镜像解析与级联/运输产品行原语）+ 合同定价规则求值接缝——WZ 平台 contract 与 transport-dispatch 共用，禁止各 ns 复制同语义 SQL"
 
 [dependencies]
 sqlx = { workspace = true }
 common = { path = "../common" }
 trigger-registry = { path = "../trigger-registry" }
-# 表达式写侧统一校验（门禁 R3-write-site-unvalidated / ALIOTH_ONTOLOGY_SPEC：写入点 MUST fail-closed 校验）
+chrono = { workspace = true }
+# 金额面承载类型（BACKEND_FRAMEWORK §7.2.2：numeric ⇒ Decimal，禁 f64/f32）
+rust_decimal = { workspace = true }
+serde_json = { workspace = true }
+# 坏规则跳过告警（非阻断；与 common::billing_weight 同惯例）
+log = { workspace = true }
+# 表达式：写侧统一校验 + 定价规则求值（平台唯一引擎，门禁 check-expression-dialect）
 runtime-engine = { path = "../runtime-engine" }
 
 [dev-dependencies]
 tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
+
+# 继承平台根 [workspace.lints.cargo]（cargo 1.100 目录 manifest 裁决，见根 Cargo.toml）。
+[lints]
+workspace = true

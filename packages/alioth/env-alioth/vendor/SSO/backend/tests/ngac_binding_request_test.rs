@@ -175,10 +175,10 @@ async fn seed(pool: &PgPool, suffix: &str) -> Fixture {
     let (dk_scene, dk_factor, dk_function) = ontology_binding::resolve(pool, ("TX", "FJA", "↓_GG"))
         .await
         .expect("resolve zc_id_subj-position coords (Position)");
-    // 岗位类别（认知派生 UA 语义 = `position:{类别code}`，仅认 zc_id_category 基表行——
+    // 岗位类别（认知派生 UA 语义 = `position:{类别code}`，认 zc_id_cate-position 叶表）
     let category_id: i64 = sqlx::query_scalar(
-        // id 省略：zc_id_category 为 uid 类表，由列默认 gen_next_uid 决定（embedded-id-class 门禁）
-        "INSERT INTO isahl.zc_id_category (notice, code, created_by_id)
+        // id 省略：uid 类表，由列默认 gen_next_uid 决定（embedded-id-class 门禁）
+        "INSERT INTO isahl.\"zc_id_cate-position\" (notice, code, created_by_id)
          VALUES ('绑定测试岗位类别', $1, 1) RETURNING id",
     )
     .bind(format!("BIND-POS-{}", suffix))
@@ -209,47 +209,52 @@ async fn seed(pool: &PgPool, suffix: &str) -> Fixture {
 }
 
 async fn cleanup(pool: &PgPool, f: &Fixture) {
-    let _ = sqlx::query("DELETE FROM isahl_auth.ngac_binding_request WHERE fk_user = $1")
-        .bind(f.user_id)
-        .execute(pool)
-        .await;
-    let _ = sqlx::query(
+    let _ = ::common::testing::cleanup_exec!(
+        pool,
+        "DELETE FROM isahl_auth.ngac_binding_request WHERE fk_user = $1",
+        f.user_id
+    );
+    let _ = ::common::testing::cleanup_exec!(
+        pool,
         "UPDATE isahl.\"zc_id_subj-post_rr_employee\" SET deleted_at = NOW() \
          WHERE ref_right IN (SELECT id FROM isahl.\"zc_id_empl-natural\" WHERE fk_user = $1)",
-    )
-    .bind(f.user_id)
-    .execute(pool)
-    .await;
-    let _ = sqlx::query("DELETE FROM isahl.\"zc_id_empl-natural\" WHERE fk_user = $1")
-        .bind(f.user_id)
-        .execute(pool)
-        .await;
-    let _ = sqlx::query(
+        f.user_id
+    );
+    let _ = ::common::testing::cleanup_exec!(
+        pool,
+        "DELETE FROM isahl.\"zc_id_empl-natural\" WHERE fk_user = $1",
+        f.user_id
+    );
+    let _ = ::common::testing::cleanup_exec!(
+        pool,
         "UPDATE isahl_auth.auth_users SET entity_id = NULL, entity_table = NULL WHERE id = $1",
-    )
-    .bind(f.user_id)
-    .execute(pool)
-    .await;
-    let _ = sqlx::query("DELETE FROM isahl.\"zc_id_subj-position\" WHERE id = $1")
-        .bind(f.position_id)
-        .execute(pool)
-        .await;
-    let _ = sqlx::query("DELETE FROM isahl.\"zc_id_orga-non-banking-legal\" WHERE id = $1")
-        .bind(f.org_id)
-        .execute(pool)
-        .await;
-    let _ = sqlx::query("DELETE FROM isahl_auth.ngac_user_rr_attribute WHERE fk_user = $1")
-        .bind(f.admin_id)
-        .execute(pool)
-        .await;
-    let _ = sqlx::query("DELETE FROM isahl_auth.auth_user_emails WHERE fk_user = ANY($1)")
-        .bind(vec![f.user_id, f.admin_id])
-        .execute(pool)
-        .await;
-    let _ = sqlx::query("DELETE FROM isahl_auth.auth_users WHERE id = ANY($1)")
-        .bind(vec![f.user_id, f.admin_id])
-        .execute(pool)
-        .await;
+        f.user_id
+    );
+    let _ = ::common::testing::cleanup_exec!(
+        pool,
+        "DELETE FROM isahl.\"zc_id_subj-position\" WHERE id = $1",
+        f.position_id
+    );
+    let _ = ::common::testing::cleanup_exec!(
+        pool,
+        "DELETE FROM isahl.\"zc_id_orga-non-banking-legal\" WHERE id = $1",
+        f.org_id
+    );
+    let _ = ::common::testing::cleanup_exec!(
+        pool,
+        "DELETE FROM isahl_auth.ngac_user_rr_attribute WHERE fk_user = $1",
+        f.admin_id
+    );
+    let _ = ::common::testing::cleanup_exec!(
+        pool,
+        "DELETE FROM isahl_auth.auth_user_emails WHERE fk_user = ANY($1)",
+        vec![f.user_id, f.admin_id]
+    );
+    let _ = ::common::testing::cleanup_exec!(
+        pool,
+        "DELETE FROM isahl_auth.auth_users WHERE id = ANY($1)",
+        vec![f.user_id, f.admin_id]
+    );
 }
 
 #[tokio::test]

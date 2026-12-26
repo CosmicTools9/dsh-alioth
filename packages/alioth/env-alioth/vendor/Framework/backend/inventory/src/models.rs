@@ -40,8 +40,10 @@ pub struct InventoryBalanceSummary {
     pub storage_name: Option<String>,
     pub qty: Decimal,
     pub capacity: Decimal,
-    pub unit: Option<i64>,
+    pub unit_pricing: Option<i64>,
     pub refreshed_at: Option<DateTime<Utc>>,
+    /// 物化快照新鲜度（加性字段；与 `positions` 读面同源）
+    pub freshness: crate::position::Freshness,
 }
 
 /// 库存余额列表查询（业务场景：分页 + 货/储元过滤）

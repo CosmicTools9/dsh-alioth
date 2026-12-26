@@ -194,7 +194,7 @@ pub async fn token_handler(
     HttpResponse::Ok().json(serde_json::json!({
         "access_token": access_token,
         "token_type": "Bearer",
-        "expires_in": state.jwt_access_expiry_secs,
+        "expires_in": crate::auth::token_ttl::access_secs(),
         "scope": scope_str,
     }))
 }
@@ -217,15 +217,7 @@ roJB3RHF1LfIsaCxcnVep0snC4+8StUixIjfLAZ8Mc8+uqa43ndeNEFm
 -----END PRIVATE KEY-----";
 
     async fn test_pool() -> PgPool {
-        let url = std::env::var("DATABASE_URL")
-            .or_else(|_| std::env::var("SSO_TEST_DATABASE_URL"))
-            .unwrap_or_else(|_| {
-                let user = std::env::var("USER").unwrap_or_else(|_| "william.d.zk".to_string());
-                format!("postgres://{}@localhost:5432/aliothstudio_test", user)
-            });
-        PgPool::connect(&url)
-            .await
-            .expect("无法连接测试库，请先运行 `bash scripts/db/reset-db.sh --test`")
+        common::testing::connect_test_db().await
     }
 
     fn test_state() -> AuthState {

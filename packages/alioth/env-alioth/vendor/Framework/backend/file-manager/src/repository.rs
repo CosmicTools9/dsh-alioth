@@ -6,6 +6,7 @@
 //! 所有按 id 的读取/删除先经链解析 kind 再路由对应表——禁止硬编码 document 表。
 
 use async_trait::async_trait;
+use common::sql_dispatch::{DynamicSql, SqlFragment, SqlPart, StaticSql};
 use sqlx::PgPool;
 
 use crate::error::FileError;
@@ -101,7 +102,8 @@ impl SqlxFileRepository {
             r#"SELECT u.path
                FROM isahl."zc_id_file_rr_url" rr
                JOIN isahl."zc_id_stor-plc-url" s ON s.id = rr.ref_right AND s.deleted_at IS NULL
-               JOIN isahl."zc_id_info-url" u ON u.id = s.fk_address AND u.deleted_at IS NULL
+               JOIN LATERAL (SELECT ar_u.ref_right FROM isahl.zc_id_place_rr_address ar_u WHERE ar_u.ref_left = s.id AND ar_u.deleted_at IS NULL ORDER BY ar_u.id DESC LIMIT 1) ar_u ON TRUE
+JOIN isahl."zc_id_info-url" u ON u.id = ar_u.ref_right AND u.deleted_at IS NULL
                WHERE rr.ref_left = $1 AND rr.deleted_at IS NULL
                ORDER BY rr.id DESC LIMIT 1"#,
         )
@@ -133,14 +135,23 @@ impl SqlxFileRepository {
 
         let row = if let Some(uid) = user {
             // 行级授权谓词（$USER 从 $2 起）
-            let sql = format!("{base}{}", Self::ROW_AUTH_READ.replace("$USER", "$2"));
-            sqlx::query_as::<_, FileRow>(sqlx::AssertSqlSafe(sql.as_str()))
+            // 运行期来源：ROW_AUTH_READ 读面授权谓词模板（编译期 const，`$USER`→`$2` 位号替换）
+            let auth = SqlFragment::runtime(Self::ROW_AUTH_READ.replace("$USER", "$2"));
+            let sql = DynamicSql::build(
+                "{}{}",
+                &[
+                    SqlPart::Static(StaticSql::new(base)),
+                    SqlPart::Fragment(auth),
+                ],
+            )
+            .map_err(|e| FileError::Config(e.to_string()))?;
+            sqlx::query_as::<_, FileRow>(sql.sql_safe())
                 .bind(id)
                 .bind(uid)
                 .fetch_optional(&self.pool)
                 .await?
         } else {
-            sqlx::query_as::<_, FileRow>(sqlx::AssertSqlSafe(base))
+            sqlx::query_as::<_, FileRow>(base)
                 .bind(id)
                 .fetch_optional(&self.pool)
                 .await?
@@ -190,7 +201,8 @@ impl SqlxFileRepository {
                 r#"SELECT u.scheme, u.path, u.notice
                FROM isahl."zc_id_file_rr_url" rr
                JOIN isahl."zc_id_stor-plc-url" s ON s.id = rr.ref_right AND s.deleted_at IS NULL
-               JOIN isahl."zc_id_info-url" u ON u.id = s.fk_address AND u.deleted_at IS NULL
+               JOIN LATERAL (SELECT ar_u.ref_right FROM isahl.zc_id_place_rr_address ar_u WHERE ar_u.ref_left = s.id AND ar_u.deleted_at IS NULL ORDER BY ar_u.id DESC LIMIT 1) ar_u ON TRUE
+JOIN isahl."zc_id_info-url" u ON u.id = ar_u.ref_right AND u.deleted_at IS NULL
                WHERE rr.ref_left = $1 AND rr.deleted_at IS NULL
                ORDER BY rr.id DESC LIMIT 1"#,
             )
@@ -202,9 +214,9 @@ impl SqlxFileRepository {
         let checksum = notice.and_then(|n| n.strip_prefix("sha256:").map(str::to_string));
 
         // qk_size → zc_id_scal-data.mark（标量真值；缺失返回 NULL，不把 ID 当值）
-        let size: Option<i64> = sqlx::query_scalar(sqlx::AssertSqlSafe(kind.sql().size_select))
+        let size: Option<i64> = sqlx::query_scalar::<_, Option<i64>>(kind.sql().size_select)
             .bind(file_id)
-            .fetch_optional(&self.pool)
+            .fetch_one(&self.pool)
             .await?;
 
         Ok((scheme, path, size, checksum))
@@ -231,7 +243,10 @@ impl SqlxFileRepository {
             sql.push_str(&format!(
                 " AND EXISTS (SELECT 1 FROM isahl.\"zc_id_file_rr_url\" rr \
                  JOIN isahl.\"zc_id_stor-plc-url\" s ON s.id = rr.ref_right AND s.deleted_at IS NULL \
-                 JOIN isahl.\"zc_id_info-url\" u ON u.id = s.fk_address AND u.deleted_at IS NULL \
+                 JOIN LATERAL (SELECT ar.ref_right FROM isahl.zc_id_place_rr_address ar \
+                                WHERE ar.ref_left = s.id AND ar.deleted_at IS NULL \
+                                ORDER BY ar.id DESC LIMIT 1) ar ON TRUE \
+                 JOIN isahl.\"zc_id_info-url\" u ON u.id = ar.ref_right AND u.deleted_at IS NULL \
                  WHERE rr.ref_left = f.id AND rr.deleted_at IS NULL AND u.path LIKE ${param})"
             ));
         }
@@ -282,12 +297,17 @@ impl FileRepository for SqlxFileRepository {
         let Some(kind) = self.resolve_kind(id).await? else {
             return Ok(None);
         };
-        let sql = format!(
+        // 运行期来源：ROW_AUTH_WRITE 写面授权谓词模板（编译期 const，`$USER`→`$2` 位号替换）
+        let auth = SqlFragment::runtime(Self::ROW_AUTH_WRITE.replace("$USER", "$2"));
+        let sql = DynamicSql::build(
             "{}{}",
-            kind.sql().base_select,
-            Self::ROW_AUTH_WRITE.replace("$USER", "$2")
-        );
-        let row = sqlx::query_as::<_, FileRow>(sqlx::AssertSqlSafe(sql.as_str()))
+            &[
+                SqlPart::Static(StaticSql::new(kind.sql().base_select)),
+                SqlPart::Fragment(auth),
+            ],
+        )
+        .map_err(|e| FileError::Config(e.to_string()))?;
+        let row = sqlx::query_as::<_, FileRow>(sql.sql_safe())
             .bind(id)
             .bind(user)
             .fetch_optional(&self.pool)
@@ -300,7 +320,7 @@ impl FileRepository for SqlxFileRepository {
             return Ok(false);
         };
         let now = chrono::Utc::now();
-        let result = sqlx::query(sqlx::AssertSqlSafe(kind.sql().update))
+        let result = sqlx::query(kind.sql().update)
             .bind(now)
             .bind(deleted_by_id)
             .bind(id)
@@ -327,8 +347,16 @@ impl FileRepository for SqlxFileRepository {
             Self::list_where_clause(user, namespace, dk_scene, dk_factor, dk_function);
 
         // total：同过滤条件计数（无 ORDER/LIMIT）；静态前缀 + 运行期 WHERE 片段
-        let count_sql = format!("{}{where_sql}", sql.count);
-        let mut count_q = sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(count_sql.as_str()));
+        // 运行期来源：list_where_clause 拼装的行级授权 + namespace + dk_* WHERE 片段（非用户输入）
+        let count_sql = DynamicSql::build(
+            "{}{}",
+            &[
+                SqlPart::Static(StaticSql::new(sql.count)),
+                SqlPart::Fragment(SqlFragment::runtime(where_sql.clone())),
+            ],
+        )
+        .map_err(|e| FileError::Config(e.to_string()))?;
+        let mut count_q = sqlx::query_scalar::<_, i64>(count_sql.sql_safe());
         if let Some(uid) = user {
             count_q = count_q.bind(uid);
         }
@@ -342,11 +370,17 @@ impl FileRepository for SqlxFileRepository {
 
         // 分页查询
         let (limit_idx, offset_idx) = (param_count + 1, param_count + 2);
-        let list_sql = format!(
-            "{head}{where_sql} ORDER BY f.created_at DESC LIMIT ${limit_idx} OFFSET ${offset_idx}",
-            head = sql.list_select,
-        );
-        let mut q = sqlx::query_as::<_, FileRow>(sqlx::AssertSqlSafe(list_sql.as_str()));
+        let list_sql = DynamicSql::build(
+            "{} {} ORDER BY f.created_at DESC LIMIT ${} OFFSET ${}",
+            &[
+                SqlPart::Static(StaticSql::new(sql.list_select)),
+                SqlPart::Fragment(SqlFragment::runtime(where_sql)),
+                SqlPart::Number(limit_idx as i64),
+                SqlPart::Number(offset_idx as i64),
+            ],
+        )
+        .map_err(|e| FileError::Config(e.to_string()))?;
+        let mut q = sqlx::query_as::<_, FileRow>(list_sql.sql_safe());
         if let Some(uid) = user {
             q = q.bind(uid);
         }
@@ -374,7 +408,8 @@ impl FileRepository for SqlxFileRepository {
             r#"SELECT COALESCE(u.scheme, 'local'), u.path
                FROM isahl."zc_id_file_rr_url" rr
                JOIN isahl."zc_id_stor-plc-url" s ON s.id = rr.ref_right AND s.deleted_at IS NULL
-               JOIN isahl."zc_id_info-url" u ON u.id = s.fk_address AND u.deleted_at IS NULL
+               JOIN LATERAL (SELECT ar_u.ref_right FROM isahl.zc_id_place_rr_address ar_u WHERE ar_u.ref_left = s.id AND ar_u.deleted_at IS NULL ORDER BY ar_u.id DESC LIMIT 1) ar_u ON TRUE
+JOIN isahl."zc_id_info-url" u ON u.id = ar_u.ref_right AND u.deleted_at IS NULL
                WHERE rr.ref_left = $1 AND rr.deleted_at IS NULL
                ORDER BY rr.id DESC LIMIT 1"#,
         )
@@ -389,7 +424,8 @@ impl FileRepository for SqlxFileRepository {
             r#"SELECT u.scheme, u.path, u.notice, u.id, s.id
                FROM isahl."zc_id_file_rr_url" rr
                JOIN isahl."zc_id_stor-plc-url" s ON s.id = rr.ref_right AND s.deleted_at IS NULL
-               JOIN isahl."zc_id_info-url" u ON u.id = s.fk_address AND u.deleted_at IS NULL
+               JOIN LATERAL (SELECT ar_u.ref_right FROM isahl.zc_id_place_rr_address ar_u WHERE ar_u.ref_left = s.id AND ar_u.deleted_at IS NULL ORDER BY ar_u.id DESC LIMIT 1) ar_u ON TRUE
+JOIN isahl."zc_id_info-url" u ON u.id = ar_u.ref_right AND u.deleted_at IS NULL
                WHERE rr.ref_left = $1 AND rr.deleted_at IS NULL
                ORDER BY rr.id DESC LIMIT 1"#,
         )
@@ -399,7 +435,7 @@ impl FileRepository for SqlxFileRepository {
         let Some((scheme, path, notice, info_url_id, stor_url_id)) = row else {
             return Ok(None);
         };
-        let kind = path
+        let chain_kind = path
             .split('/')
             .nth(1)
             .and_then(FileTableKind::from_path_segment)
@@ -408,7 +444,7 @@ impl FileRepository for SqlxFileRepository {
         Ok(Some(ResolvedChain {
             scheme,
             path,
-            kind,
+            kind: chain_kind,
             checksum,
             info_url_id,
             stor_url_id,

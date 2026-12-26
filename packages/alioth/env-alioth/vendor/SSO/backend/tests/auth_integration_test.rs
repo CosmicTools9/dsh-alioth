@@ -590,31 +590,17 @@ async fn insert_active_user(pool: &PgPool, username: &str, email: &str) -> i64 {
 }
 
 async fn cleanup_email_code_users(pool: &PgPool, email: &str) {
-    sqlx::query("DELETE FROM isahl_auth.auth_email_verifications WHERE email = $1")
-        .bind(email)
-        .execute(pool)
-        .await
-        .ok();
-    sqlx::query(
-        "DELETE FROM isahl_auth.password_reset_tokens WHERE user_id IN (SELECT fk_user FROM isahl_auth.auth_user_emails WHERE email = $1)",
+    ::common::testing::cleanup_exec!(
+        pool,
+        "DELETE FROM isahl_auth.auth_email_verifications WHERE email = $1",
+        email
     )
-    .bind(email)
-    .execute(pool)
-    .await
     .ok();
-    sqlx::query(
-        "DELETE FROM isahl_auth.sso_sessions WHERE user_id IN (SELECT fk_user FROM isahl_auth.auth_user_emails WHERE email = $1)",
-    )
-    .bind(email)
-    .execute(pool)
-    .await
+    ::common::testing::cleanup_exec!(pool, "DELETE FROM isahl_auth.password_reset_tokens WHERE user_id IN (SELECT fk_user FROM isahl_auth.auth_user_emails WHERE email = $1)", email)
     .ok();
-    sqlx::query(
-        "DELETE FROM isahl_auth.refresh_token_blocklist WHERE user_id IN (SELECT fk_user FROM isahl_auth.auth_user_emails WHERE email = $1)",
-    )
-    .bind(email)
-    .execute(pool)
-    .await
+    ::common::testing::cleanup_exec!(pool, "DELETE FROM isahl_auth.sso_sessions WHERE user_id IN (SELECT fk_user FROM isahl_auth.auth_user_emails WHERE email = $1)", email)
+    .ok();
+    ::common::testing::cleanup_exec!(pool, "DELETE FROM isahl_auth.refresh_token_blocklist WHERE user_id IN (SELECT fk_user FROM isahl_auth.auth_user_emails WHERE email = $1)", email)
     .ok();
     // 邮箱行先行（auth_user_emails 入边 FK 无 ON DELETE CASCADE）——先取 id 再删
     let user_ids: Vec<i64> =
@@ -623,16 +609,18 @@ async fn cleanup_email_code_users(pool: &PgPool, email: &str) {
             .fetch_all(pool)
             .await
             .unwrap_or_default();
-    sqlx::query("DELETE FROM isahl_auth.auth_user_emails WHERE fk_user = ANY($1)")
-        .bind(&user_ids)
-        .execute(pool)
-        .await
-        .ok();
-    sqlx::query("DELETE FROM isahl_auth.auth_users WHERE id = ANY($1)")
-        .bind(&user_ids)
-        .execute(pool)
-        .await
-        .ok();
+    ::common::testing::cleanup_exec!(
+        pool,
+        "DELETE FROM isahl_auth.auth_user_emails WHERE fk_user = ANY($1)",
+        &user_ids
+    )
+    .ok();
+    ::common::testing::cleanup_exec!(
+        pool,
+        "DELETE FROM isahl_auth.auth_users WHERE id = ANY($1)",
+        &user_ids
+    )
+    .ok();
 }
 
 #[tokio::test]

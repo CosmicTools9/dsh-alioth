@@ -4,12 +4,14 @@
 //! 派发执行三者同源于下方 `REGISTRY` 表——本文件 MUST NOT 出现第二份等价的
 //! 工具名清单（旧「N 次 `insert` + 同名 `match`」透传层已删）。
 
+use super::exchange_ontology::ExchangeOntologyTool;
 use super::{ToolCall, ToolContext, ToolResult};
 use crate::agents::ToolDefinition;
 use crate::tools::executor::{
     DmnDraftTool, DmnReviseTool, ExecuteActionTool, NgacCheckAccessTool, NgacDryRunTool,
-    NgacExplainPathsTool, NgacPolicyDraftTool, NgacStrategyDraftTool, QuerySchemaTool,
-    QuerySqlTool, SystemConfigDraftTool, ValidateFormTool,
+    NgacExplainPathsTool, NgacPolicyDraftTool, NgacStrategyDraftTool, QueryMetricTool,
+    QueryRelationsTool, QuerySchemaTool, QuerySqlTool, RelationCatalogTool, SystemConfigDraftTool,
+    ValidateFormTool, WebFetchTool, WebSearchTool,
 };
 use std::future::Future;
 use std::pin::Pin;
@@ -42,6 +44,10 @@ macro_rules! tool_entry {
 const REGISTRY: &[ToolEntry] = &[
     tool_entry!("query_sql", QuerySqlTool),
     tool_entry!("query_schema", QuerySchemaTool),
+    tool_entry!("query_metric", QueryMetricTool),
+    tool_entry!("relation_catalog", RelationCatalogTool),
+    tool_entry!("exchange_ontology", ExchangeOntologyTool),
+    tool_entry!("query_relations", QueryRelationsTool),
     tool_entry!("validate_form", ValidateFormTool),
     tool_entry!("execute_action", ExecuteActionTool),
     tool_entry!("dmn_draft", DmnDraftTool),
@@ -52,6 +58,9 @@ const REGISTRY: &[ToolEntry] = &[
     tool_entry!("ngac_explain_paths", NgacExplainPathsTool),
     tool_entry!("ngac_check_access", NgacCheckAccessTool),
     tool_entry!("system_config_draft", SystemConfigDraftTool),
+    // 联网能力（DeepSeek 接入时由宿主注入客户端；未注入 ⇒ fail-closed）
+    tool_entry!("web_search", WebSearchTool),
+    tool_entry!("web_fetch", WebFetchTool),
 ];
 
 /// 工具注册表。
@@ -114,8 +123,9 @@ mod tests {
     fn registry_is_single_source_of_tool_names() {
         assert_eq!(
             REGISTRY.len(),
-            12,
-            "工具数 = 11 + 1（ngac_check_access 只读检查工具，wire-ngac-zero-consumer-faces）"
+            18,
+            "工具数 = 16（13 + relation_catalog/query_relations + query_metric + exchange_ontology）\
+             + 2（web_search / web_fetch，add-chat-web-tools-and-voice）"
         );
         let mut names: Vec<&str> = REGISTRY.iter().map(|e| e.name).collect();
         names.sort_unstable();

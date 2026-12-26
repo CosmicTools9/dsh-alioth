@@ -221,7 +221,7 @@ async fn handle_password_grant(
         &user_id.to_string(),
         email.as_deref().unwrap_or(""),
         true,
-        state.jwt_access_expiry_secs,
+        crate::auth::token_ttl::access_secs(),
     );
     claims.protocol = "zchat".to_string();
     claims.sid = session.session_token.clone();
@@ -239,7 +239,7 @@ async fn handle_password_grant(
     HttpResponse::Ok().json(ZchatAuthResponse {
         access_token,
         token_type: "ZChat".to_string(),
-        expires_in: state.jwt_access_expiry_secs.max(0) as u64,
+        expires_in: crate::auth::token_ttl::access_secs().max(0) as u64,
     })
 }
 
@@ -310,7 +310,7 @@ async fn handle_refresh_grant(
         &refresh_claims.sub,
         &refresh_claims.email,
         refresh_claims.mfa_verified,
-        state.jwt_access_expiry_secs,
+        crate::auth::token_ttl::access_secs(),
     );
     claims.protocol = "zchat".to_string();
     claims.sid = refresh_claims.sid.clone();
@@ -328,7 +328,7 @@ async fn handle_refresh_grant(
     HttpResponse::Ok().json(ZchatAuthResponse {
         access_token,
         token_type: "ZChat".to_string(),
-        expires_in: state.jwt_access_expiry_secs.max(0) as u64,
+        expires_in: crate::auth::token_ttl::access_secs().max(0) as u64,
     })
 }
 

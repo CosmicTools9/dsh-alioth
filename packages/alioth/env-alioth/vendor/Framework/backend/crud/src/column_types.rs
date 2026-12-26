@@ -7,13 +7,13 @@
 use std::collections::HashMap;
 use std::sync::{Arc, LazyLock, Mutex};
 
-use sqlx::{PgPool, Row};
+use sqlx::{PgConnection, PgPool, Row};
 
-/// 列元数据：`information_schema.columns` 的 `data_type` + USER-DEFINED 列的 UDT 名。
+/// 列元数据：`information_schema.columns` 的 `data_type` + USER-DEFINED / ARRAY 列的 UDT 名。
 ///
-/// `udt` 仅在 `data_type = 'USER-DEFINED'`（枚举 / geometry 等）时有值——写径据此
-/// 给占位符补 `::"udt"` 强转（文本参数直接写枚举列会报
-/// `column "x" is of type status_flag but expression is of type text`）。
+/// `udt` 在 `data_type = 'USER-DEFINED'`（枚举 / geometry 等）或 `'ARRAY'`（元素类型名，
+/// 如 `_int8`）时有值。写径：USER-DEFINED 补 `::"udt"` 强转；ARRAY 用原生数组绑定，
+/// 不补 cast（`Vec<T>` 已携带元素类型）。
 #[derive(Debug, Clone)]
 pub struct ColumnMeta {
     pub data_type: String,
@@ -26,7 +26,7 @@ impl ColumnMeta {
         &self.data_type
     }
 
-    /// USER-DEFINED 列的类型名（枚举/geometry）；其余列 `None`
+    /// USER-DEFINED 列的类型名（枚举/geometry）或 ARRAY 的元素类型名（`_int8` 等）；其余列 `None`
     pub fn udt(&self) -> Option<&str> {
         self.udt.as_deref()
     }
@@ -46,8 +46,13 @@ fn column_type_cache() -> &'static Mutex<ColumnTypeCache> {
 /// SQL 绑定占位符。USER-DEFINED 列（枚举/geometry）附 `::"udt"` 强转——
 /// 文本参数直接写枚举列会报 `column "x" is of type status_flag but expression is of type text`。
 pub fn placeholder(idx: usize, meta: Option<&ColumnMeta>) -> String {
-    match meta.and_then(ColumnMeta::udt) {
-        Some(udt) => format!("${}::\"{}\"", idx, udt),
+    match meta {
+        // 数组列用原生 Vec 绑定，`$n` 由目标列推导元素类型；cast 到内部名 `_int8` 会绕开 sqlx 编码。
+        Some(m) if m.data_type() == "ARRAY" => format!("${}", idx),
+        Some(m) => match m.udt() {
+            Some(udt) => format!("${}::\"{}\"", idx, udt),
+            None => format!("${}", idx),
+        },
         None => format!("${}", idx),
     }
 }
@@ -94,7 +99,7 @@ pub async fn resolve(pool: &PgPool, table: &str) -> Arc<ColumnTypeMap> {
                 let name: String = r.get("column_name");
                 let data_type: String = r.get("data_type");
                 let udt_name: String = r.get("udt_name");
-                let udt = (data_type == "USER-DEFINED").then_some(udt_name);
+                let udt = (data_type == "USER-DEFINED" || data_type == "ARRAY").then_some(udt_name);
                 (name, ColumnMeta { data_type, udt })
             })
             .collect(),
@@ -104,6 +109,32 @@ pub async fn resolve(pool: &PgPool, table: &str) -> Arc<ColumnTypeMap> {
         .unwrap_or_else(|p| p.into_inner())
         .insert(key, Arc::clone(&map));
     map
+}
+
+/// 连接版解析（供事务内写路径使用；不读写进程缓存——连接可能处于未提交事务，
+/// 缓存只认已提交视图会与同事务 DDL 冲突）。
+pub async fn resolve_conn(conn: &mut PgConnection, table: &str) -> Arc<ColumnTypeMap> {
+    let (schema, table) = split_table_name(table);
+    let rows = sqlx::query(
+        "SELECT column_name, data_type, udt_name FROM information_schema.columns \
+         WHERE table_schema = $1 AND table_name = $2",
+    )
+    .bind(&schema)
+    .bind(&table)
+    .fetch_all(&mut *conn)
+    .await
+    .unwrap_or_default();
+    Arc::new(
+        rows.iter()
+            .map(|r| {
+                let name: String = r.get("column_name");
+                let data_type: String = r.get("data_type");
+                let udt_name: String = r.get("udt_name");
+                let udt = (data_type == "USER-DEFINED" || data_type == "ARRAY").then_some(udt_name);
+                (name, ColumnMeta { data_type, udt })
+            })
+            .collect(),
+    )
 }
 
 #[cfg(test)]

@@ -38,17 +38,19 @@ async fn cleanup(pool: &PgPool, rt: &str) {
         .await
         .expect("清理：读 OA id");
         for id in ids {
-            sqlx::query("DELETE FROM isahl_auth.ngac_association WHERE fk_object_attribute = $1")
-                .bind(id)
-                .execute(pool)
-                .await
-                .expect("清理：删 association");
+            ::common::testing::cleanup_exec!(
+                pool,
+                "DELETE FROM isahl_auth.ngac_association WHERE fk_object_attribute = $1",
+                id
+            )
+            .expect("清理：删 association");
         }
-        sqlx::query("DELETE FROM isahl_auth.ngac_object_attribute WHERE resource_type = $1")
-            .bind(rt)
-            .execute(pool)
-            .await
-            .expect("清理：删 OA");
+        ::common::testing::cleanup_exec!(
+            pool,
+            "DELETE FROM isahl_auth.ngac_object_attribute WHERE resource_type = $1",
+            rt
+        )
+        .expect("清理：删 OA");
     }
 }
 

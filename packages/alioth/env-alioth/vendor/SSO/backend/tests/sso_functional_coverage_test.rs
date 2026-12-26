@@ -30,50 +30,6 @@ fn mint_token(ast: &AuthState, user_id: i64, email: &str) -> String {
     .expect("mint token")
 }
 
-async fn ensure_ngac(pool: &PgPool) {
-    sqlx::query(
-        "CREATE TABLE IF NOT EXISTS isahl_auth.ngac_policy_class (
-            id BIGINT DEFAULT isahl.gen_next_zuid() NOT NULL, o_name TEXT, description TEXT,
-            created_at TIMESTAMPTZ DEFAULT NOW() NOT NULL, updated_at TIMESTAMPTZ DEFAULT NOW() NOT NULL,
-            CONSTRAINT ngac_policy_class_pkey PRIMARY KEY (id))",
-    )
-    .execute(pool)
-    .await
-    .ok();
-    sqlx::query(
-        "CREATE TABLE IF NOT EXISTS isahl_auth.ngac_user_attribute (
-            id BIGINT DEFAULT isahl.gen_next_zuid() NOT NULL, o_name TEXT, fk_policy_class BIGINT NOT NULL,
-            ancestor_ids BIGINT[] DEFAULT '{}', children_ids BIGINT[] DEFAULT '{}', property JSONB DEFAULT '{}',
-            created_at TIMESTAMPTZ DEFAULT NOW() NOT NULL, updated_at TIMESTAMPTZ DEFAULT NOW() NOT NULL,
-            created_by_id BIGINT, updated_by_id BIGINT, deleted_at TIMESTAMPTZ,
-            CONSTRAINT ngac_user_attribute_pkey PRIMARY KEY (id))",
-    )
-    .execute(pool)
-    .await
-    .ok();
-    sqlx::query(
-        "CREATE TABLE IF NOT EXISTS isahl_auth.ngac_user_rr_attribute (
-            id BIGINT DEFAULT isahl.gen_next_zuid() NOT NULL, created_at TIMESTAMPTZ DEFAULT NOW() NOT NULL,
-            updated_at TIMESTAMPTZ DEFAULT NOW() NOT NULL, created_by_id BIGINT, updated_by_id BIGINT, o_name TEXT,
-            fk_user BIGINT, fk_user_attribute BIGINT, assigned_at TIMESTAMPTZ DEFAULT NOW(), expires_at TIMESTAMPTZ,
-            conditions JSONB DEFAULT '{}', deleted_at TIMESTAMPTZ,
-            CONSTRAINT ngac_user_rr_attribute_pkey PRIMARY KEY (id),
-            CONSTRAINT ngac_user_rr_attribute_fk_user_fkey FOREIGN KEY (fk_user) REFERENCES isahl_auth.auth_users(id) ON DELETE CASCADE,
-            CONSTRAINT ngac_user_rr_attribute_fk_user_attribute_fkey FOREIGN KEY (fk_user_attribute) REFERENCES isahl_auth.ngac_user_attribute(id) ON DELETE CASCADE)",
-    )
-    .execute(pool)
-    .await
-    .ok();
-    sqlx::query(
-        "INSERT INTO isahl_auth.ngac_policy_class (id, o_name) \
-         SELECT isahl.gen_next_zuid(), 'default' \
-         WHERE NOT EXISTS (SELECT 1 FROM isahl_auth.ngac_policy_class WHERE o_name = 'default')",
-    )
-    .execute(pool)
-    .await
-    .ok();
-}
-
 async fn ensure_admin(pool: &PgPool) -> i64 {
     // 唯一身份基点 = username；email 唯一存储 = auth_user_emails（name/email 冗余列已下线）
     sqlx::query(
@@ -138,7 +94,7 @@ async fn ensure_admin(pool: &PgPool) -> i64 {
 async fn api_key_create_and_authenticate() {
     let pool = connect().await;
     common::setup_schema(&pool).await.expect("schema");
-    ensure_ngac(&pool).await;
+
     let admin = ensure_admin(&pool).await;
     let ast = test_auth_state();
 

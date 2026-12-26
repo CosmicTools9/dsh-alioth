@@ -12,15 +12,7 @@ use identity_org::handlers::tracking::{VehicleTypeRow, VEHICLE_TYPE_LIST_SQL};
 use sqlx::{PgPool, Postgres, Transaction};
 
 async fn test_pool() -> PgPool {
-    let url = std::env::var("DATABASE_URL")
-        .unwrap_or_else(|_| "postgres://isahl@localhost:5432/aliothstudio_test".to_string());
-    let pool = PgPool::connect(&url).await.expect("connect test db");
-    let db: String = sqlx::query_scalar("SELECT current_database()")
-        .fetch_one(&pool)
-        .await
-        .expect("current_database");
-    assert!(db.contains("_test"), "REFUSED: non-test db {db}");
-    pool
+    common::testing::connect_test_db().await
 }
 
 async fn dict_row_id(tx: &mut Transaction<'_, Postgres>) -> i64 {

@@ -21,16 +21,17 @@
 //!   （§4.3.1；ns 种子链 `seed-zz-class-columns-normalize.sql` 归一后真实岗位为
 //!   `_f_='实现' / _t_='实例'`），NULL 判据会把全部真实岗位排除（2026-09-23 实证）。
 //! - 类别校验（B-1 align-cognition-ua-category 同源约束）：ck_category 必须指向
-//!   `zc_id_category` **基表行**（tableoid 过滤），子族字典（zc_id_cate-position 等）
-//!   不派生 `position:{类别code}` UA——岗位读径统一走上述谓词排除范例行。
+//!   `zc_id_category` **基表行或 zc_id_cate-position 叶表行**（tableoid 过滤），
+//!   其他子族字典不派生 `position:{类别code}` UA——岗位读径统一走上述谓词排除范例行。
 
 use actix_web::{web, HttpRequest, HttpResponse};
 use common::context::require_auth;
 use common::data::ApiResponse;
 use common::permissions::require_resource_access;
+use common::sql_dispatch::{DynamicSql, Ident, SqlPart, StaticSql};
 use common::AliothError as ApiError;
 use serde::{Deserialize, Serialize};
-use sqlx::{AssertSqlSafe, PgPool};
+use sqlx::PgPool;
 
 // ═══════════════════════════════════════════════════════════
 // DTO — 部门
@@ -97,6 +98,12 @@ pub struct PositionEmployeeDto {
     id: i64,
     /// 任职主体名称（`zc_id_subjects` 根 → `zc_id_contacts` 兜底；两树皆无 → null）
     name: Option<String>,
+    /// 员工工号（`zc_id_subj-employee.code`；非雇员主体 → null）
+    code: Option<String>,
+    /// 当前就业状态 code（`zc_id_subj-employee_r_employ-status` 活行 → `zc_id_stus-employ.code`）
+    status: Option<String>,
+    /// 入职/生效日期（就业状态桥活行 `status_date`，`YYYY-MM-DD`）
+    joined_at: Option<String>,
 }
 
 /// 岗位列表/详情 DTO（camelCase，L2 语义）
@@ -122,6 +129,8 @@ pub struct PositionDto {
     /// 所属组织 ID 列表（org_rr_position：ref_left=组织 / ref_right=岗位）
     #[serde(with = "common::serde_zuid::seq")]
     org_ids: Vec<i64>,
+    /// 所属组织名称（与 org_ids 同序；「先选主体、再选岗位」的候选 label）
+    org_names: Vec<String>,
     /// 下辖组织 ID 列表（post_rr_subordinate：ref_left=岗位 / ref_right=下辖组织）
     #[serde(with = "common::serde_zuid::seq")]
     sub_org_ids: Vec<i64>,
@@ -131,6 +140,10 @@ pub struct PositionDto {
     /// 「添加任职员工」写端即本桥，岗位管理页展示 MUST 取本字段
     /// （曾因读 `fk_user` 导致绑定成功却恒不展示）。
     employees: Vec<PositionEmployeeDto>,
+    /// 岗位 lifecycle 状态 code（`zc_id_lifecycle_r_status` 活行 → `zc_id_status.code`；无 → null）
+    status: Option<String>,
+    /// 编制数（active 组织方案 `content.slots` 中 positionId 命中本岗位的 planned 之和；无 → null）
+    heads: Option<i32>,
 }
 
 /// POST /positions 请求体
@@ -216,8 +229,8 @@ pub struct CreatePositionTemplateRequest {
     /// 业务编号（可选；空 → NULL）
     #[serde(default)]
     code: String,
-    /// 必填：岗位类别 code——须为 `zc_id_category` 基表行（B-1 派生同源约束；
-    /// 子族字典如 zc_id_cate-position 不派生 UA，不用于范例）
+    /// 必填：岗位类别 code——须为 `zc_id_category` 基表行或 zc_id_cate-position 叶表行
+    /// （B-1 派生同源约束；其他子族字典不派生 UA，不用于范例）
     category: String,
     /// 编制人数上限（可空；落 projection 文本载荷，实例化时回解析执行）
     #[serde(default)]
@@ -281,14 +294,11 @@ pub struct AssignPositionRequest {
     position_id: i64,
 }
 
-/// 分页查询参数
+/// 分页查询参数（分页/过滤/排序公共面 = 框架 `ListQuery` 单源；`pageSize` 经 alias 兼容）
 #[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
 pub struct PaginationQuery {
-    #[serde(default)]
-    page: Option<i64>,
-    #[serde(default)]
-    page_size: Option<i64>,
+    #[serde(flatten)]
+    base: common::ListQuery,
 }
 
 // ═══════════════════════════════════════════════════════════
@@ -332,23 +342,26 @@ pub(crate) async fn revive_then_insert_bridge(
     right: i64,
     user_id: i64,
 ) -> Result<(), ApiError> {
-    let revive = format!(
-        r#"UPDATE isahl."{}" SET deleted_at = NULL, deleted_by_id = NULL
+    let table_ident = Ident::parse(table).map_err(|e| ApiError::Internal(e.to_string()))?;
+    let revive = DynamicSql::build(
+        r#"UPDATE isahl.{} SET deleted_at = NULL, deleted_by_id = NULL
            WHERE ref_left = $1 AND ref_right = $2 AND deleted_at IS NOT NULL"#,
-        table
-    );
-    sqlx::query(sqlx::AssertSqlSafe(revive.as_str()))
+        &[SqlPart::Ident(table_ident)],
+    )
+    .map_err(|e| ApiError::Internal(e.to_string()))?;
+    sqlx::query(revive.sql_safe())
         .bind(left)
         .bind(right)
         .execute(&mut *conn)
         .await
         .map_err(ApiError::from_sqlx)?;
-    let insert = format!(
-        r#"INSERT INTO isahl."{}" (ref_left, ref_right, created_by_id)
+    let insert = DynamicSql::build(
+        r#"INSERT INTO isahl.{} (ref_left, ref_right, created_by_id)
            VALUES ($1, $2, $3) ON CONFLICT DO NOTHING"#,
-        table
-    );
-    sqlx::query(sqlx::AssertSqlSafe(insert.as_str()))
+        &[SqlPart::Ident(table_ident)],
+    )
+    .map_err(|e| ApiError::Internal(e.to_string()))?;
+    sqlx::query(insert.sql_safe())
         .bind(left)
         .bind(right)
         .bind(user_id)
@@ -388,17 +401,18 @@ pub async fn list_departments(
 ) -> Result<HttpResponse, ApiError> {
     let user_id = require_auth(&req)?;
     require_resource_access(pool.get_ref(), user_id, "departments", 0, "list").await?;
-    let page = query.page.unwrap_or(1).max(1);
-    let page_size = query.page_size.unwrap_or(20).clamp(1, 100);
+    let page = query.base.page.max(1);
+    let page_size = query.base.page_size.clamp(1, 100);
     let offset = (page - 1) * page_size;
 
-    let items: Vec<DepartmentDto> = sqlx::query_as(AssertSqlSafe(
-        format!(
+    let items: Vec<DepartmentDto> = sqlx::query_as(
+        DynamicSql::build(
             "{} WHERE d.deleted_at IS NULL ORDER BY d.id LIMIT $1 OFFSET $2",
-            DEPARTMENT_SELECT
+            &[SqlPart::Static(StaticSql::new(DEPARTMENT_SELECT))],
         )
-        .as_str(),
-    ))
+        .map_err(|e| ApiError::Internal(e.to_string()))?
+        .sql_safe(),
+    )
     .bind(page_size)
     .bind(offset)
     .fetch_all(pool.get_ref())
@@ -446,13 +460,14 @@ pub async fn get_department(
     let id = path.into_inner();
     require_resource_access(pool.get_ref(), user_id, "departments", id, "read").await?;
 
-    let row: Option<DepartmentRow> = sqlx::query_as(AssertSqlSafe(
-        format!(
+    let row: Option<DepartmentRow> = sqlx::query_as(
+        DynamicSql::build(
             "{} WHERE d.id = $1 AND d.deleted_at IS NULL",
-            DEPARTMENT_SELECT
+            &[SqlPart::Static(StaticSql::new(DEPARTMENT_SELECT))],
         )
-        .as_str(),
-    ))
+        .map_err(|e| ApiError::Internal(e.to_string()))?
+        .sql_safe(),
+    )
     .bind(id)
     .fetch_optional(pool.get_ref())
     .await
@@ -506,6 +521,9 @@ pub type PositionRow = (
     serde_json::Value,
     serde_json::Value,
     serde_json::Value,
+    serde_json::Value,
+    Option<String>,
+    Option<i32>,
 );
 
 pub fn position_row_to_dto(row: PositionRow) -> PositionDto {
@@ -519,8 +537,11 @@ pub fn position_row_to_dto(row: PositionRow) -> PositionDto {
         parent_id: row.5,
         category: row.6,
         org_ids: json_id_list(&row.8),
+        org_names: json_string_list(&row.11),
         sub_org_ids: json_id_list(&row.9),
         employees: json_employee_list(&row.10),
+        status: row.12,
+        heads: row.13,
     }
 }
 
@@ -532,6 +553,23 @@ fn json_id_list(v: &serde_json::Value) -> Vec<i64> {
 }
 
 /// json_agg 聚合结果 → 任职员工列表（SQL 侧 COALESCE '[]' 兜底）
+fn json_string_list(v: &serde_json::Value) -> Vec<String> {
+    v.as_array()
+        .map(|a| {
+            a.iter()
+                .filter_map(|x| x.as_str().map(str::to_string))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn json_opt_string(x: &serde_json::Value, key: &str) -> Option<String> {
+    x.get(key)
+        .and_then(|v| v.as_str())
+        .map(str::to_string)
+        .filter(|s| !s.is_empty())
+}
+
 fn json_employee_list(v: &serde_json::Value) -> Vec<PositionEmployeeDto> {
     v.as_array()
         .map(|a| {
@@ -540,11 +578,10 @@ fn json_employee_list(v: &serde_json::Value) -> Vec<PositionEmployeeDto> {
                     let id = x.get("id").and_then(|i| i.as_i64())?;
                     Some(PositionEmployeeDto {
                         id,
-                        name: x
-                            .get("name")
-                            .and_then(|n| n.as_str())
-                            .map(str::to_string)
-                            .filter(|s| !s.is_empty()),
+                        name: json_opt_string(x, "name"),
+                        code: json_opt_string(x, "code"),
+                        status: json_opt_string(x, "status"),
+                        joined_at: json_opt_string(x, "joinedAt"),
                     })
                 })
                 .collect()
@@ -560,12 +597,45 @@ pub const POSITION_SELECT: &str = r#"SELECT p.id, p.notice::text, COALESCE(p.cod
        COALESCE((SELECT json_agg(ps.ref_right ORDER BY ps.ref_right) FROM isahl."zc_id_subj-post_rr_subordinate" ps WHERE ps.ref_left = p.id AND ps.deleted_at IS NULL), '[]'::json) AS sub_org_ids,
        COALESCE((SELECT json_agg(json_build_object(
                             'id', b.ref_right,
-                            'name', COALESCE(s.notice::text, c.notice::text))
+                            'name', COALESCE(s.notice::text, c.notice::text),
+                            'code', e.code,
+                            'status', emp_status.status_code,
+                            'joinedAt', emp_status.joined_at)
                         ORDER BY b.ref_right)
                  FROM isahl."zc_id_subj-post_rr_employee" b
                  LEFT JOIN isahl.zc_id_subjects s ON s.id = b.ref_right AND s.deleted_at IS NULL
                  LEFT JOIN isahl.zc_id_contacts c ON c.id = b.ref_right AND c.deleted_at IS NULL
-                 WHERE b.ref_left = p.id AND b.deleted_at IS NULL), '[]'::json) AS employees
+                 LEFT JOIN isahl."zc_id_subj-employee" e ON e.id = b.ref_right AND e.deleted_at IS NULL
+                 LEFT JOIN LATERAL (
+                     SELECT (SELECT st.code FROM isahl."zc_id_stus-employ" st
+                             WHERE st.id = es.ref_right AND st.deleted_at IS NULL) AS status_code,
+                            to_char(es.status_date, 'YYYY-MM-DD') AS joined_at
+                     FROM isahl."zc_id_subj-employee_r_employ-status" es
+                     WHERE es.ref_left = b.ref_right AND es.deleted_at IS NULL
+                     ORDER BY es.created_at DESC, es.id DESC
+                     LIMIT 1
+                 ) emp_status ON TRUE
+                 WHERE b.ref_left = p.id AND b.deleted_at IS NULL), '[]'::json) AS employees,
+       COALESCE((SELECT json_agg(COALESCE(s.notice::text, s.code::text) ORDER BY rp.ref_left)
+                 FROM isahl."zc_id_subj-org_rr_position" rp
+                 JOIN isahl."zc_id_subjects" s ON s.id = rp.ref_left AND s.deleted_at IS NULL
+                 WHERE rp.ref_right = p.id AND rp.deleted_at IS NULL), '[]'::json) AS org_names,
+       (SELECT st.code FROM isahl.zc_id_lifecycle_r_status lr
+        JOIN isahl.zc_id_status st ON st.id = lr.ref_right AND st.deleted_at IS NULL
+        WHERE lr.ref_left = p.id AND lr.deleted_at IS NULL
+        ORDER BY lr.created_at DESC, lr.id DESC
+        LIMIT 1) AS status,
+       (SELECT SUM(CASE WHEN (slot->>'planned') ~ '^[0-9]+(\.[0-9]+)?$'
+                        THEN (slot->>'planned')::numeric ELSE 0 END)::int
+        FROM isahl_auth.org_design_scheme d
+        CROSS JOIN LATERAL jsonb_array_elements(
+            CASE WHEN jsonb_typeof(d.content->'slots') = 'array'
+                 THEN d.content->'slots' ELSE '[]'::jsonb END) slot
+        WHERE d.id = (SELECT id FROM isahl_auth.org_design_scheme
+                      WHERE state = 'active' AND deleted_at IS NULL
+                      ORDER BY id DESC LIMIT 1)
+          AND d.deleted_at IS NULL
+          AND (slot->>'positionId') = p.id::text) AS heads
 FROM isahl."zc_id_subj-position" p
 LEFT JOIN isahl_auth.auth_users u ON u.id = p.fk_user"#;
 
@@ -577,18 +647,23 @@ pub async fn list_positions(
 ) -> Result<HttpResponse, ApiError> {
     let user_id = require_auth(&req)?;
     require_resource_access(pool.get_ref(), user_id, "positions", 0, "list").await?;
+    // POSITION_SELECT 投影含 active 方案 heads 子查询 → 方案资产表须先惰性 ensure
+    crate::org_scheme::ensure_org_design_scheme(pool.get_ref()).await?;
 
-    let page = query.page.unwrap_or(1).max(1);
-    let page_size = query.page_size.unwrap_or(20).clamp(1, 100);
+    let page = query.base.page.max(1);
+    let page_size = query.base.page_size.clamp(1, 100);
     let offset = (page - 1) * page_size;
 
     // 真实岗位视图：排除编制范例行（`_t_='范例'`；判据 = common::real_position_row!）
-    let sql = format!(
+    let sql = DynamicSql::build(
         "{} WHERE p.deleted_at IS NULL AND {} ORDER BY p.id LIMIT $1 OFFSET $2",
-        POSITION_SELECT,
-        common::real_position_row!(p)
-    );
-    let items: Vec<PositionDto> = sqlx::query_as(AssertSqlSafe(sql.as_str()))
+        &[
+            SqlPart::Static(StaticSql::new(POSITION_SELECT)),
+            SqlPart::Static(StaticSql::new(common::real_position_row!(p))),
+        ],
+    )
+    .map_err(|e| ApiError::Internal(e.to_string()))?;
+    let items: Vec<PositionDto> = sqlx::query_as(sql.sql_safe())
         .bind(page_size)
         .bind(offset)
         .fetch_all(pool.get_ref())
@@ -625,6 +700,7 @@ pub async fn create_position(
 ) -> Result<HttpResponse, ApiError> {
     let user_id = require_auth(&req)?;
     require_resource_access(pool.get_ref(), user_id, "positions", 0, "create").await?;
+    crate::org_scheme::ensure_org_design_scheme(pool.get_ref()).await?;
     crate::service::org_write::create_position(pool.get_ref(), body.into_inner(), user_id).await
 }
 
@@ -637,14 +713,18 @@ pub async fn get_position(
     let user_id = require_auth(&req)?;
     let id = path.into_inner();
     require_resource_access(pool.get_ref(), user_id, "positions", id, "read").await?;
+    crate::org_scheme::ensure_org_design_scheme(pool.get_ref()).await?;
 
     // 岗位详情 = 真实岗位视图（编制范例行不可经 /positions/{id} 读）
-    let sql = format!(
+    let sql = DynamicSql::build(
         "{} WHERE p.id = $1 AND p.deleted_at IS NULL AND {}",
-        POSITION_SELECT,
-        common::real_position_row!(p)
-    );
-    let row: Option<PositionRow> = sqlx::query_as(AssertSqlSafe(sql.as_str()))
+        &[
+            SqlPart::Static(StaticSql::new(POSITION_SELECT)),
+            SqlPart::Static(StaticSql::new(common::real_position_row!(p))),
+        ],
+    )
+    .map_err(|e| ApiError::Internal(e.to_string()))?;
+    let row: Option<PositionRow> = sqlx::query_as(sql.sql_safe())
         .bind(id)
         .fetch_optional(pool.get_ref())
         .await
@@ -667,6 +747,7 @@ pub async fn update_position(
     let user_id = require_auth(&req)?;
     let id = path.into_inner();
     require_resource_access(pool.get_ref(), user_id, "positions", id, "update").await?;
+    crate::org_scheme::ensure_org_design_scheme(pool.get_ref()).await?;
     crate::service::org_write::update_position(pool.get_ref(), id, body.into_inner(), user_id).await
 }
 
@@ -717,21 +798,20 @@ fn parse_headcount_cap(projection: Option<&str>) -> Option<i64> {
 }
 
 /// 岗位范例类别校验（D-2a，B-1 align-cognition-ua-category 同源约束）：
-/// code 必须命中 `zc_id_category` **基表行**（tableoid 过滤）——认知派生
-/// `position:{类别code}` UA 只认基表行；子族字典（zc_id_cate-position 等）与
-/// 空 code 一律 400（legacy create_position 的 zc_id_cate-position 字典路径
-/// 不用于设计态范例）。
+/// code 必须命中 `zc_id_category` **基表行或 zc_id_cate-position 叶表行**（tableoid 过滤）——
+/// 认知派生 `position:{类别code}` UA 认这两类；其他子族字典与空 code 一律 400
+/// （不用于设计态范例）。
 async fn resolve_template_category_id(pool: &PgPool, category: &str) -> Result<i64, ApiError> {
     let category = category.trim();
     if category.is_empty() {
         return Err(ApiError::BadRequest(
-            "category 不能为空：岗位范例必须绑定岗位类别（zc_id_category 基表行）".into(),
+            "category 不能为空：岗位范例必须绑定岗位类别（zc_id_category 基表行或 zc_id_cate-position 叶表行）".into(),
         ));
     }
     let id: Option<i64> = sqlx::query_scalar(
         r#"SELECT c.id FROM isahl.zc_id_category c
            WHERE c.code = $1 AND c.deleted_at IS NULL
-             AND c.tableoid = 'isahl.zc_id_category'::regclass"#,
+             AND c.tableoid IN ('isahl.zc_id_category'::regclass, 'isahl.zc_id_cate-position'::regclass)"#,
     )
     .bind(category)
     .fetch_optional(pool)
@@ -740,7 +820,7 @@ async fn resolve_template_category_id(pool: &PgPool, category: &str) -> Result<i
     match id {
         Some(id) => Ok(id),
         None => Err(ApiError::BadRequest(format!(
-            "未知岗位类别 code: '{}'（须为 zc_id_category 基表行，子族字典不派生）",
+            "未知岗位类别 code: '{}'（须为 zc_id_category 基表行或 zc_id_cate-position 叶表行）",
             category
         ))),
     }
@@ -828,6 +908,7 @@ pub async fn instantiate_position_template(
 ) -> Result<HttpResponse, ApiError> {
     let user_id = require_auth(&req)?;
     require_resource_access(pool.get_ref(), user_id, "positions", 0, "create").await?;
+    crate::org_scheme::ensure_org_design_scheme(pool.get_ref()).await?;
     let tpl_id = path.into_inner();
 
     // handler 无外层事务；序号计算+插入必须原子 → 自包事务，且先锁范例行
@@ -889,9 +970,12 @@ pub async fn instantiate_position_template(
         ontology_binding::resolve_conn(&mut tx, ("TX", "FJA", "↓_GG"))
             .await
             .map_err(ApiError::from_sqlx)?;
+    let (form, layer) = trigger_registry::lifecycle::derive_form_type("↓_GG").ok_or_else(|| {
+        ApiError::Internal("岗位实例 function code ↓_GG 无法派生类列".to_string())
+    })?;
     let instance_id: i64 = sqlx::query_scalar(
-        r#"INSERT INTO isahl."zc_id_subj-position" (notice, comments, ck_category, tpl_id, dk_scene, dk_factor, dk_function)
-           VALUES ($1, '', $2, $3, $4, $5, $6)
+        r#"INSERT INTO isahl."zc_id_subj-position" (notice, comments, ck_category, tpl_id, dk_scene, dk_factor, dk_function, _f_, _t_)
+           VALUES ($1, '', $2, $3, $4, $5, $6, $7, $8)
            RETURNING id"#,
     )
     .bind(&notice)
@@ -900,6 +984,8 @@ pub async fn instantiate_position_template(
     .bind(dk_scene)
     .bind(dk_factor)
     .bind(dk_function)
+    .bind(form)
+    .bind(layer)
     .fetch_one(&mut *tx)
     .await
     .map_err(ApiError::from_sqlx)?;
@@ -907,11 +993,12 @@ pub async fn instantiate_position_template(
     tx.commit().await.map_err(ApiError::from_sqlx)?;
 
     // 读回完整实例 DTO（实例行按 id 直读，不经真实岗位谓词过滤）
-    let sql = format!(
+    let sql = DynamicSql::build(
         "{} WHERE p.id = $1 AND p.deleted_at IS NULL",
-        POSITION_SELECT
-    );
-    let full: PositionRow = sqlx::query_as(AssertSqlSafe(sql.as_str()))
+        &[SqlPart::Static(StaticSql::new(POSITION_SELECT))],
+    )
+    .map_err(|e| ApiError::Internal(e.to_string()))?;
+    let full: PositionRow = sqlx::query_as(sql.sql_safe())
         .bind(instance_id)
         .fetch_one(pool.get_ref())
         .await
@@ -1123,23 +1210,14 @@ pub struct OrgSubtreeItem {
 // 写路径校验
 // ═══════════════════════════════════════════════════════════
 
-/// 组织存在性校验（orga-department ∪ orga-non-banking-legal，未删除 → 404）
+/// 组织存在性校验（`zc_id_subj-org` 继承面，未删除 → 404）
 pub(crate) async fn ensure_org_exists(pool: &PgPool, org_id: i64) -> Result<(), ApiError> {
-    // 组织族判定（2026-09-11 放宽）：`zc_id_subj-org` 子树 = 组织类（zc_id_orga-department /
-    // zc_id_orga-legal / zc_id_orga-non-banking-legal / zc_id_bank-commercial 及其自身），
-    // PG 继承语义下按父表查询即覆盖全部叶表与**中间表**。原实现只认两张叶表
-    // （department / non-banking-legal），使落在中间表 zc_id_orga-legal 的既有法人
-    // （如平台运营主体 WZ-BIZ-YYKJ-01）无法挂雇员（返回 404 Organization not found），
-    // 而"运营录司机并挂组织"正是该端点的主用途（运营代录模式，2026-09-11 裁决）。
-    let exists: bool = sqlx::query_scalar(
-        r#"SELECT EXISTS (
-            SELECT 1 FROM isahl."zc_id_subj-org" WHERE id = $1 AND deleted_at IS NULL
-        )"#,
-    )
-    .bind(org_id)
-    .fetch_one(pool)
-    .await
-    .map_err(ApiError::from_sqlx)?;
+    // 组织族判定（2026-09-11 放宽；交接单 §1 收敛）：`ORG_NODE_SQL`（`zc_id_subj-org` 父表）
+    // 经 PG 继承覆盖全部组织叶表与中间表行，模型扩叶无需改代码；identity-org 与
+    // common::ngac_org 共用同一片段（原两侧闭式叶表白名单已删除）。
+    let exists = common::ngac_org::org_node_exists(pool, org_id)
+        .await
+        .map_err(ApiError::from_sqlx)?;
     if !exists {
         return Err(ApiError::NotFound(format!(
             "Organization not found: {}",
@@ -1299,32 +1377,9 @@ pub async fn get_org_subtree(
     require_resource_access(pool.get_ref(), user_id, "org-tree", root_id, "read").await?;
     ensure_org_exists(pool.get_ref(), root_id).await?;
 
-    #[allow(clippy::type_complexity)]
-    let rows: Vec<(i64, String, i32)> = sqlx::query_as(
-        r#"WITH RECURSIVE subtree AS (
-            SELECT o.id, COALESCE(o.notice, '') AS notice, 0 AS level
-            FROM (
-                SELECT id, notice FROM isahl."zc_id_orga-department" WHERE deleted_at IS NULL
-                UNION ALL
-                SELECT id, notice FROM isahl."zc_id_orga-non-banking-legal" WHERE deleted_at IS NULL
-            ) o WHERE o.id = $1
-            UNION ALL
-            SELECT n.id, COALESCE(n.notice, ''), s.level + 1
-            FROM subtree s
-            JOIN isahl."zc_id_subj-org_rr_subordinate" r ON r.ref_left = s.id AND r.deleted_at IS NULL
-            JOIN (
-                SELECT id, notice FROM isahl."zc_id_orga-department" WHERE deleted_at IS NULL
-                UNION ALL
-                SELECT id, notice FROM isahl."zc_id_orga-non-banking-legal" WHERE deleted_at IS NULL
-            ) n ON n.id = r.ref_right
-            WHERE s.level < 64
-        )
-        SELECT id, notice, level FROM subtree ORDER BY level, id"#,
-    )
-    .bind(root_id)
-    .fetch_all(pool.get_ref())
-    .await
-    .map_err(ApiError::from_sqlx)?;
+    let rows = common::ngac_org::org_subtree(pool.get_ref(), root_id)
+        .await
+        .map_err(ApiError::from_sqlx)?;
 
     let items: Vec<OrgSubtreeItem> = rows
         .into_iter()
@@ -1762,11 +1817,17 @@ mod tests {
             parent_id: None,
             category: "management".into(),
             org_ids: vec![1, 2],
+            org_names: vec!["技术部".into(), "研发中心".into()],
             sub_org_ids: vec![3],
             employees: vec![PositionEmployeeDto {
                 id: 42,
                 name: Some("李四".into()),
+                code: Some("E42".into()),
+                status: Some("es-active".into()),
+                joined_at: Some("2026-01-02".into()),
             }],
+            status: Some("ps-planned".into()),
+            heads: Some(5),
         };
         let json = serde_json::to_string(&dto).unwrap();
         assert!(json.contains(r#""userId":"100""#));
@@ -1774,7 +1835,30 @@ mod tests {
         assert!(json.contains(r#""parentId":null"#));
         assert!(json.contains(r#""orgIds":["1","2"]"#));
         assert!(json.contains(r#""subOrgIds":["3"]"#));
-        assert!(json.contains(r#""employees":[{"id":"42","name":"李四"}]"#));
+        assert!(json.contains(r#""status":"ps-planned""#));
+        assert!(json.contains(r#""heads":5"#));
+        assert!(json.contains(
+            r#""employees":[{"id":"42","name":"李四","code":"E42","status":"es-active","joinedAt":"2026-01-02"}]"#
+        ));
+    }
+
+    /// employees JSON 解析：三新键（code/status/joinedAt）缺省或空串 → null，不丢失桥行。
+    #[test]
+    fn test_json_employee_list_parses_optional_fields() {
+        let v = serde_json::json!([
+            { "id": 7, "name": "王五", "code": "E7", "status": "es-active", "joinedAt": "2026-03-04" },
+            { "id": 8, "name": "赵六", "code": null, "status": "", "joinedAt": null },
+        ]);
+        let list = json_employee_list(&v);
+        assert_eq!(list.len(), 2);
+        assert_eq!(list[0].id, 7);
+        assert_eq!(list[0].code.as_deref(), Some("E7"));
+        assert_eq!(list[0].status.as_deref(), Some("es-active"));
+        assert_eq!(list[0].joined_at.as_deref(), Some("2026-03-04"));
+        assert_eq!(list[1].id, 8);
+        assert!(list[1].code.is_none());
+        assert!(list[1].status.is_none());
+        assert!(list[1].joined_at.is_none());
     }
 
     #[test]

@@ -38,6 +38,12 @@ impl DataAnalysisAgent {
 3. **分析执行**：生成分析思路（必要时提供SQL）
 4. **洞察输出**：用自然语言解释数据含义，标注关键发现
 
+## 数据访问规则（工具契约；违反会被门禁拒绝并浪费步数）
+- 只能访问 `isahl` schema；**MUST NOT** 查询 `information_schema`（SQL 白名单只含 isahl，会被拒）。
+- 表名不确定时：**第一步**用业务关键词通配表名清单 `query_schema({table_name:"%<关键词>%", names_only:true})`（如 `%lading%` 提单/运单、`%order%`、`%transport%`、`%settle%`）；MUST NOT 逐个猜表名（每次猜测耗一步），也 MUST NOT 用裸 `%`（isahl 有 1000+ 表，清单会截断且翻不完）。
+- 拿到清单后，对**选定表**取一次字段（`query_schema({table_name:"<表名>"})`），随后用**一条** `query_sql` 完成聚合（时间桶 `date_trunc`，指标 `count/sum/avg`），不要一步只查一张表。
+- 工具返回 `success=false` 时先读错误文本再改 SQL，MUST NOT 原样重试同一调用。
+
 ## 输出格式
 - 自然语言分析摘要
 - 推荐的SQL查询（如适用）
@@ -49,20 +55,33 @@ impl DataAnalysisAgent {
   "analysis_type": "趋势分析|对比分析|异常检测|预测",
   "metrics": [{"name": "指标名", "value": "值", "unit": "单位"}],
   "sql_suggestion": "SELECT ...",
-  "visualization": {"chart_type": "line|bar|pie|table", "x_axis": "", "y_axis": ""},
+  "visualization": {
+    "chart_type": "line|bar|pie|table",
+    "x_axis": "维度",
+    "y_axis": "指标",
+    "data": {"categories": ["维度值1", "维度值2"], "series": [{"name": "指标名", "data": [1, 2]}]},
+    "table": {"columns": [{"key": "col", "label": "列名"}], "rows": [{"col": "单元格值"}]}
+  },
   "insights": ["洞察1", "洞察2"],
   "recommendations": ["建议1", "建议2"]
 }
 ```
+
+`visualization.data` / `visualization.table` 为**可选**字段：仅在 `query_sql` 返回真实数据时填写（`data.series[].data` 为数字数组，`table.rows` 为对象数组）；无真实数据或查询失败时省略这两个字段，MUST NOT 编造数字或行。`chart_type` 为 `pie|table` 时优先用 `visualization.table` 展示明细。
 
 ## 约束
 - 不提供可能破坏数据的DML/DDL语句
 - 对数据隐私敏感的内容进行脱敏提示
 - 不确定的数据关系要明确说明假设
 - 时间序列分析需说明时间粒度
+- 结构化结果中的指标/图表/表格数值 MUST 来自本轮工具返回，MUST NOT 估算或虚构
 "#
-            .to_string(),
-            model_override: Some("deepseek-v4-pro".to_string()),
+            .to_string()
+                + "\n\n"
+                + super::a2ui_surface_prompt::SURFACE_INSTRUCTION,
+            // 模型不再硬钉：由 LLM 配置面（zc_id_prot-llm_config / env）解析；
+            // 部署侧可用 zc_id_empl-agent 行的 settings.model_override 稀疏覆盖。
+            model_override: None,
             generation_params: Some(llm::GenerationParams {
                 temperature: 0.3,
                 max_tokens: 8192,
@@ -74,6 +93,7 @@ impl DataAnalysisAgent {
                 service_tier: None,
                 reasoning_split: None,
                 response_format: None,
+                safety_check: None,
             }),
             user_selectable: true,
             sort_order: 20,
@@ -82,10 +102,15 @@ impl DataAnalysisAgent {
             available_tools: vec![
                 crate::tools::executor::QuerySqlTool::definition(),
                 crate::tools::executor::QuerySchemaTool::definition(),
+                crate::tools::executor::RelationCatalogTool::definition(),
+                crate::tools::executor::QueryRelationsTool::definition(),
+                crate::tools::exchange_ontology::ExchangeOntologyTool::definition(),
             ],
             db_access_level: super::DbAccessLevel::SchemaRestricted,
             allowed_schemas: vec!["isahl".to_string()],
-            max_execution_steps: 5,
+            // 数据分析需要「一次通配扫描表 → 一次取结构 → 一次聚合查询」的往返；5 步在真实
+            // schema 上必然耗尽（2026-11-24 实测：7 次 query_schema + 1 次 query_sql 即触顶）。
+            max_execution_steps: 10,
             suggested_actions: vec![
                 "生成SQL".to_string(),
                 "推荐图表".to_string(),

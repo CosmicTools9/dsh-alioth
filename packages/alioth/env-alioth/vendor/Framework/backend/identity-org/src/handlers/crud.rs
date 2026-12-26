@@ -223,6 +223,7 @@ pub fn register_subject_domain(cfg: &mut web::ServiceConfig) {
     // cooperation_r_evaluation 桥消费——调级软删替换，读谓词 JOIN 类型/等级字典
     cfg.configure(crate::handlers::cooperation_evaluations::configure);
     register_subject_leaves(cfg);
+    crate::handlers::driver_directory::configure(cfg);
 }
 macro_rules! register_subject_leaf {
     ($cfg:ident, $entity:ident, $create:ident, $update:ident, $repo:ident, $path:literal) => {

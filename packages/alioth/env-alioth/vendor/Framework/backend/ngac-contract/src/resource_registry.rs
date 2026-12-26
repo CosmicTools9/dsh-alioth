@@ -36,6 +36,20 @@ pub struct ResourceTypeDef {
 
     /// Whether this resource type has string-based IDs instead of bigint
     pub string_id: bool,
+
+    /// derived read 的 enrich 锚类型（ns 组合根注册表声明；空 = 单类型语义）。
+    /// PEP 对 derived read（`GET /{collection}/{suffix}`）按本清单对锚类型并发发
+    /// `PdpListRequest` 并逐类型注入 `RequestContext.visible_resource_ids`
+    /// （NGAC_SPEC §6.2 同口径；change add-pep-derived-read-list-injection）。
+    #[serde(default)]
+    pub derived_enrich_types: Vec<String>,
+
+    /// 服务端钉死参数（fixed-params，Requirement: server-pinned-params）——
+    /// ns 组合根注册表声明面；PEP 合并序最末、不可被角色授权或请求参数覆盖，
+    /// 每请求即时装配进 `RequestContext.decision_params`（零缓存）。
+    /// 空 = 无钉死参数；平台注册表 MUST NOT 硬编码 namespace 领域钉死值。
+    #[serde(default)]
+    pub pinned_row_filters: Vec<ngac_decision::params::RowScopeConjunct>,
 }
 
 impl ResourceTypeDef {
@@ -46,11 +60,25 @@ impl ResourceTypeDef {
             id_column: "id".to_string(),
             owner_column: "created_by_id".to_string(),
             string_id: false,
+            derived_enrich_types: Vec::new(),
+            pinned_row_filters: Vec::new(),
         }
     }
 
     pub fn with_string_id(mut self) -> Self {
         self.string_id = true;
+        self
+    }
+
+    /// 声明 derived read 的 enrich 锚类型（ns 组合根注册表调用；顺序 = 注入顺序）。
+    pub fn with_derived_enrich(mut self, types: &[&str]) -> Self {
+        self.derived_enrich_types = types.iter().map(|t| t.to_string()).collect();
+        self
+    }
+
+    /// 声明服务端钉死参数（fixed-params；ns 组合根注册表调用，可叠加）。
+    pub fn with_pinned_filter(mut self, conjunct: ngac_decision::params::RowScopeConjunct) -> Self {
+        self.pinned_row_filters.push(conjunct);
         self
     }
 }
@@ -67,6 +95,17 @@ pub struct ResolvedResource {
     pub resource_id: i64,
     /// The isahl table name
     pub table_name: String,
+
+    /// derived read 位：id 段存在、非空、非 `string_id` 且非数字（`/{collection}/{suffix}`）。
+    /// `resource_id` 维持 0（集合级决策）；PEP 据此决定是否追加 enrich 锚类型的 list 决策。
+    #[serde(default)]
+    pub derived_read: bool,
+
+    /// 子资源读位：id 段之后仍有子段（`/{collection}/{id}/{suffix}`，如
+    /// `.../forecast-scenarios/123/accuracy`）。该形态主类型行级访问由资源级 `decide`
+    /// 判定，PEP 只为 enrich 锚补 list（change `add-pep-id-suffix-enrich-injection`）。
+    #[serde(default)]
+    pub has_trailing_segments: bool,
 }
 
 /// 路径前缀规则（**PEP 映射单源**）：命中即映射到固定资源，不解析实体/id。
@@ -174,6 +213,8 @@ impl ResourceRegistry {
                 type_name: rule.type_name.clone(),
                 resource_id: rule.resource_id,
                 table_name: String::new(),
+                derived_read: false,
+                has_trailing_segments: false,
             });
         }
         self.resolve(path)
@@ -200,6 +241,41 @@ impl ResourceRegistry {
         let mut types: Vec<&str> = self.entities.keys().map(String::as_str).collect();
         types.sort_unstable();
         types
+    }
+
+    /// derived read 的 list 决策类型清单（**PEP 多类型注入单源**，
+    /// change add-pep-derived-read-list-injection）。
+    ///
+    /// 主类型恒在首位；仅当 `resolved.derived_read` 为真时按声明序追加
+    /// `derived_enrich_types`（Q4：enrich 与主输入同一可见性口径）。未声明 enrich 的
+    /// 注册表返回单元素清单 = 既有单类型行为逐字（零回归）；collection list / 单点
+    /// 决策路径（`derived_read=false`）不追加锚类型——普通 list 不产生额外 PDP 调用。
+    pub fn derived_read_types(&self, resolved: &ResolvedResource) -> Vec<String> {
+        let mut types = Vec::with_capacity(1 + resolved.derived_read as usize);
+        types.push(resolved.type_name.clone());
+        if resolved.derived_read {
+            if let Some(def) = self.entities.get(&resolved.type_name) {
+                types.extend(def.derived_enrich_types.iter().cloned());
+            }
+        }
+        types
+    }
+
+    /// 子资源读（`/{collection}/{id}/{suffix}`）的 enrich 锚清单（**PEP 锚注入单源**，
+    /// change `add-pep-id-suffix-enrich-injection`）。
+    ///
+    /// 仅当 `resolved.has_trailing_segments` 为真时按声明序返回 `derived_enrich_types`；
+    /// **主类型不入列**——该形态的主类型行级访问由资源级 `decide`（`{type}:{id}`）判定，
+    /// 重复 list 会引入「decide 允许但 list 不含该 id」的自相矛盾态。未声明锚 / 其他形态
+    /// 一律返回空清单（零额外 PDP 调用，既有行为逐字）。
+    pub fn enriched_read_types(&self, resolved: &ResolvedResource) -> Vec<String> {
+        if !resolved.has_trailing_segments {
+            return Vec::new();
+        }
+        self.entities
+            .get(&resolved.type_name)
+            .map(|def| def.derived_enrich_types.clone())
+            .unwrap_or_default()
     }
 
     /// Resolve an API path to an NGAC resource string.
@@ -252,25 +328,36 @@ impl ResourceRegistry {
 
         // Determine the resource ID from the next path segment
         let id_str = parts.get(entity_start_idx + 1);
-        let resource_id: i64 = match id_str {
+        // derived read 位：id 段非空且非数字（非 string_id 实体）⇒ `/{collection}/{suffix}`。
+        // resource_id 维持 0（集合级决策，与既有 unwrap_or(0) 语义逐字一致）；PEP 据此
+        // 追加 enrich 锚类型的 list 决策（change add-pep-derived-read-list-injection）。
+        let (resource_id, derived_read): (i64, bool) = match id_str {
             Some(s) if !s.is_empty() => {
                 if def.string_id {
                     // String IDs aren't directly usable as bigint — mark as 0
                     // (collection-level decision; the string→bigint mapping table was
                     // retired 2026-10-06, drop-ngac-dead-schema)
-                    0i64
+                    (0i64, false)
                 } else {
-                    s.parse::<i64>().unwrap_or(0i64)
+                    match s.parse::<i64>() {
+                        Ok(id) => (id, false),
+                        Err(_) => (0i64, true),
+                    }
                 }
             }
-            _ => 0i64, // list endpoint
+            _ => (0i64, false), // list endpoint
         };
+        // 子资源读位：id 段之后仍有子段（`/{collection}/{id}/{suffix}`）——
+        // 与 derived_read 互斥（后者 id 段非数字）。PEP 据此只为 enrich 锚补 list。
+        let has_trailing_segments = parts.len() > entity_start_idx + 2;
 
         Some(ResolvedResource {
             resource: format!("{}:{}", def.type_name, resource_id),
             type_name: def.type_name.clone(),
             resource_id,
             table_name: def.table_name.clone(),
+            derived_read,
+            has_trailing_segments,
         })
     }
 
@@ -289,6 +376,30 @@ impl ResourceRegistry {
     /// List all registered resource types (for diagnostics / permission enumeration).
     pub fn list_types(&self) -> Vec<&ResourceTypeDef> {
         self.entities.values().collect()
+    }
+
+    /// resource_type → 所属物理表（type→table 查询口，单源）。
+    ///
+    /// 消费方：Gateway PEP 构造 `PdpEvaluateRequest::resource_tables`（ns 组合根
+    /// 注册表对 SSO 不可见——SSO 只见 `with_alioth_defaults`，change
+    /// narrow-ngac-ownership-hot-path）；空表名条目返回 `None`（等价未注册）。
+    pub fn table_for_type(&self, type_name: &str) -> Option<&str> {
+        self.entities
+            .get(type_name)
+            .map(|d| d.table_name.as_str())
+            .filter(|t| !t.is_empty())
+    }
+
+    /// 服务端钉死参数读取面（Requirement: server-pinned-params）：按资源类型收集
+    /// 注册表钉死合取（声明单源 = ns 组合根注册表；未注册类型 = 空合取）。
+    pub fn pinned_row_filters_for(
+        &self,
+        type_name: &str,
+    ) -> Vec<ngac_decision::params::RowScopeConjunct> {
+        self.entities
+            .get(type_name)
+            .map(|d| d.pinned_row_filters.clone())
+            .unwrap_or_default()
     }
 
     /// Populate with Alioth standard resource types.
@@ -420,7 +531,7 @@ impl ResourceRegistry {
             // (Alioth) environment 服务：/environments CRUD
             ResourceTypeDef::new("environments", "zc_id_prot-env_config"),
             // (Alioth) inventory 服务：盘点/储元/凭证台账 + 物化库存统计
-            ResourceTypeDef::new("countings", "zc_id_even-counting"),
+            ResourceTypeDef::new("countings", "zc_id_task-counting"),
             ResourceTypeDef::new("counting_details", "zc_id_deta-counting"),
             ResourceTypeDef::new("storage_nests", "zc_id_storage_rr_stock-in"),
             ResourceTypeDef::new("vouchers", "zc_id_stat-sto-voucher"),
@@ -449,6 +560,37 @@ impl ResourceRegistry {
             // (AVIC-CAASEC) metrology 服务：/prod-files CRUD + 实例发布/内容读取子端点
             // （repositories/mod.rs INSERT/UPDATE isahl."zc_id_file-document"）
             ResourceTypeDef::new("prod_files", "zc_id_file-document"),
+            // Alioth 动作型端点（无实例 id 的集合动作用 string_id 恒定资源，对齐
+            // system_config / openapi_admin 模式）：exchange-ingest `/file-adapters/generate|assemble`
+            // 与 exchange-source `/file-sources/detect|anchor` —— URL entity 段 MUST 注册，否则
+            // PEP `resolve` 返回 None 回退 map_resource ⇒ 该动作用户无判定面（NGAC_SPEC §2.1）。
+            // 表名仅为名义归属（string_id 不查表）。
+            ResourceTypeDef::new("file_adapters", "zc_id_prot-openapi_config").with_string_id(),
+            ResourceTypeDef::new("file_sources", "zc_id_prot-openapi_config").with_string_id(),
+            // Cosmic-Tools 三模块实体登记（add-cosmic-backoffice-domains；ns 交接单 §3 清单，
+            // 2026-12-03 用户授权 ns 会话执行）：载体表名对各服务 model ENTITY_NAME 对应叶。
+            ResourceTypeDef::new("leave_requests", "zc_id_appr-req-time_off"),
+            ResourceTypeDef::new("attendance_records", "zc_id_stat-mal-voucher"),
+            ResourceTypeDef::new("licenses", "zc_id_prod-license"),
+            ResourceTypeDef::new("invoices", "zc_id_invo-form"),
+            ResourceTypeDef::new("electric_invoices", "zc_id_invo-electric"),
+            ResourceTypeDef::new("credit_notes", "zc_id_invo-credit_note"),
+            ResourceTypeDef::new("payment_requests", "zc_id_appr-payment"),
+            ResourceTypeDef::new("payment_plans", "zc_id_plan-payment"),
+            ResourceTypeDef::new("bank_accounts", "zc_id_stor-acc-bank"),
+            ResourceTypeDef::new("bank_statements", "zc_id_stat-smt-bank"),
+            ResourceTypeDef::new("accounting_titles", "zc_id_cate-acc-title"),
+            ResourceTypeDef::new("accounting_vouchers", "zc_id_docu-accounting"),
+            ResourceTypeDef::new("book_entries", "zc_id_stat-bok-voucher"),
+            ResourceTypeDef::new("fixed_assets", "zc_id_stat-ren-voucher"),
+            ResourceTypeDef::new("maintenance_records", "zc_id_stat-maintenance"),
+            ResourceTypeDef::new("maintenance_items", "zc_id_deta-maintenance"),
+            ResourceTypeDef::new("labor_contracts", "zc_id_cont-employment-purchase"),
+            ResourceTypeDef::new("duty_plans", "zc_id_plan-duty"),
+            ResourceTypeDef::new("on_duty_clocks", "zc_id_even-on_duty"),
+            ResourceTypeDef::new("off_duty_clocks", "zc_id_even-off_duty"),
+            ResourceTypeDef::new("patent_apps", "zc_id_appr-patent_app"),
+            ResourceTypeDef::new("certificates", "zc_id_prod-patent-license-sales"),
         ];
         self.register_all(defaults);
         self
@@ -530,7 +672,7 @@ impl ResourceRegistry {
             ResourceTypeDef::new("ownership_records", "zc_id_even-log"),
             ResourceTypeDef::new("stock_ledgers", "zc_id_docu-accounting"),
             ResourceTypeDef::new("stock_movements", "zc_id_oper-move"),
-            ResourceTypeDef::new("stocktake_orders", "zc_id_even-counting"),
+            ResourceTypeDef::new("stocktake_orders", "zc_id_task-counting"),
         ];
         self.register_all(wz);
         // 服务实体直接挂 service 根（2 段风格 /api/service/{service}/list，如 invoice-sync/
@@ -639,6 +781,48 @@ impl ResourceRegistry {
         ];
         self.entities
             .extend(handler_aliases.into_iter().map(|(k, v)| (k.to_string(), v)));
+        // 服务根别名补注册（2026-11-10，`check-resource-registry-coverage` 报 6 处
+        // `resolve()=None`）：2 段风格下实体名 = 服务名；这些服务此前只注册了子实体 ⇒ PEP
+        // resolve 回退 map_resource 派生伪资源。服务根面 = 集合级/动作级端点（analytics 聚合、
+        // 服务根 action），按**恒定资源**（string_id）登记，行级属主仍由 handler 内门禁承载；
+        // 表名仅为审计归属（PDP 只用 type_name）。
+        let service_root_aliases: Vec<(&str, ResourceTypeDef)> = vec![
+            // approval/analytics/{node-durations,approver-workloads,bottlenecks}
+            (
+                "approval",
+                ResourceTypeDef::new("approval_root", "zc_id_process").with_string_id(),
+            ),
+            // authority/approvers[/{id}]
+            (
+                "authority",
+                ResourceTypeDef::new("authority_root", "zc_id_subj-position").with_string_id(),
+            ),
+            // contract/{id}/{transition,renew}
+            (
+                "contract",
+                ResourceTypeDef::new("contract_root", "zc_id_contract").with_string_id(),
+            ),
+            // logi-consignment/price/{adjustments,adjust/simple}
+            (
+                "logi_consignment",
+                ResourceTypeDef::new("logi_consignment_root", "zc_id_orde-land").with_string_id(),
+            ),
+            // measurement/units[/{id}]
+            (
+                "measurement",
+                ResourceTypeDef::new("measurement_root", "zc_id_unit").with_string_id(),
+            ),
+            // wz-yy-wms-service/{title-ledgers,delivery-transfers,title-exchanges}
+            (
+                "wz_yy_wms_service",
+                ResourceTypeDef::new("wz_yy_wms_root", "zc_id_orde-land").with_string_id(),
+            ),
+        ];
+        self.entities.extend(
+            service_root_aliases
+                .into_iter()
+                .map(|(k, v)| (k.to_string(), v)),
+        );
         self
     }
 
@@ -659,6 +843,12 @@ impl ResourceRegistry {
             ResourceTypeDef::new("issues", "zc_id_even-issue").with_string_id(),
             ResourceTypeDef::new("tasks", "zc_id_task-fix").with_string_id(),
             ResourceTypeDef::new("git", "zc_id_stor-plc-repository").with_string_id(),
+            // 2026-10-22 补齐（缺口闭合批次新增端点）：webhook 订阅管理面
+            // （/service/ct-git/webhooks[/{id}]），名义表 = 订阅配置表；
+            // 运维保留清理（/service/ct-git/maintenance/retention），名义表 = run 台账。
+            // 两者均 string_id 恒定资源（集合级 OA 由 ngac_seed 预置）。
+            ResourceTypeDef::new("webhooks", "zc_id_prot-webhook_config").with_string_id(),
+            ResourceTypeDef::new("maintenance", "zc_id_even-log").with_string_id(),
             // system-settings（平台级配置六面，service.json = Services/system-settings）：
             // 单位制 / 汇率 / 运行环境 / 主题与语言 / 许可证。均 string_id 恒定资源
             // （集合级 OA 由 ngac_seed 幂等预置，行级属主由 handler 内门禁承载，
@@ -675,6 +865,8 @@ impl ResourceRegistry {
             ResourceTypeDef::new("appointments", "zc_id_stat-task"),
             ResourceTypeDef::new("service_categories", "zc_id_category"),
             ResourceTypeDef::new("service_items", "zc_id_prod-consulting"),
+            // 跑腿服务载体（销售段；2026-10-26 模型中心补充 mal-carrier 族）
+            ResourceTypeDef::new("service_carriers", "zc_id_prod-mal-carrier-sales"),
             ResourceTypeDef::new("service_orders", "zc_id_stat-trade_order"),
             ResourceTypeDef::new("service_order_items", "zc_id_deta-trade_order"),
             ResourceTypeDef::new("payment_transactions", "zc_id_stat-smt-channel"),
@@ -686,7 +878,15 @@ impl ResourceRegistry {
             // 库存/仓储线
             ResourceTypeDef::new("bin_locations", "zc_id_stor-plc-bin"),
             ResourceTypeDef::new("storage_warehouses", "zc_id_stor-plc-warehouse"),
+            // 播种目标料箱只读列表（sowing-totes；凭证写径需要合法 tote id）
+            ResourceTypeDef::new("sowing_totes", "zc_id_stor-ctn-tote"),
+            // 复核作业（review-tasks / review-items；载体复用任务-测试叶 + 明细-任务）
+            ResourceTypeDef::new("review_tasks", "zc_id_task-testing"),
+            ResourceTypeDef::new("review_items", "zc_id_deta-task"),
             ResourceTypeDef::new("inventory_records", "zc_id_stat-whs-voucher"),
+            // 盘点作业（change `add-wms-stocktake-workbench`）：事件叶 + 明细叶
+            ResourceTypeDef::new("inventory_countings", "zc_id_task-counting"),
+            ResourceTypeDef::new("inventory_counting_items", "zc_id_deta-counting"),
             // 物化库存余额（mv_inventory 物化视图无行级身份 ⇒ 恒定资源）
             ResourceTypeDef::new("inventory_balance", "mv_inventory").with_string_id(),
             // 订单/履约/结算线
@@ -708,14 +908,17 @@ impl ResourceRegistry {
             ResourceTypeDef::new("production_order_items", "zc_id_deta-tsk"),
             ResourceTypeDef::new("make_orders", "zc_id_stat-tsk-make"),
             ResourceTypeDef::new("material_plans", "zc_id_plan-material"),
-            ResourceTypeDef::new("material_consumptions", "zc_id_bom-outbound"),
+            ResourceTypeDef::new("material_consumptions", "zc_id_task-outbound"),
             ResourceTypeDef::new("material_consumption_items", "zc_id_bom-output_rr_item"),
-            ResourceTypeDef::new("material_productions", "zc_id_bom-inbound"),
+            ResourceTypeDef::new("material_productions", "zc_id_task-inbound"),
             ResourceTypeDef::new("material_production_items", "zc_id_bom-input_rr_item"),
-            ResourceTypeDef::new("material_requisitions", "zc_id_bom-pickup"),
+            ResourceTypeDef::new("material_requisitions", "zc_id_task-picking"),
             ResourceTypeDef::new("material_requisition_items", "zc_id_bom-output_rr_item"),
-            ResourceTypeDef::new("material_scraps", "zc_id_bom-outbound"),
+            ResourceTypeDef::new("material_scraps", "zc_id_task-scrap"),
             ResourceTypeDef::new("material_scrap_items", "zc_id_bom-output_rr_item"),
+            // 发运（change `add-wms-shipment-ops`）：承运单叶 + 明细叶（共享 out_rr_item，按 ref_left 划域）
+            ResourceTypeDef::new("shipments", "zc_id_task-shipment"),
+            ResourceTypeDef::new("shipment_items", "zc_id_bom-output_rr_item"),
             // git-repo 分支/标签
             ResourceTypeDef::new("git_branches", "zc_id_cate-ver_branch"),
             ResourceTypeDef::new("git_tags", "zc_id_cons-date-tags"),
@@ -733,6 +936,7 @@ impl ResourceRegistry {
             ResourceTypeDef::new("approval", "zc_id_oper-approve").with_string_id(),
             // authority 服务选择器（positions 已在基线集）
             ResourceTypeDef::new("employees", "zc_id_subj-employee"),
+            ResourceTypeDef::new("employee_skills", "zc_id_subj-employee"),
             ResourceTypeDef::new("approvers", "zc_id_subj-position"),
         ];
         self.register_all(cosmic);
@@ -762,7 +966,7 @@ impl ResourceRegistry {
             ResourceTypeDef::new("bi", "zc_id_plan-project"),
             // rd-milestone（节点目录/桥行）
             ResourceTypeDef::new("node_templates", "zc_id_tags-milestone"),
-            ResourceTypeDef::new("milestones", "zc_id_project_r_milestone-tags"),
+            ResourceTypeDef::new("milestones", "zc_id_project_r_milestone"),
             // rd-project 契约切片补齐（close-se-functional-gaps；此前未注册 ⇒ resolve None ⇒ PDP 拒绝）
             ResourceTypeDef::new("categories", "zc_id_tags-project"),
             ResourceTypeDef::new("document_types", "zc_id_cate-file"),
@@ -788,6 +992,90 @@ mod tests {
     fn test_resolve_empty_path() {
         let reg = ResourceRegistry::new().with_alioth_defaults();
         assert!(reg.resolve("/api").is_none());
+    }
+
+    #[test]
+    fn test_derived_read_flag_three_states() {
+        // add-pep-derived-read-list-injection：派生位三态——collection list（无段）、
+        // 数值 id（单点）、非数字 suffix（derived）；string_id 实体恒为集合级。
+        let mut reg = ResourceRegistry::new();
+        reg.register_all(vec![
+            ResourceTypeDef::new("exchange_events", "zc_id_event"),
+            ResourceTypeDef::new("approvals", "zc_id_oper-approve").with_string_id(),
+        ]);
+
+        let list = reg
+            .resolve("/api/service/exchange-spacetime/exchange-events")
+            .expect("resolve list");
+        assert!(!list.derived_read, "无 suffix 段 = collection list");
+
+        let point = reg
+            .resolve("/api/service/exchange-spacetime/exchange-events/42")
+            .expect("resolve point");
+        assert_eq!(point.resource_id, 42);
+        assert!(!point.derived_read, "数值 id = 单点决策");
+
+        let derived = reg
+            .resolve("/api/service/exchange-spacetime/exchange-events/timeline")
+            .expect("resolve derived");
+        assert_eq!(derived.resource_id, 0, "与既有 unwrap_or(0) 语义逐字一致");
+        assert!(derived.derived_read, "非数字 suffix = derived read");
+
+        let string_entity = reg
+            .resolve("/api/approvals/123/approve")
+            .expect("resolve string_id");
+        assert!(
+            !string_entity.derived_read,
+            "string_id 恒为集合级（现状不变）"
+        );
+    }
+
+    #[test]
+    fn test_derived_read_types_helper() {
+        // add-pep-derived-read-list-injection：主类型恒在首位；enrich 仅对 derived read
+        // 追加且按声明序；未声明 enrich = 单元素清单（零回归）；普通 list 不追加。
+        let mut reg = ResourceRegistry::new();
+        reg.register_all(vec![
+            ResourceTypeDef::new("exchange_events", "zc_id_event")
+                .with_derived_enrich(&["exchange_places"]),
+            ResourceTypeDef::new("causal_links", "zc_id_event_rr_reason")
+                .with_derived_enrich(&["exchange_events", "exchange_places"]),
+            ResourceTypeDef::new("exchange_places", "zc_id_place"),
+        ]);
+
+        let derived_events = reg
+            .resolve("/api/service/exchange-spacetime/exchange-events/timeline")
+            .expect("resolve timeline");
+        assert_eq!(
+            reg.derived_read_types(&derived_events),
+            vec!["exchange_events", "exchange_places"]
+        );
+
+        let derived_links = reg
+            .resolve("/api/service/causal-analysis/causal-links/graph")
+            .expect("resolve graph");
+        assert_eq!(
+            reg.derived_read_types(&derived_links),
+            vec!["causal_links", "exchange_events", "exchange_places"]
+        );
+
+        let plain_list = reg
+            .resolve("/api/service/causal-analysis/causal-links")
+            .expect("resolve list");
+        assert_eq!(
+            reg.derived_read_types(&plain_list),
+            vec!["causal_links"],
+            "普通 collection list 不追加 enrich（无额外 PDP 调用）"
+        );
+
+        let no_enrich = reg
+            .resolve("/api/service/exchange-spacetime/exchange-places/stats")
+            .expect("resolve places derived");
+        assert_eq!(
+            reg.derived_read_types(&no_enrich),
+            vec!["exchange_places"],
+            "未声明 enrich 的实体 = 单类型（现状逐字）"
+        );
     }
 
     #[test]
@@ -1158,5 +1446,74 @@ mod tests {
         assert!(reg.is_internal_path("/api/ngac/decide"));
         assert!(reg.is_internal_path("/health"));
         assert!(!reg.is_internal_path("/api/service/identity/engineers"));
+    }
+
+    /// 子资源读位 + 锚清单（change `add-pep-id-suffix-enrich-injection`）：
+    /// 四形态 × 派生位 × 锚有无。交付判据 = 只有 `/{collection}/{id}/{suffix}` 才出锚。
+    #[test]
+    fn test_has_trailing_segments_and_enriched_read_types() {
+        let mut reg = ResourceRegistry::new();
+        reg.register_all(vec![
+            ResourceTypeDef::new("forecast_scenarios", "zc_id_plan")
+                .with_derived_enrich(&["exchange_events"]),
+            ResourceTypeDef::new("exchange_events", "zc_id_event"),
+            ResourceTypeDef::new("plain_entities", "zc_id_plain"),
+        ]);
+
+        let list = reg
+            .resolve("/api/service/future-forecast/forecast-scenarios")
+            .expect("list");
+        assert!(!list.has_trailing_segments);
+        assert!(reg.enriched_read_types(&list).is_empty());
+
+        let point = reg
+            .resolve("/api/service/future-forecast/forecast-scenarios/123")
+            .expect("point");
+        assert_eq!(point.resource_id, 123);
+        assert!(!point.has_trailing_segments, "id 后无子段 = 单点决策");
+        assert!(reg.enriched_read_types(&point).is_empty());
+
+        let sub = reg
+            .resolve("/api/service/future-forecast/forecast-scenarios/123/accuracy")
+            .expect("sub-resource");
+        assert_eq!(sub.resource_id, 123, "decide 仍按该行 id");
+        assert!(!sub.derived_read, "id 可解析 ⇒ 非 derived read");
+        assert!(sub.has_trailing_segments);
+        assert_eq!(
+            reg.enriched_read_types(&sub),
+            vec!["exchange_events"],
+            "仅锚类型入列（主类型由 decide 覆盖）"
+        );
+
+        let derived = reg
+            .resolve("/api/service/future-forecast/forecast-scenarios/accuracy")
+            .expect("derived read");
+        assert!(derived.derived_read);
+        assert!(!derived.has_trailing_segments);
+        assert!(
+            reg.enriched_read_types(&derived).is_empty(),
+            "derived read 走 derived_read_types，不重复出锚"
+        );
+
+        // 未声明锚的实体：子段形态也零锚（零额外 PDP 调用）。
+        let plain = reg
+            .resolve("/api/service/future-forecast/plain-entities/9/anything")
+            .expect("plain sub-resource");
+        assert!(plain.has_trailing_segments);
+        assert!(reg.enriched_read_types(&plain).is_empty());
+    }
+
+    #[test]
+    fn table_for_type_covers_platform_and_ns_defs() {
+        let reg = ResourceRegistry::new().with_alioth_defaults();
+        assert_eq!(reg.table_for_type("approvals"), Some("zc_id_oper-approve"));
+        assert_eq!(reg.table_for_type("unknown-type"), None);
+
+        let mut wz = ResourceRegistry::new()
+            .with_alioth_defaults()
+            .with_wz_defaults();
+        wz.register(ResourceTypeDef::new("empty-table", ""));
+        assert_eq!(wz.table_for_type("contracts"), Some("zc_id_contract"));
+        assert_eq!(wz.table_for_type("empty-table"), None, "空表名 = 未注册");
     }
 }

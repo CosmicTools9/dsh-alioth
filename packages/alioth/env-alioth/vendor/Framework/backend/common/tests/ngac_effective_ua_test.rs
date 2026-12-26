@@ -80,15 +80,12 @@ async fn fixture(pool: &PgPool, expires_hours: Option<i32>) -> (i64, i64) {
 }
 
 async fn cleanup(pool: &PgPool, user_id: i64, ua_id: i64) {
-    let _ = sqlx::query("DELETE FROM isahl_auth.ngac_user_rr_attribute WHERE fk_user = $1 AND fk_user_attribute = $2")
-        .bind(user_id)
-        .bind(ua_id)
-        .execute(pool)
-        .await;
-    let _ = sqlx::query("DELETE FROM isahl_auth.ngac_user_attribute WHERE o_name = $1")
-        .bind(UA_NAME)
-        .execute(pool)
-        .await;
+    let _ = ::common::testing::cleanup_exec!(pool, "DELETE FROM isahl_auth.ngac_user_rr_attribute WHERE fk_user = $1 AND fk_user_attribute = $2", user_id, ua_id);
+    let _ = ::common::testing::cleanup_exec!(
+        pool,
+        "DELETE FROM isahl_auth.ngac_user_attribute WHERE o_name = $1",
+        UA_NAME
+    );
 }
 
 fn contains(ids: &[i64], ua_id: i64) -> bool {

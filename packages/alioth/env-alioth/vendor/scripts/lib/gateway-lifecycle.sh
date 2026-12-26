@@ -6,6 +6,10 @@
 #   · `scripts/gateway/ctl.sh`（统一 CLI，唯一编排入口）
 #   · `scripts/gateway/{start,stop}.sh`（发布面启动器 / 宿主启停）
 #   · `scripts/gateway/{restart,restart-gateway}.sh`（薄 facade → ctl.sh）
+#   · 探活/就绪等待消费方（change unify-e2e-wait-and-login 收敛面；MUST NOT 内联手写轮询）：
+#     `scripts/e2e/start-e2e-env.sh`（gw_wait_health / gw_wait_http_any）、
+#     `scripts/feedback/ensure-server.sh`（gw_wait_process_until）、
+#     `scripts/ocr/ensure.sh`、`scripts/lib/vite-deps-fallback.sh`、`scripts/runtime/smoke.sh`（gw_wait_until）
 #   · 未迁移面（登记）：`scripts/gateway/verify-health.sh` 自持 curl 轮询（含线性退避节拍），
 #     尚未接线 `gw_wait_http`——`gw_wait_http` 的 `--linear` 分支即为其预留（迁移留待后续）。
 #
@@ -197,14 +201,43 @@ gw_stop_pids() {
   printf '%s\n' "$n"
 }
 
-# ── 健康等待（唯一实现）─────────────────────────────────────────────────
-# gw_wait_http <url> <max_attempts> [interval_s] [--linear]
-#   --linear：第 i 次失败后 sleep i 秒（verify-health.sh 的既有节拍）；缺省 = 固定 interval。
-gw_wait_http() {
-  local url="${1:?gw_wait_http 需要 url}" max="${2:-15}" interval="${3:-1}" mode="${4:-}" i=1
+# ── 等待（唯一实现）──────────────────────────────────────────────────────
+# 唯二基元 = 谓词重试 / 带进程存活的谓词重试；其余 gw_wait_* 都是这两个的薄封装。
+# 调用方 MUST 复用本段，MUST NOT 另写 `for _ in $(seq 1 N); do …; sleep …; done` 轮询
+# （change unify-e2e-wait-and-login：此前全仓 ≥10 份手写探活，节拍/超时/失败语义各不相同）。
+
+# gw_wait_until <max_attempts> <interval_s> <predicate> [args...]
+#   0 = 谓词成功（其 stdout 原样透传，便于调用方捕获就绪产物）；1 = 预算内未成功（stdout 空）。
+gw_wait_until() {
+  local max="${1:?gw_wait_until 需要 max_attempts}" interval="${2:?gw_wait_until 需要 interval_s}"
+  shift 2
+  if [ $# -eq 0 ]; then
+    echo "gw_wait_until: 需要谓词命令" >&2
+    return 1
+  fi
+  local i=1 out
   while [ "$i" -le "$max" ]; do
-    if curl -sf -m 3 "$url" >/dev/null 2>&1; then return 0; fi
-    if [ "$mode" = "--linear" ]; then sleep "$i"; else sleep "$interval"; fi
+    if out="$("$@")"; then printf '%s\n' "$out"; return 0; fi
+    sleep "$interval"
+    i=$((i + 1))
+  done
+  return 1
+}
+
+# gw_wait_process_until <pid> <max_attempts> <interval_s> <predicate> [args...]
+#   0=就绪（进程存活 ∧ 谓词成功，stdout 同 gw_wait_until）；2=进程提前退出；1=超时
+gw_wait_process_until() {
+  local pid="$1" max="${2:?gw_wait_process_until 需要 max_attempts}" interval="${3:?}"
+  shift 3
+  if [ $# -eq 0 ]; then
+    echo "gw_wait_process_until: 需要谓词命令" >&2
+    return 2
+  fi
+  local i=1 out
+  while [ "$i" -le "$max" ]; do
+    gw_alive "$pid" || return 2
+    if out="$("$@")"; then printf '%s\n' "$out"; return 0; fi
+    sleep "$interval"
     i=$((i + 1))
   done
   return 1
@@ -212,6 +245,42 @@ gw_wait_http() {
 
 # gw_http_ok <url> —— 单次探针（0=200）
 gw_http_ok() { curl -sf -m 3 "${1:?gw_http_ok 需要 url}" >/dev/null 2>&1; }
+
+# gw_http_any_ok <url...> —— 单次探针，任一 URL 200 即 0
+gw_http_any_ok() {
+  local url
+  for url in "$@"; do gw_http_ok "$url" && return 0; done
+  return 1
+}
+
+# gw_wait_http <url> <max_attempts> [interval_s] [--linear]
+#   --linear：第 i 次失败后 sleep i 秒（verify-health.sh 的既有节拍）；缺省 = 固定 interval。
+gw_wait_http() {
+  local url="${1:?gw_wait_http 需要 url}" max="${2:-15}" interval="${3:-1}" mode="${4:-}"
+  if [ "$mode" != "--linear" ]; then
+    gw_wait_until "$max" "$interval" gw_http_ok "$url" >/dev/null
+    return $?
+  fi
+  local i=1
+  while [ "$i" -le "$max" ]; do
+    if gw_http_ok "$url"; then return 0; fi
+    sleep "$i"
+    i=$((i + 1))
+  done
+  return 1
+}
+
+# gw_wait_http_any <max_attempts> <interval_s> <url...> —— 任一端点 200 即就绪
+#   （并存端点的既有语义：如 `/api/health` 与 legacy `/health`，共享同一份超时预算）
+gw_wait_http_any() {
+  local max="${1:?gw_wait_http_any 需要 max_attempts}" interval="${2:?gw_wait_http_any 需要 interval_s}"
+  shift 2
+  if [ $# -eq 0 ]; then
+    echo "gw_wait_http_any: 需要至少一个 url" >&2
+    return 1
+  fi
+  gw_wait_until "$max" "$interval" gw_http_any_ok "$@"
+}
 
 # gw_wait_health <SERVER_ADDR> <max_attempts> [interval_s] —— 探 `http://<addr>/health`
 gw_wait_health() {
@@ -223,14 +292,9 @@ gw_wait_health() {
 # gw_wait_process_http <pid> <url> <max_attempts> [interval_s]
 #   0=就绪（进程存活 ∧ URL 200）；2=进程提前退出；1=超时
 gw_wait_process_http() {
-  local pid="$1" url="${2:?}" max="${3:-30}" interval="${4:-1}" i=1
-  while [ "$i" -le "$max" ]; do
-    gw_alive "$pid" || return 2
-    if gw_http_ok "$url"; then return 0; fi
-    sleep "$interval"
-    i=$((i + 1))
-  done
-  return 1
+  local pid="$1" url="${2:?gw_wait_process_http 需要 url}"
+  shift 2
+  gw_wait_process_until "$pid" "${1:-30}" "${2:-1}" gw_http_ok "$url"
 }
 
 # gw_wait_process_health <pid> <SERVER_ADDR> <max_attempts> [interval_s] —— 同上，探 /health

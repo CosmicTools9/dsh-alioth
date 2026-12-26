@@ -6,7 +6,7 @@
 //!
 //! 原实现于 Gateway approval_formula.rs（依赖 Gateway chat_sessions）——ns 服务化
 //! 部署（AVIC commitment 等 scope 委托 approval::configure_routes）缺该端点 → AI
-//! 起草 404。迁移至此：LLM 服务构建走 crate::llm_assist（Framework 级，读
+//! 起草 404。迁移至此：LLM 服务构建走 llm::assist（llm crate 级单实现，读
 //! zc_id_prot-llm_config + env 兜底）。本模块注册于 approval::configure_routes——
 //! 所有委托方（Gateway 主裸路径 + ns 服务 scope）自动获得 dmn-assist/dmn-fix。
 
@@ -54,13 +54,16 @@ const DMN_SYSTEM_PROMPT: &str = "你是 Alioth 流程设计器的决策表（DMN
 每条规则（rules）的 match 为该输入列的命中条件——空/不填 = 通配（恒命中），非空 = DSL 条件表达式\
 （支持 == != < <= > >=、逻辑 && || !、算术 + - * / %、in [a, b]、contains、字段成员路径 _refs.xxx）；\
 output 为命中后的路由输出值（MUST 从出边路由候选中选取，除非声明存在兜底边）。\
+每条规则 MUST 附带依据：ruleId = 稳定规则标识（如 R1/R2），premiseRefs = 该规则前提的依据引用数组\
+（来源 = 用户诉求原文片段或引用的制度/条款名；AI 起草规则缺依据时审计面将以 missing 披露，不得事后伪造）。\
 hitPolicy 取值：FIRST = 按行序首中（通配兜底行放最后）；UNIQUE = 恰一行命中（行间条件须互斥）；\
 ANY = 多行命中但输出须一致；PRIORITY = 每行可带正整数 priority（越小越优先，缺省按行序）；\
 COLLECT = 聚合全部命中（可选 aggregation：list 默认多输出/ count / sum / min / max 数值聚合）。\
 输出必须是 JSON：{\"hitPolicy\": \"...\", \"inputs\": [{\"name\": \"...\"}], \
-\"rules\": [{\"match\": [\"表达式或空\"], \"output\": \"...\"}], \
+\"rules\": [{\"match\": [\"表达式或空\"], \"output\": \"...\", \"ruleId\": \"R1\", \"premiseRefs\": [\"依据\"]}], \
 \"rules_explanation\": [\"当 ... 且 ... → 输出值（逐条中文，顺序与 rules 一一对应）\"], \
-\"summary\": \"整表一句话中文说明\"}，不要输出其他内容。";
+\"summary\": \"整表一句话中文说明\"}，不要输出其他内容。（rules_explanation 是审阅用中文说明，不是证据；\
+证据只放 premiseRefs。）";
 
 /// 规范化 LLM 草案 → 节点 dmn 形状（inputs 列名对象/match 空归一 null 通配），
 /// 并整表强校验（fail-closed 语义与 validation.ts / publish 结构校验一致）。
@@ -318,7 +321,7 @@ pub async fn dmn_generate_core(
     allow_unlisted: bool,
     existing: Option<&Value>,
 ) -> Result<DmnAssistResponse, DmnAssistCoreError> {
-    let llm = match crate::llm_assist::load_llm_service(pool).await {
+    let llm = match llm::assist::load_llm_service(pool).await {
         Ok(s) => s,
         Err(e) => {
             common::telemetry::error!("{kind}: LLM unavailable: {e}");
@@ -351,17 +354,19 @@ pub async fn dmn_generate_core(
     }
     prompt.push_str("\n请生成完整决策表。");
 
+    // 复杂任务（决策表起草）MUST 显式选旗舰模型：默认档已切换为 Flash 模型
     let raw = match llm
-        .generate_with_system_preamble(
+        .generate_detailed(
             DMN_SYSTEM_PROMPT,
             &prompt,
             Some(0.2),
             Some(8192),
             None,
             None,
-            None,
+            Some(&llm.config().model),
         )
         .await
+        .map(|(text, _)| text)
     {
         Ok(text) => text,
         Err(e) => {
@@ -370,7 +375,7 @@ pub async fn dmn_generate_core(
         }
     };
 
-    let json_text = match crate::llm_assist::extract_json(&raw) {
+    let json_text = match llm::assist::extract_json(&raw) {
         Some(t) => t,
         None => {
             common::telemetry::warn!("{kind}: LLM output not JSON (len={})", raw.len());

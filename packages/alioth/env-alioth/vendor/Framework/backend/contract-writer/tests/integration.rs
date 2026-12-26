@@ -123,7 +123,7 @@ fn product_input<'a>(
 }
 
 /// 漂移自检：参考测试库可能缺诉求叶表（ns 库均有）——缺表时以**自解释消息失败**（不静默跳过），
-/// 明确指向环境漂移而非代码缺陷。证据：openspec/changes/archive/2026-09-11-fix-wz-writer-single-source-and-spec-drift/tasks.md §6.4/6.5。
+/// 明确指向环境漂移而非代码缺陷。证据 = change `fix-wz-writer-single-source-and-spec-drift` 的过程留痕（不长期留存）。
 async fn assert_request_leaf(pool: &PgPool) {
     let has_request_leaf: bool =
         sqlx::query_scalar(r#"SELECT to_regclass('"isahl"."zc_id_cont-request"') IS NOT NULL"#)
@@ -194,11 +194,7 @@ async fn purge(pool: &PgPool, prefix: &str) {
         r#"DELETE FROM isahl."zc_id_cont-sales" WHERE code LIKE $1"#,
         r#"DELETE FROM isahl."zc_id_cont-purchase" WHERE code LIKE $1"#,
     ] {
-        sqlx::query(sql)
-            .bind(&like)
-            .execute(pool)
-            .await
-            .expect("purge");
+        ::common::testing::cleanup_exec!(pool, sql, &like).expect("purge");
     }
     // 诉求叶表在参考测试库漂移时缺失（ns 库均有）——清理按存在性守卫，避免无关用例因清理语句
     // 解析失败而整体变红；断言侧保持严格（缺表时业务用例仍显式失败）。
@@ -208,11 +204,12 @@ async fn purge(pool: &PgPool, prefix: &str) {
             .await
             .expect("regclass probe");
     if has_request_leaf {
-        sqlx::query(r#"DELETE FROM isahl."zc_id_cont-request" WHERE code LIKE $1"#)
-            .bind(&like)
-            .execute(pool)
-            .await
-            .expect("purge request leaf");
+        ::common::testing::cleanup_exec!(
+            pool,
+            r#"DELETE FROM isahl."zc_id_cont-request" WHERE code LIKE $1"#,
+            &like
+        )
+        .expect("purge request leaf");
     }
 }
 
@@ -454,7 +451,7 @@ async fn mirror_of_existing_contract_and_cascade_delete() {
     .expect("mirror product");
     sqlx::query(
         r#"INSERT INTO isahl."zc_id_contract_rr_deal" (id, ref_left, ref_right, notice, created_by_id)
-           VALUES (isahl.gen_next_uid(670), $1, $2, '级联测试', 1)"#,
+           VALUES (isahl.gen_next_uid(413), $1, $2, '级联测试', 1)"#,
     )
     .bind(mirror_id)
     .bind(product_id)
@@ -949,7 +946,7 @@ async fn soft_delete_contract_cascades_main_side() {
     .expect("product");
     sqlx::query(
         r#"INSERT INTO isahl."zc_id_contract_rr_deal" (id, ref_left, ref_right, notice, created_by_id)
-           VALUES (isahl.gen_next_uid(670), $1, $2, '级联测试', 1)"#,
+           VALUES (isahl.gen_next_uid(413), $1, $2, '级联测试', 1)"#,
     )
     .bind(main_id)
     .bind(product_id)

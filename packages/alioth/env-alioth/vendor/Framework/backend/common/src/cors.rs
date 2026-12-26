@@ -27,8 +27,13 @@ fn is_localhost_origin(origin: &str) -> bool {
 
 /// Build CORS configuration from environment.
 pub fn build_cors() -> Result<Cors, String> {
+    // 键名前缀兼容（2026-11-11 实测）：部署面用 `ALLOWED_ORIGINS`，而 dev 的 `.env` 落的是
+    // `CORS_ALLOWED_ORIGINS`（release-to-namespace 两者都写）。只认前者会让「只套了 .env 的
+    // 启动器」在每个 worker 里 panic（`build_cors().expect(...)` ⇒ PoisonError 崩溃环）。
+    // 语义：显式 `ALLOWED_ORIGINS` 优先；缺省回退 `CORS_ALLOWED_ORIGINS`；两者皆无才报错。
     let allowed_origins = std::env::var("ALLOWED_ORIGINS")
-        .map_err(|e| format!("ALLOWED_ORIGINS must be set: {}", e))?;
+        .or_else(|_| std::env::var("CORS_ALLOWED_ORIGINS"))
+        .map_err(|e| format!("ALLOWED_ORIGINS / CORS_ALLOWED_ORIGINS must be set: {}", e))?;
 
     let mut cors = Cors::default()
         .allowed_methods(vec!["GET", "POST", "PUT", "DELETE", "PATCH", "OPTIONS"])

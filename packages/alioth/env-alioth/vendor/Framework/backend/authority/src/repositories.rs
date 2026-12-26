@@ -1,6 +1,7 @@
 use async_trait::async_trait;
 use common::data::{ListQuery, PaginatedResponse};
 use common::error::AliothError;
+use crud::entity::AliothDbEntity;
 use crud::query_builder::QueryBuilder;
 use crud::repository::AliothRepository;
 use sqlx::PgPool;
@@ -10,6 +11,30 @@ use super::models::{
     CreateEmployeeRequest, CreateSkillTagRequest, Employee, SkillTag, UpdateApprovalRoleRequest,
     UpdateApproverRequest, UpdateEmployeeRequest, UpdateSkillTagRequest,
 };
+
+/// 列表读径统一构造（4 个实体的 `list_with_rls` 共用，单源 = `crud::QueryBuilder`）。
+///
+/// - 投影唯一正本 = `E::SELECT_FIELDS`（由 `QueryBuilder` 施加），本层禁手写列集；
+/// - `visible_ids`：`None` = 无 RLS 约束；`Some(∅)` = 显式无授权 ⇒ `AND false`
+///   （fail-closed 零行）；`Some(非空)` = 仅授权 id 行 —— 语义与
+///   `crud::GenericRepository::list_with_rls` 同源，逐字复制的
+///   `Some([]) => Ok(PaginatedResponse { items: vec![], total: 0, .. })` 空臂就此消除；
+/// - `row_filter`：领域行判据（如岗位真实行），与 `list()` 同一施加点。
+fn list_query<'a, E: AliothDbEntity>(
+    pool: &'a PgPool,
+    query: &ListQuery,
+    visible_ids: Option<&[i64]>,
+    row_filter: Option<&str>,
+) -> QueryBuilder<'a, E> {
+    let mut qb = QueryBuilder::<E>::from_list_query(pool, query);
+    if let Some(condition) = row_filter {
+        qb = qb.raw_filter(condition.to_string());
+    }
+    if let Some(ids) = visible_ids {
+        qb = qb.with_visible_ids(ids.to_vec());
+    }
+    qb
+}
 
 // ── EmployeeRepository ────────────────────────────────────────
 
@@ -23,44 +48,15 @@ impl EmployeeRepository {
         Self { pool }
     }
 
-    /// List with optional RLS filtering.
+    /// List with optional RLS filtering（`None` = 无 RLS 约束；`Some(∅)` = 显式无授权 ⇒ 零行）。
     pub async fn list_with_rls(
         &self,
         query: &ListQuery,
         visible_ids: Option<&[i64]>,
     ) -> Result<PaginatedResponse<Employee>, AliothError> {
-        match visible_ids {
-            None => self.list(query).await,
-            Some([]) => Ok(PaginatedResponse {
-                items: vec![],
-                total: 0,
-                page: query.page,
-                page_size: query.page_size,
-            }),
-            Some(ids) => {
-                let page_size = query.page_size.clamp(1, 500);
-                let offset = (query.page.max(1) - 1) * page_size;
-                let rows = sqlx::query_as::<_, Employee>(
-                    "SELECT id, notice AS name, code, fk_user, sk_currency, ck_category, \
-                     sk_unit, created_at, updated_at, deleted_at \
-                     FROM isahl.\"zc_id_subj-employee\" \
-                     WHERE deleted_at IS NULL AND id = ANY($1::BIGINT[]) \
-                     ORDER BY id DESC LIMIT $2 OFFSET $3",
-                )
-                .bind(ids.to_vec())
-                .bind(page_size)
-                .bind(offset)
-                .fetch_all(&self.pool)
-                .await
-                .map_err(AliothError::from)?;
-                Ok(PaginatedResponse {
-                    items: rows,
-                    total: ids.len() as i64,
-                    page: query.page,
-                    page_size,
-                })
-            }
-        }
+        list_query::<Employee>(&self.pool, query, visible_ids, None)
+            .fetch(query.page, query.page_size)
+            .await
     }
 }
 
@@ -77,7 +73,7 @@ impl AliothRepository<Employee, CreateEmployeeRequest, UpdateEmployeeRequest, Al
     async fn get(&self, id: i64) -> Result<Option<Employee>, AliothError> {
         sqlx::query_as::<_, Employee>(
             "SELECT id, notice AS name, code, fk_user, sk_currency, ck_category, \
-             sk_unit, created_at, updated_at, deleted_at \
+             created_at, updated_at, deleted_at \
              FROM isahl.\"zc_id_subj-employee\" WHERE id = $1 AND deleted_at IS NULL",
         )
         .bind(id)
@@ -99,9 +95,9 @@ impl AliothRepository<Employee, CreateEmployeeRequest, UpdateEmployeeRequest, Al
             .map_err(AliothError::from)?;
         sqlx::query_as::<_, Employee>(
             r#"INSERT INTO isahl."zc_id_empl-natural"
-               (notice, code, fk_user, sk_currency, ck_category, sk_unit, created_by_id, dk_scene, dk_factor, dk_function)
-               VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
-               RETURNING id, notice AS name, code, fk_user, sk_currency, ck_category, sk_unit,
+               (notice, code, fk_user, sk_currency, ck_category, created_by_id, dk_scene, dk_factor, dk_function)
+               VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+               RETURNING id, notice AS name, code, fk_user, sk_currency, ck_category,
                          created_at, updated_at, deleted_at"#,
         )
         .bind(&req.name)
@@ -109,7 +105,6 @@ impl AliothRepository<Employee, CreateEmployeeRequest, UpdateEmployeeRequest, Al
         .bind(req.fk_user)
         .bind(req.sk_currency)
         .bind(req.role)
-        .bind(req.team)
         .bind(user_id)
         .bind(ds)
         .bind(df)
@@ -135,13 +130,12 @@ impl AliothRepository<Employee, CreateEmployeeRequest, UpdateEmployeeRequest, Al
         let fk_user = req.fk_user.or(current.fk_user);
         let sk_currency = req.sk_currency.or(current.sk_currency);
         let ck_category = req.role.or(current.ck_category);
-        let sk_unit = req.team.or(current.sk_unit);
         sqlx::query_as::<_, Employee>(
             r#"UPDATE isahl."zc_id_subj-employee"
                SET notice = $1, code = $2, fk_user = $3, sk_currency = $4,
-                   ck_category = $5, sk_unit = $6, updated_by_id = $7
-               WHERE id = $8 AND deleted_at IS NULL
-               RETURNING id, notice AS name, code, fk_user, sk_currency, ck_category, sk_unit,
+                   ck_category = $5, updated_by_id = $6
+               WHERE id = $7 AND deleted_at IS NULL
+               RETURNING id, notice AS name, code, fk_user, sk_currency, ck_category,
                          created_at, updated_at, deleted_at"#,
         )
         .bind(&name)
@@ -149,7 +143,6 @@ impl AliothRepository<Employee, CreateEmployeeRequest, UpdateEmployeeRequest, Al
         .bind(fk_user)
         .bind(sk_currency)
         .bind(ck_category)
-        .bind(sk_unit)
         .bind(user_id)
         .bind(id)
         .fetch_optional(&self.pool)
@@ -183,44 +176,15 @@ impl SkillTagRepository {
         Self { pool }
     }
 
-    /// List with optional RLS filtering.
+    /// List with optional RLS filtering（`None` = 无 RLS 约束；`Some(∅)` = 显式无授权 ⇒ 零行）。
     pub async fn list_with_rls(
         &self,
         query: &ListQuery,
         visible_ids: Option<&[i64]>,
     ) -> Result<PaginatedResponse<SkillTag>, AliothError> {
-        match visible_ids {
-            None => self.list(query).await,
-            Some([]) => Ok(PaginatedResponse {
-                items: vec![],
-                total: 0,
-                page: query.page,
-                page_size: query.page_size,
-            }),
-            Some(ids) => {
-                let page_size = query.page_size.clamp(1, 500);
-                let offset = (query.page.max(1) - 1) * page_size;
-                let rows = sqlx::query_as::<_, SkillTag>(
-                    "SELECT id, notice AS name, code, v_group, \
-                     created_at, updated_at, deleted_at \
-                     FROM isahl.\"zc_id_tags-skill\" \
-                     WHERE deleted_at IS NULL AND id = ANY($1::BIGINT[]) \
-                     ORDER BY id DESC LIMIT $2 OFFSET $3",
-                )
-                .bind(ids.to_vec())
-                .bind(page_size)
-                .bind(offset)
-                .fetch_all(&self.pool)
-                .await
-                .map_err(AliothError::from)?;
-                Ok(PaginatedResponse {
-                    items: rows,
-                    total: ids.len() as i64,
-                    page: query.page,
-                    page_size,
-                })
-            }
-        }
+        list_query::<SkillTag>(&self.pool, query, visible_ids, None)
+            .fetch(query.page, query.page_size)
+            .await
     }
 }
 
@@ -329,44 +293,15 @@ impl ApprovalRoleRepository {
         Self { pool }
     }
 
-    /// List with optional RLS filtering.
+    /// List with optional RLS filtering（`None` = 无 RLS 约束；`Some(∅)` = 显式无授权 ⇒ 零行）。
     pub async fn list_with_rls(
         &self,
         query: &ListQuery,
         visible_ids: Option<&[i64]>,
     ) -> Result<PaginatedResponse<ApprovalRole>, AliothError> {
-        match visible_ids {
-            None => self.list(query).await,
-            Some([]) => Ok(PaginatedResponse {
-                items: vec![],
-                total: 0,
-                page: query.page,
-                page_size: query.page_size,
-            }),
-            Some(ids) => {
-                let page_size = query.page_size.clamp(1, 500);
-                let offset = (query.page.max(1) - 1) * page_size;
-                let rows = sqlx::query_as::<_, ApprovalRole>(
-                    "SELECT id, notice AS name, \
-                     created_at, updated_at, deleted_at \
-                     FROM isahl.\"zc_id_cate-approve_role\" \
-                     WHERE deleted_at IS NULL AND id = ANY($1::BIGINT[]) \
-                     ORDER BY id DESC LIMIT $2 OFFSET $3",
-                )
-                .bind(ids.to_vec())
-                .bind(page_size)
-                .bind(offset)
-                .fetch_all(&self.pool)
-                .await
-                .map_err(AliothError::from)?;
-                Ok(PaginatedResponse {
-                    items: rows,
-                    total: ids.len() as i64,
-                    page: query.page,
-                    page_size,
-                })
-            }
-        }
+        list_query::<ApprovalRole>(&self.pool, query, visible_ids, None)
+            .fetch(query.page, query.page_size)
+            .await
     }
 }
 
@@ -478,46 +413,21 @@ impl ApproverRepository {
         Self { pool }
     }
 
-    /// List with optional RLS filtering.
+    /// List with optional RLS filtering（`None` = 无 RLS 约束；`Some(∅)` = 显式无授权 ⇒ 零行）。
+    /// 岗位真实行判据与 `list()` 同一施加点（`real_position_row!` 排除编制范例行）。
     pub async fn list_with_rls(
         &self,
         query: &ListQuery,
         visible_ids: Option<&[i64]>,
     ) -> Result<PaginatedResponse<Approver>, AliothError> {
-        match visible_ids {
-            None => self.list(query).await,
-            Some([]) => Ok(PaginatedResponse {
-                items: vec![],
-                total: 0,
-                page: query.page,
-                page_size: query.page_size,
-            }),
-            Some(ids) => {
-                let page_size = query.page_size.clamp(1, 500);
-                let offset = (query.page.max(1) - 1) * page_size;
-                let rows = sqlx::query_as::<_, Approver>(concat!(
-                    "SELECT id, notice AS name, fk_user, ck_category, comments AS description, \
-                     created_at, updated_at, deleted_at \
-                     FROM isahl.\"zc_id_subj-position\" \
-                     WHERE deleted_at IS NULL AND ",
-                    common::real_position_row!(),
-                    " AND id = ANY($1::BIGINT[]) \
-                     ORDER BY id DESC LIMIT $2 OFFSET $3"
-                ))
-                .bind(ids.to_vec())
-                .bind(page_size)
-                .bind(offset)
-                .fetch_all(&self.pool)
-                .await
-                .map_err(AliothError::from)?;
-                Ok(PaginatedResponse {
-                    items: rows,
-                    total: ids.len() as i64,
-                    page: query.page,
-                    page_size,
-                })
-            }
-        }
+        list_query::<Approver>(
+            &self.pool,
+            query,
+            visible_ids,
+            Some(common::real_position_row!()),
+        )
+        .fetch(query.page, query.page_size)
+        .await
     }
 }
 

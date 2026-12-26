@@ -32,6 +32,7 @@ fn status_from_notice(notice: &str) -> &str {
         "审批驳回" => "rejected",
         "审批转交" => "transferred",
         "审批加签" => "cc",
+        "审批加签人" => "added",
         "弃权" => "abstained",
         _ => "pending",
     }

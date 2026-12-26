@@ -20,7 +20,8 @@
 //!
 //! 坐标：标准族 = **(JE, FBA, ↓_AB)** —— 声明值见 approval `DkEntity::JeFbaAb`
 //! （「标准/规章模板 `zc_id_standard`」），且 `wz` 库 17 条标准实测同值（code 取自声明面，非硬编码 ZUID）。
-//! 公式叶按框架先例**不落 dk 列**；桥行只写 `ref_left/ref_right/created_by_id`（框架同款）。
+//! 公式叶按框架先例**不落 dk 列**；桥行经 `common::formula_binding::bind_formula_active_tx` 写
+//! （判定公式叶类型 + 同标准同类型唯一生效；change `fix-formula-binding-single-active`）。
 //!
 //! 复用面：**公式**与**标准范例** = 口径级共享实体（按 `code` find-or-create，跨合同复用）；
 //! **标准实例** = 合同级（每合同一行，`tpl_id` → 范例）。
@@ -201,16 +202,10 @@ pub async fn write_billing_basis_chain_tx(
     .execute(&mut *conn)
     .await
     .map_err(AliothError::from_sqlx)?;
-    sqlx::query(
-        r#"INSERT INTO isahl."zc_id_standard_r_formula" (ref_left, ref_right, created_by_id)
-           VALUES ($1, $2, $3)"#,
-    )
-    .bind(std_inst)
-    .bind(formula_id)
-    .bind(input.user_id)
-    .execute(&mut *conn)
-    .await
-    .map_err(AliothError::from_sqlx)?;
+    // 标准实例 → 公式：唯一写件判定公式叶类型并保证「同标准同类型至多一条生效」
+    // （change fix-formula-binding-single-active）。
+    common::formula_binding::bind_formula_active_tx(conn, std_inst, formula_id, input.user_id)
+        .await?;
 
     Ok(())
 }

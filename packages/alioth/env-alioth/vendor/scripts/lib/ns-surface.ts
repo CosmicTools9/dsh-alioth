@@ -12,6 +12,8 @@ import { spawnSync } from "node:child_process";
 import { existsSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 
+import { NS_NAMES } from "./ns-topology";
+import { gitSubprocessEnv } from "./git-env";
 import { repoRoleOf } from "./repo-role";
 
 /**
@@ -94,6 +96,7 @@ export function nsFaceSkipNotice(rule: string, root = "."): void {
 function trackedInRepo(root: string, rel: string): boolean {
   const r = spawnSync("git", ["-C", root, "ls-files", "-z", "--", rel], {
     encoding: "utf8",
+    env: gitSubprocessEnv(),
   });
   return (r.stdout ?? "").split("\u0000").some((f) => f !== "");
 }
@@ -124,4 +127,29 @@ export function platformFaceSkipNotice(
   console.log(
     `⏭ ${rule}: ns 档位不持有平台判据根 ${rel}（不入 ns 仓；平台面经符号链接消费）—— 跳过判定（判定归平台档位）`,
   );
+}
+
+/**
+ * 「本检出不可判」豁免面：`Pre-Proc/{ns}` / `Deploy/{ns}` 是 ns 仓的符号链接挂载点
+ * （布局契约；形态校验 = `scripts/setup.sh --check`），本检出未挂载该 ns 时其下引用在本地天然不存在，
+ * 判红是假阳性——挂载齐备的检出上同一引用照样受判。
+ *
+ * 边界（MUST NOT 把真悬挂放过）：只对**在册 ns**（`NS_NAMES`，与 `Deploy/ports.conf` 表行的集合一致性
+ * 由 `check-ns-topology` 断言）生效；未在册名字（含拼错 ns）与平台自有面一律照常判。
+ * 纯函数（挂载事实由 `isMounted` 注入）⇒ 自测不触文件系统。
+ *
+ * 消费方：`check-skill-refs` / `check-spec-code-refs`（同为「引用必须存在于本检出」类判据）。
+ */
+export function unmountedNsSkip(
+  isMounted: (top: string, ns: string) => boolean,
+): (ref: string) => boolean {
+  return (ref) => {
+    const segs = ref.split("/");
+    if (segs.length < 3) return false;
+    const top = segs[0]!;
+    if (top !== "Pre-Proc" && top !== "Deploy") return false;
+    const ns = segs[1]!;
+    if (!(NS_NAMES as readonly string[]).includes(ns)) return false;
+    return !isMounted(top, ns);
+  };
 }

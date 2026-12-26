@@ -38,6 +38,114 @@ pub fn normalize_plate(raw: &str) -> String {
         .collect()
 }
 
+/// 号牌类型（按既有号牌规则可判定的形态；不依赖图像/车辆用途）。
+///
+/// 说明：普通 7 位号牌无法仅凭号牌字符区分大型/小型汽车，故归为 [`Self::Standard`]；
+/// 新能源按 GA 36-2018 的 D/F 位置区分小型/大型，另含挂车、教练车及字典声明的特殊号牌。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PlateKind {
+    Standard,
+    NewEnergySmall,
+    NewEnergyLarge,
+    Trailer,
+    Coach,
+    Embassy,
+    Consulate,
+    Military,
+    ArmedPolice,
+}
+
+impl PlateKind {
+    /// 机读类型码（与 OCR 侧 `plateType` 同值）。
+    pub fn code(self) -> &'static str {
+        match self {
+            Self::Standard => "STANDARD",
+            Self::NewEnergySmall => "NEW_ENERGY_SMALL",
+            Self::NewEnergyLarge => "NEW_ENERGY_LARGE",
+            Self::Trailer => "TRAILER",
+            Self::Coach => "COACH",
+            Self::Embassy => "EMBASSY",
+            Self::Consulate => "CONSULATE",
+            Self::Military => "MILITARY",
+            Self::ArmedPolice => "ARMED_POLICE",
+        }
+    }
+
+    /// 展示用中文名（落 `zc_id_identity.dname`，前端后续可直接展示）。
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Standard => "普通号牌",
+            Self::NewEnergySmall => "新能源小型车号牌",
+            Self::NewEnergyLarge => "新能源大型车号牌",
+            Self::Trailer => "挂车号牌",
+            Self::Coach => "教练车号牌",
+            Self::Embassy => "使馆号牌",
+            Self::Consulate => "领馆号牌",
+            Self::Military => "军车号牌",
+            Self::ArmedPolice => "武警号牌",
+        }
+    }
+}
+
+/// 按号牌规则判定号牌类型；不符合已收录形态 → `None`。
+///
+/// 覆盖与 [`plate_format_ok`] 一致（标准/新能源小型/新能源大型/挂车/教练车），
+/// 另沿用 OCR 字典声明的使领馆、军车、武警特殊号牌形态。
+pub fn classify_plate(plate: &str) -> Option<PlateKind> {
+    let normalized = normalize_plate(plate);
+    let cs: Vec<char> = normalized.chars().collect();
+    // 特殊号牌（与 scripts/ocr/ocr_dictionaries.json 的 plate_special_patterns 同口径）
+    if (6..=7).contains(&cs.len())
+        && matches!(cs[0], '使' | '领')
+        && cs[1..].iter().all(|c| c.is_ascii_digit())
+    {
+        return Some(if cs[0] == '使' {
+            PlateKind::Embassy
+        } else {
+            PlateKind::Consulate
+        });
+    }
+    if cs.len() == 7
+        && cs[0] == '军'
+        && is_plate_letter(cs[1])
+        && cs[2..].iter().all(|c| c.is_ascii_digit())
+    {
+        return Some(PlateKind::Military);
+    }
+    if cs.len() == 8
+        && cs[0] == 'W'
+        && cs[1] == 'J'
+        && PLATE_PROVINCES.contains(cs[2])
+        && cs[3..].iter().all(|c| c.is_ascii_digit())
+    {
+        return Some(PlateKind::ArmedPolice);
+    }
+    if !(7..=8).contains(&cs.len()) || !PLATE_PROVINCES.contains(cs[0]) || !is_plate_letter(cs[1]) {
+        return None;
+    }
+    let tail = &cs[2..];
+    match tail.len() {
+        5 if tail[..4].iter().all(|&c| is_plate_serial(c)) => match tail[4] {
+            '挂' => Some(PlateKind::Trailer),
+            '学' => Some(PlateKind::Coach),
+            c if is_plate_serial(c) => Some(PlateKind::Standard),
+            _ => None,
+        },
+        6 if matches!(tail[0], 'D' | 'F') && tail[1..].iter().all(|c| c.is_ascii_digit()) => {
+            Some(PlateKind::NewEnergySmall)
+        }
+        6 if tail[..5].iter().all(|c| c.is_ascii_digit()) && matches!(tail[5], 'D' | 'F') => {
+            Some(PlateKind::NewEnergyLarge)
+        }
+        _ => None,
+    }
+}
+
+/// 号牌类型展示名（写入号牌身份行 `dname` 的唯一取值入口）。
+pub fn plate_kind_label(plate: &str) -> Option<&'static str> {
+    classify_plate(plate).map(PlateKind::label)
+}
+
 /// 中国民用号牌形态校验（**本项目唯一实现**——平台号牌写径与门户登记共用；
 /// 前端即时反馈镜像见 `OpenActivity/frontend/src/lib/plate.ts`，服务端为准）。
 ///
@@ -97,6 +205,21 @@ mod tests {
         ] {
             assert!(plate_format_ok(ok), "{ok} 应通过");
         }
+    }
+
+    #[test]
+    fn classify_plate_kinds() {
+        assert_eq!(classify_plate("京A12345"), Some(PlateKind::Standard));
+        assert_eq!(classify_plate("蒙BD22345"), Some(PlateKind::NewEnergySmall));
+        assert_eq!(classify_plate("京A12345D"), Some(PlateKind::NewEnergyLarge));
+        assert_eq!(classify_plate("京A1234挂"), Some(PlateKind::Trailer));
+        assert_eq!(classify_plate("京A1234学"), Some(PlateKind::Coach));
+        assert_eq!(classify_plate("使12345"), Some(PlateKind::Embassy));
+        assert_eq!(classify_plate("领123456"), Some(PlateKind::Consulate));
+        assert_eq!(classify_plate("军A12345"), Some(PlateKind::Military));
+        assert_eq!(classify_plate("WJ京12345"), Some(PlateKind::ArmedPolice));
+        assert_eq!(classify_plate("京A1234"), None);
+        assert_eq!(plate_kind_label("蒙BD22345"), Some("新能源小型车号牌"));
     }
 
     #[test]

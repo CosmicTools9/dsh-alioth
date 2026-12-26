@@ -13,7 +13,7 @@ use common::event_bus::{DomainEvent, DomainEventBus};
 use crud::entity::AliothDbEntity;
 use crud::handler::{
     extract_user_id, parse_authorized_columns, parse_visible_ids, register_created_resource_ngac,
-    resolve_dk_ctx,
+    resolve_dk_ctx, soft_delete_resource_ngac,
 };
 use crud::AliothRepository;
 use sqlx::PgPool;
@@ -65,7 +65,7 @@ async fn create_scalar(
     let user_id = extract_user_id(&req)
         .ok_or_else(|| AliothError::Unauthorized("Authentication required".into()))?;
     let repo = ScalarPriceRepository::from(pool.get_ref().clone());
-    let dk_ctx = resolve_dk_ctx::<ScalarPrice>(pool.get_ref(), &req).await;
+    let dk_ctx = resolve_dk_ctx::<ScalarPrice>(pool.get_ref(), &req).await?;
     let created = repo
         .create_with_rls(body.into_inner(), user_id, dk_ctx.as_ref())
         .await?;
@@ -120,7 +120,7 @@ async fn update_scalar(
             return Err(AliothError::NotFound("scalar_price".into()));
         }
     }
-    let dk_ctx = resolve_dk_ctx::<ScalarPrice>(pool.get_ref(), &req).await;
+    let dk_ctx = resolve_dk_ctx::<ScalarPrice>(pool.get_ref(), &req).await?;
     let updated = repo
         .update_with_rls(id, body.into_inner(), user_id, dk_ctx.as_ref())
         .await?;
@@ -146,15 +146,16 @@ async fn delete_scalar(
         "delete",
     )
     .await?;
-    let _ = sqlx::query(
-        "UPDATE isahl_auth.ngac_object_attribute SET deleted_at = NOW(), deleted_by_id = $1 \
-         WHERE resource_type = $2 AND fk_resource = $3 AND deleted_at IS NULL",
-    )
-    .bind(user_id)
-    .bind(ScalarPrice::ENTITY_NAME)
-    .bind(id)
-    .execute(pool.get_ref())
-    .await;
+    // NGAC：软删行级锚点 OA（best-effort；失败留痕。单源 = crud::handler::soft_delete_resource_ngac——
+    // 此前内联语句引用不存在的列 `deleted_by_id` 且结果被静默丢弃，见 fix-crud-row-oa-soft-delete）
+    if let Err(e) =
+        soft_delete_resource_ngac(pool.get_ref(), user_id, ScalarPrice::ENTITY_NAME, id).await
+    {
+        common::telemetry::warn!(
+            "measurement NGAC 锚点软删失败（{} {id}）: {e}",
+            ScalarPrice::ENTITY_NAME
+        );
+    }
     let repo = ScalarPriceRepository::from(pool.get_ref().clone());
     // 行级可见性预检（NGAC_SPEC visible_ids）：不可见行 -> NotFound
     if let Some(visible_ids) = parse_visible_ids(&req) {
@@ -163,7 +164,7 @@ async fn delete_scalar(
             return Err(AliothError::NotFound("scalar_price".into()));
         }
     }
-    let dk_ctx = resolve_dk_ctx::<ScalarPrice>(pool.get_ref(), &req).await;
+    let dk_ctx = resolve_dk_ctx::<ScalarPrice>(pool.get_ref(), &req).await?;
     repo.delete_with_rls(id, user_id, dk_ctx.as_ref()).await?;
     Ok(HttpResponse::Ok().json(ApiResponse::<()>::success(())))
 }

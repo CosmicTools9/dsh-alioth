@@ -78,6 +78,7 @@ impl SimulationAgent {
                 service_tier: None,
                 reasoning_split: None,
                 response_format: None,
+                safety_check: None,
             }),
             user_selectable: true,
             sort_order: 40,
@@ -85,6 +86,7 @@ impl SimulationAgent {
             available_tools: vec![
                 crate::tools::executor::QuerySqlTool::definition(),
                 crate::tools::executor::QuerySchemaTool::definition(),
+                crate::tools::exchange_ontology::ExchangeOntologyTool::definition(),
             ],
             db_access_level: super::DbAccessLevel::SchemaRestricted,
             allowed_schemas: vec!["isahl".to_string()],

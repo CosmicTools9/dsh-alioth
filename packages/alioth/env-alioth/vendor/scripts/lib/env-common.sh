@@ -16,16 +16,10 @@ LIB_DIR="$EC_LIB_DIR"
 PROJECT_ROOT="${PROJECT_ROOT:-$(cd "${EC_LIB_DIR}/../.." && pwd)}"
 
 # ── 颜色（被 source 后也生效） ─────────────────────────────
-GREEN='\033[0;32m'
-YELLOW='\033[1;33m'
-RED='\033[0;31m'
-BLUE='\033[0;34m'
-NC='\033[0m'
+# 单源：scripts/lib/ansi.sh（tty 门控；非 tty/管道自动素色）
+source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/ansi.sh"
+ANSI_TAG='[env]'
 
-log()  { echo -e "${BLUE}[env]${NC} $*"; }
-ok()   { echo -e "${GREEN}[env]${NC} $*"; }
-warn() { echo -e "${YELLOW}[env]${NC} $*" >&2; }
-err()  { echo -e "${RED}[env]${NC} $*" >&2; }
 
 # ── 加载 mise 环境 ────────────────────────────────────────
 if command -v mise &>/dev/null; then
@@ -33,17 +27,31 @@ if command -v mise &>/dev/null; then
 fi
 
 # ── 端口释放 ──────────────────────────────────────────────
+# 契约：成功 = 函数返回后该端口**确无监听**；释放不掉 MUST 非零返回（调用方据此 fail-loud）。
+# 原实现三处静默：① 缺 lsof 时命令替换空值 ⇒ 当作「无占用」直接放行；② 只 kill 一次；
+# ③ 不复查。后果 = 组件启动时才 AddrInUse，而启动器/晋升仍报成功
+# （2026-11-02 实测：pre 晋升时 Meta FE 的 49494 被 dev `pnpm dev` 占用未被清，preview
+#  exit 1，promote 仍写回执 rc=0）。
 free_port() {
-    local port="$1"
-    if [ -z "$port" ]; then return; fi
-    local pid
-    pid=$(lsof -ti ":$port" 2>/dev/null || true)
-    if [ -n "$pid" ]; then
-        kill "$pid" 2>/dev/null || true
-        sleep 1
-        # 若未正常退出则强制 kill
-        kill -9 "$pid" 2>/dev/null || true
+    local port="${1:-}"
+    [ -z "$port" ] && return 0
+    if ! command -v lsof >/dev/null 2>&1; then
+        echo "free_port: 缺 lsof，无法确认端口 ${port} 已释放（拒绝静默继续）" >&2
+        return 1
     fi
+    local pids pid
+    pids="$(lsof -ti ":$port" 2>/dev/null || true)"
+    [ -z "$pids" ] && return 0
+    for pid in $pids; do kill "$pid" 2>/dev/null || true; done
+    sleep 1
+    pids="$(lsof -ti ":$port" 2>/dev/null || true)"
+    for pid in $pids; do kill -9 "$pid" 2>/dev/null || true; done
+    sleep 1
+    if lsof -ti ":$port" >/dev/null 2>&1; then
+        echo "free_port: 端口 ${port} 仍被占用（pid: $(lsof -ti ":$port" | tr '\n' ' ')）——拒绝静默继续" >&2
+        return 1
+    fi
+    return 0
 }
 
 # ── 从 .mise.toml 解析 SERVER_ADDR ─────────────────────────
@@ -153,17 +161,35 @@ build_all_frontends() {
 # 自包含 helper（PROJECT_ROOT 由调用方设定）
 source "${LIB_DIR}/system-config-enc-key.sh"
 
+# ── 层注册表按 ns 分区（唯一实现）──────────────────────────
+# 契约：层实例的运行态产物（pid/log）MUST 按 ns 分区——文件名 = `<ns>.<tag>.{pid,log}`。
+# 反例（2026-12-07 实测）：原实现把 tier 当主机单实例（`<tag>.pid`），`--stop` 遍历目录全层 kill
+# ⇒ 晋升/启动任意 ns 都会杀掉同机其他 ns 的层实例（SE 被 AVIC-CAASEC 的 pre 晋升误杀）。
+# 判据 = gate `ns-layer-registry-isolation`（scripts/check/check-ns-layer-registry.ts）；
+# 规约 = ENVIRONMENT_SPEC §6.9「层注册表按 ns 分区」。
+env_layer_key() {
+    local ns="${NS_CANON:-}"
+    if [ -z "$ns" ]; then
+        echo "层注册表按 ns 分区：缺 NS_CANON——调用方 MUST 先解析 namespace（拒绝无 ns 的全层写/停）" >&2
+        return 2
+    fi
+    printf '%s' "$ns"
+}
+
 # ── nohup 后台启动服务 ────────────────────────────────────
 # 用法：nohup_start <log_tag> <work_dir> <env_file_path> <command...>
 # 返回：通过 $NOHUP_PID 输出 PID
+# 注册表键 = `<ns>.<tag>`（见上方 env_layer_key）；同机多 ns 并存时互不覆盖。
 nohup_start() {
     local tag="$1"; shift
     local work_dir="$1"; shift
     local env_file="$1"; shift
+    local key
+    key="$(env_layer_key)" || exit 1
     local log_dir="${PROJECT_ROOT}/logs/${ENV_NAME}"
     mkdir -p "$log_dir"
-    local log_file="${log_dir}/${tag}.log"
-    local pid_file="${log_dir}/${tag}.pid"
+    local log_file="${log_dir}/${key}.${tag}.log"
+    local pid_file="${log_dir}/${key}.${tag}.pid"
 
     cd "$work_dir"
 
@@ -184,23 +210,38 @@ nohup_start() {
     ok "$tag 已启动 (PID: $pid)"
 }
 
-# ── 停止所有后台服务 ──────────────────────────────────────
-stop_all_services() {
+# ── 停止层服务（按 ns 收窄）────────────────────────────────
+# 用法：stop_services <ns|--all>
+#   <ns>    只停该 ns 的实例（注册表键前缀 `<ns>.`）——默认语义，MUST NOT 越界 kill 其他 ns；
+#   --all   显式停整层（唯一合法全层收尾入口 = scripts/pre-prod/stop.sh，经 `--stop-all` 转发）。
+# 空参数 MUST 失败：历史无参形态 = 全层 kill，正是跨 ns 误杀的根因（2026-12-07）。
+stop_services() {
+    local scope="${1:-}"
     local log_dir="${PROJECT_ROOT}/logs/${ENV_NAME}"
-    log "停止所有 ${ENV_NAME} 服务..."
+    if [ -z "$scope" ]; then
+        echo "stop_services: MUST 指定 <ns> 或 --all（无参 = 全层 kill，已收窄；见 ENVIRONMENT_SPEC §6.9）" >&2
+        return 2
+    fi
+    local pattern
+    case "$scope" in
+        --all) pattern="*.pid" ;;
+        *)     pattern="${scope}.*.pid" ;;
+    esac
+    log "停止 ${ENV_NAME} 服务（范围: ${scope}）..."
+    local stopped=0
     if [ -d "$log_dir" ]; then
-        for pid_file in "$log_dir"/*.pid; do
+        for pid_file in "$log_dir"/$pattern; do
             [ -f "$pid_file" ] || continue
-            local pid
+            local pid svc_name
             pid=$(cat "$pid_file" 2>/dev/null || true)
-            local svc_name
             svc_name=$(basename "$pid_file" .pid)
             if [ -n "$pid" ]; then
                 log "停止 $svc_name (PID: $pid)..."
                 kill "$pid" 2>/dev/null && ok "$svc_name 已停止" || warn "$svc_name 未运行"
+                stopped=$((stopped + 1))
             fi
             rm -f "$pid_file"
         done
     fi
-    ok "所有 ${ENV_NAME} 服务已停止"
+    ok "${ENV_NAME} 已停止（范围: ${scope}；处理 ${stopped} 个实例）"
 }

@@ -6,10 +6,11 @@
 
 use async_trait::async_trait;
 use common::data::{ListQuery, PaginatedResponse};
+use common::sql_dispatch::{fragment_join2, DynamicSql, Ident, SqlPart};
 use common::AliothError as ApiError;
 use crud::repository::AliothRepository;
 use crud::GenericRepository;
-use sqlx::{AssertSqlSafe, PgPool};
+use sqlx::PgPool;
 
 use crate::models::{CreateVehicleRequest, UpdateVehicleRequest, Vehicle};
 
@@ -204,7 +205,7 @@ impl VehicleRepository {
         sqlx::query(
                 r#"INSERT INTO "isahl"."zc_id_lifecycle_r_primary-status"
                    (id, ref_left, ref_right, status_date, created_by_id, updated_by_id, code)
-                   VALUES (isahl.gen_next_uid(260), $1, $2, NOW(), $3, $3, $4)
+                   VALUES (isahl.gen_next_uid(317), $1, $2, NOW(), $3, $3, $4)
                    ON CONFLICT (ref_left) DO UPDATE
                    SET ref_right = $2, code = $4, status_date = NOW(), updated_at = NOW(), updated_by_id = $3"#,
             )
@@ -303,9 +304,10 @@ impl AliothRepository<Vehicle, CreateVehicleRequest, UpdateVehicleRequest, ApiEr
         // 归属（持有）= 主体↔储元桥叶 `zc_id_subjects_rr_container`，本仓储不解释、不派生该列。
         let (dk_scene, dk_factor, dk_function) =
             ontology_binding::resolve(&self.pool, "Vehicle").await?;
+        let (form, layer) = ontology_binding::form_layer("Vehicle")?;
         let vehicle = sqlx::query_as::<_, Vehicle>(
-                r#"INSERT INTO "isahl"."zc_id_stor-ctn-vehicle" (code, notice, comments, fk_trustee, qk_w_capacity, "ck_r-type", created_by_id, dk_scene, dk_factor, dk_function)
-                   VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+                r#"INSERT INTO "isahl"."zc_id_stor-ctn-vehicle" (code, notice, comments, fk_trustee, qk_w_capacity, "ck_r-type", created_by_id, dk_scene, dk_factor, dk_function, _f_, _t_)
+                   VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
                                       RETURNING id, code, notice, comments, fk_trustee, qk_w_capacity, qk_v_capacity, "ck_r-type", created_at, updated_at, deleted_at"#,
             )
             .bind(&req.code).bind(&req.notice).bind(&req.comments)
@@ -314,6 +316,7 @@ impl AliothRepository<Vehicle, CreateVehicleRequest, UpdateVehicleRequest, ApiEr
             .bind(req.ck_r_type)
             .bind(user_id)
             .bind(dk_scene).bind(dk_factor).bind(dk_function)
+            .bind(form).bind(layer)
             .fetch_one(&self.pool)
             .await
             .map_err(ApiError::from)?;
@@ -347,55 +350,65 @@ impl AliothRepository<Vehicle, CreateVehicleRequest, UpdateVehicleRequest, ApiEr
         req: UpdateVehicleRequest,
         user_id: i64,
     ) -> Result<Option<Vehicle>, ApiError> {
+        ontology_binding::backfill_entity(
+            &self.pool,
+            r#"UPDATE isahl."zc_id_stor-ctn-vehicle" SET dk_scene = COALESCE(dk_scene, $2), dk_factor = COALESCE(dk_factor, $3), dk_function = COALESCE(dk_function, $4), _f_ = COALESCE(_f_, $5), _t_ = COALESCE(_t_, $6), updated_at = NOW() WHERE id = $1 AND deleted_at IS NULL"#,
+            id,
+            "Vehicle",
+        )
+        .await?;
         // 号牌先归一 + 形态校验（非法即拒——避免字段已更新而号牌非法）
         let plates = crate::plates::prepare_plates(&req.plates)?;
-        let mut sets = Vec::new();
-        let mut idx: usize = 0;
+        let mut set_cols: Vec<&'static str> = Vec::new();
 
         if req.code.is_some() {
-            idx += 1;
-            sets.push(format!("code = ${}", idx));
+            set_cols.push("code");
         }
         if req.notice.is_some() {
-            idx += 1;
-            sets.push(format!("notice = ${}", idx));
+            set_cols.push("notice");
         }
         if req.comments.is_some() {
-            idx += 1;
-            sets.push(format!("comments = ${}", idx));
+            set_cols.push("comments");
         }
         // `fk_trustee` = 发行方（唯一性来源主体；车辆 = 主机厂）——语义见 `create`，
         // 不承载归属/承运商（§D1）；入参可选，缺省不动该列
         if req.fk_trustee.is_some() {
-            idx += 1;
-            sets.push(format!("fk_trustee = ${}", idx));
+            set_cols.push("fk_trustee");
         }
         if req.qk_w_capacity.is_some() {
-            idx += 1;
-            sets.push(format!("qk_w_capacity = ${}", idx));
+            set_cols.push("qk_w_capacity");
         }
         if req.ck_r_type.is_some() {
-            idx += 1;
-            sets.push(format!("\"ck_r-type\" = ${}", idx));
+            set_cols.push("ck_r-type");
         }
 
-        if sets.is_empty() {
+        if set_cols.is_empty() {
             return self.get(id).await;
         }
 
-        sets.push("updated_at = NOW()".into());
-        idx += 1;
-        sets.push(format!("updated_by_id = ${}", idx));
-        let id_param = idx + 1;
+        let set_pairs = set_cols
+            .iter()
+            .enumerate()
+            .map(|(i, col)| Ident::parse(col).map(|ident| (ident, (i + 1) as i64)))
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|e| ApiError::Internal(e.to_string()))?;
+        let sets = fragment_join2("{} = ${}", ", ", &set_pairs)
+            .map_err(|e| ApiError::Internal(e.to_string()))?;
+        let updated_by_param = set_cols.len() as i64 + 1;
+        let id_param = updated_by_param + 1;
 
-        let sql = format!(
-            r#"UPDATE "isahl"."zc_id_stor-ctn-vehicle" SET {} WHERE id = ${} AND deleted_at IS NULL
+        let sql = DynamicSql::build(
+            r#"UPDATE "isahl"."zc_id_stor-ctn-vehicle" SET {}, updated_at = NOW(), updated_by_id = ${} WHERE id = ${} AND deleted_at IS NULL
                    RETURNING id, code, notice, comments, fk_trustee, qk_w_capacity, qk_v_capacity, "ck_r-type", created_at, updated_at, deleted_at"#,
-            sets.join(", "),
-            id_param
-        );
+            &[
+                SqlPart::Fragment(sets),
+                SqlPart::Number(updated_by_param),
+                SqlPart::Number(id_param),
+            ],
+        )
+        .map_err(|e| ApiError::Internal(e.to_string()))?;
 
-        let mut q = sqlx::query_as::<_, Vehicle>(AssertSqlSafe(sql.as_str()));
+        let mut q = sqlx::query_as::<_, Vehicle>(sql.sql_safe());
         if let Some(ref v) = req.code {
             q = q.bind(v);
         }

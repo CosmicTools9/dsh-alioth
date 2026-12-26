@@ -13,6 +13,10 @@ ontology-binding = { path = "../ontology-binding" }
 trigger-registry = { path = "../trigger-registry" }
 consignment-writer = { path = "../consignment-writer" }
 status = { path = "../status" }
-rust_decimal = "1"
+rust_decimal = { workspace = true }
 chrono = { workspace = true }
-log = "0.4"
+log = { workspace = true }
+
+# 继承平台根 [workspace.lints.cargo]（cargo 1.100 目录 manifest 裁决，见根 Cargo.toml）。
+[lints]
+workspace = true

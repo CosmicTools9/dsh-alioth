@@ -11,18 +11,11 @@
 //! zc_id_subj-group_rr_member / zc_id_subj-group / zc_id_orga-department /
 //! zc_id_orga-non-banking-legal / zc_id_empl-natural / zc_id_empl-agent。
 
+use common::sql_dispatch::{DynamicSql, SqlPart, StaticSql};
 use sqlx::PgPool;
 
 async fn test_pool() -> PgPool {
-    let url = std::env::var("DATABASE_URL")
-        .unwrap_or_else(|_| "postgres://isahl@localhost:5432/aliothstudio_test".to_string());
-    let pool = PgPool::connect(&url).await.expect("connect test db");
-    let db: String = sqlx::query_scalar("SELECT current_database()")
-        .fetch_one(&pool)
-        .await
-        .expect("current_database");
-    assert!(db.contains("_test"), "REFUSED: non-test db {db}");
-    pool
+    common::testing::connect_test_db().await
 }
 
 /// 动态测试 id 段（进程+纳秒派生，跨运行不冲突；测试不清理数据）
@@ -280,12 +273,31 @@ async fn org_tree_attach_detach_and_cycle() {
     let root = tid(41);
     let child = tid(42);
     let grand = tid(43);
+    let legal = tid(44);
     ensure_org(&pool, root, "树根").await;
     ensure_org(&pool, child, "树子").await;
     ensure_org(&pool, grand, "树孙").await;
+    // 非旧白名单组织叶（zc_id_orga-legal 子叶 zc_id_orga-non-profit-legal）——验证节点集合走 zc_id_subj-org 继承面
+    let (dk_scene, dk_factor, dk_function) =
+        ontology_binding::resolve(&pool, ("TX", "FJA", "↓_GG"))
+            .await
+            .expect("resolve legal coords");
+    sqlx::query(
+        r#"INSERT INTO isahl."zc_id_orga-non-profit-legal" (id, notice, code, dk_scene, dk_factor, dk_function)
+           VALUES ($1, $2, $3, $4, $5, $6) ON CONFLICT DO NOTHING"#,
+    )
+    .bind(legal)
+    .bind("法人类组织")
+    .bind(format!("T-ORG-LEGAL-{legal}"))
+    .bind(dk_scene)
+    .bind(dk_factor)
+    .bind(dk_function)
+    .execute(&pool)
+    .await
+    .expect("ensure legal org");
 
-    // 挂接 root→child、child→grand
-    for (l, r) in [(root, child), (child, grand)] {
+    // 挂接 root→child、child→grand、root→legal
+    for (l, r) in [(root, child), (child, grand), (root, legal)] {
         sqlx::query(
             r#"UPDATE isahl."zc_id_subj-org_rr_subordinate" SET deleted_at = NULL, deleted_by_id = NULL
                WHERE ref_left = $1 AND ref_right = $2 AND deleted_at IS NOT NULL"#,
@@ -343,35 +355,17 @@ async fn org_tree_attach_detach_and_cycle() {
     .expect("tree cycle check ok");
     assert!(ok.is_none(), "anc(root) 不应含 child");
 
-    // 子树下钻（get_org_subtree 同 CTE）：root 下应含 child 与 grand
-    let rows: Vec<(i64, i32)> = sqlx::query_as(
-        r#"WITH RECURSIVE subtree AS (
-            SELECT o.id, 0 AS level
-            FROM (
-                SELECT id FROM isahl."zc_id_orga-department" WHERE deleted_at IS NULL
-                UNION ALL
-                SELECT id FROM isahl."zc_id_orga-non-banking-legal" WHERE deleted_at IS NULL
-            ) o WHERE o.id = $1
-            UNION ALL
-            SELECT n.id, s.level + 1
-            FROM subtree s
-            JOIN isahl."zc_id_subj-org_rr_subordinate" r ON r.ref_left = s.id AND r.deleted_at IS NULL
-            JOIN (
-                SELECT id FROM isahl."zc_id_orga-department" WHERE deleted_at IS NULL
-                UNION ALL
-                SELECT id FROM isahl."zc_id_orga-non-banking-legal" WHERE deleted_at IS NULL
-            ) n ON n.id = r.ref_right
-            WHERE s.level < 64
-        )
-        SELECT id, level FROM subtree"#,
-    )
-    .bind(root)
-    .fetch_all(&pool)
-    .await
-    .expect("subtree");
-    let ids: Vec<i64> = rows.iter().map(|(id, _)| *id).collect();
+    // 子树下钻（common::ngac_org::org_subtree 单一实现）：root 下应含 child、grand 与 legal
+    let rows = common::ngac_org::org_subtree(&pool, root)
+        .await
+        .expect("subtree");
+    let ids: Vec<i64> = rows.iter().map(|(id, _, _)| *id).collect();
     assert!(ids.contains(&child), "子树应含 child");
     assert!(ids.contains(&grand), "子树应含 grand");
+    assert!(
+        ids.contains(&legal),
+        "子树应含非旧白名单组织叶 zc_id_orga-non-profit-legal"
+    );
 
     // 解除挂接（软删）后子树不含 child
     sqlx::query(
@@ -653,6 +647,41 @@ const CATEGORY_SQL: &str = r#"SELECT COALESCE(
          '')
    FROM isahl."zc_id_subj-position" p WHERE p.id = $1 AND p.deleted_at IS NULL"#;
 
+/// 取或建岗位类目叶表行（code 唯一 ⇒ 跨运行复用同一行，避免每次测试新 id 撞唯一键）。
+async fn leaf_category(pool: &PgPool, code: &str, notice: &str) -> i64 {
+    if let Some(id) = sqlx::query_scalar(
+        r#"SELECT id FROM isahl."zc_id_cate-position"
+           WHERE code = $1 AND deleted_at IS NULL LIMIT 1"#,
+    )
+    .bind(code)
+    .fetch_optional(pool)
+    .await
+    .expect("lookup leaf category")
+    {
+        return id;
+    }
+    if let Some(id) = sqlx::query_scalar(
+        r#"INSERT INTO isahl."zc_id_cate-position" (notice, code)
+           VALUES ($1, $2) ON CONFLICT DO NOTHING RETURNING id"#,
+    )
+    .bind(notice)
+    .bind(code)
+    .fetch_optional(pool)
+    .await
+    .expect("insert leaf category")
+    {
+        return id;
+    }
+    sqlx::query_scalar(
+        r#"SELECT id FROM isahl."zc_id_cate-position"
+           WHERE code = $1 AND deleted_at IS NULL LIMIT 1"#,
+    )
+    .bind(code)
+    .fetch_one(pool)
+    .await
+    .expect("re-read leaf category")
+}
+
 async fn resolve_category(pool: &PgPool, position_id: i64) -> String {
     sqlx::query_scalar(CATEGORY_SQL)
         .bind(position_id)
@@ -687,34 +716,18 @@ async fn insert_position(pool: &PgPool, id: i64, notice: &str, category: Option<
 async fn position_category_resolves_visible_label_no_raw_id() {
     let pool = test_pool().await;
 
-    // ① 治理/种子岗：类别 = `zc_id_category` 基表行（`seed-dimensions.sql` 的 ccb_member 同款形态；
-    //    该表模型侧 row_layer='carry'，字典条目承载行）。两级解析首支（叶表）未命中 → 走 notice。
-    let cat_base = tid(31);
-    sqlx::query(
-        r#"INSERT INTO isahl.zc_id_category (id, notice, code)
-           VALUES ($1, 'CCB 成员', 'ccb_member') ON CONFLICT DO NOTHING"#,
-    )
-    .bind(cat_base)
-    .execute(&pool)
-    .await
-    .expect("ensure base category");
-    let pos_gov = insert_position(&pool, tid(32), "CCB 主席", Some(cat_base)).await;
+    // ① 种子岗：类别 = seed 的 `ccb_member`（`zc_id_cate-position` 叶表行）→ 输出其 code，
+    //    前端据此映射中文标签，而非 ck_category::text 数字 id。
+    let cat_seed = leaf_category(&pool, "ccb_member", "CCB 成员").await;
+    let pos_gov = insert_position(&pool, tid(32), "CCB 主席", Some(cat_seed)).await;
     assert_eq!(
         resolve_category(&pool, pos_gov).await,
-        "CCB 成员",
-        "基表行类别 MUST 经父表跨子族解析为其字典 notice，而非 ck_category::text 数字 id"
+        "ccb_member",
+        "叶表类别 MUST 输出其 code，而非 ck_category::text 数字 id"
     );
 
     // ② 页面新建岗：类别 = `zc_id_cate-position` 叶表行 → 首支命中，输出该行 code（页面/WZ 契约）。
-    let cat_leaf = tid(34);
-    sqlx::query(
-        r#"INSERT INTO isahl."zc_id_cate-position" (id, notice, code)
-           VALUES ($1, '决策岗', 'EXECUTIVE') ON CONFLICT DO NOTHING"#,
-    )
-    .bind(cat_leaf)
-    .execute(&pool)
-    .await
-    .expect("ensure leaf category");
+    let cat_leaf = leaf_category(&pool, "EXECUTIVE", "决策岗").await;
     let pos_page = insert_position(&pool, tid(35), "页面岗", Some(cat_leaf)).await;
     assert_eq!(
         resolve_category(&pool, pos_page).await,
@@ -742,6 +755,9 @@ async fn position_read_projection_exposes_bridge_employees() {
     use identity_org::handlers::org_tree::{position_row_to_dto, PositionRow, POSITION_SELECT};
 
     let pool = test_pool().await;
+    identity_org::org_scheme::ensure_org_design_scheme(&pool)
+        .await
+        .expect("同源建表");
     let pos = tid(60);
     let employee = tid(61);
 
@@ -789,12 +805,15 @@ async fn position_read_projection_exposes_bridge_employees() {
     .await
     .expect("attach employment bridge");
 
-    let sql = format!(
+    let sql = DynamicSql::build(
         "{} WHERE p.id = $1 AND p.deleted_at IS NULL AND {}",
-        POSITION_SELECT,
-        common::real_position_row!(p)
-    );
-    let row: PositionRow = sqlx::query_as(sqlx::AssertSqlSafe(sql.as_str()))
+        &[
+            SqlPart::Static(StaticSql::new(POSITION_SELECT)),
+            SqlPart::Static(StaticSql::new(common::real_position_row!(p))),
+        ],
+    )
+    .expect("build position sql");
+    let row: PositionRow = sqlx::query_as(sql.sql_safe())
         .bind(pos)
         .fetch_one(&pool)
         .await
@@ -815,4 +834,160 @@ async fn position_read_projection_exposes_bridge_employees() {
         serde_json::Value::Null,
         "fk_user 未被岗位表单写入——任职展示不得依赖该标量列"
     );
+    // 新增字段缺省（联系人无 employee 叶行 / 无状态桥 / 无 lifecycle 桥 / 无 active 方案槽位）→ null
+    assert_eq!(json["employees"][0]["code"], serde_json::Value::Null);
+    assert_eq!(json["employees"][0]["status"], serde_json::Value::Null);
+    assert_eq!(json["employees"][0]["joinedAt"], serde_json::Value::Null);
+    assert_eq!(json["status"], serde_json::Value::Null);
+    assert_eq!(json["heads"], serde_json::Value::Null);
+}
+
+/// 岗位读投影新增字段（IF-BK-05）：员工工号/就业状态/入职日，岗位 lifecycle 状态，
+/// 以及 active 方案 slots 的编制数（positionId 字符串/数字容错）。
+#[tokio::test]
+async fn position_read_projection_exposes_status_heads_and_employee_fields() {
+    use identity_org::handlers::org_tree::{position_row_to_dto, PositionRow, POSITION_SELECT};
+
+    let pool = test_pool().await;
+    identity_org::org_scheme::ensure_org_design_scheme(&pool)
+        .await
+        .expect("同源建表");
+
+    let pos = tid(70);
+    let employee = tid(71);
+    let job_status = tid(72);
+    let employ_status = tid(73);
+    let lifecycle_bridge = tid(74);
+    let employ_bridge = tid(75);
+    let job_status_code = format!("T-JS-{pos}");
+    let employ_status_code = format!("T-ES-{employee}");
+
+    ensure_position(&pool, pos, "状态编制投影岗位", None).await;
+    let (dk_scene, dk_factor, dk_function) =
+        ontology_binding::resolve(&pool, ("TX", "FJA", "↓_GG"))
+            .await
+            .expect("resolve employee coords");
+    sqlx::query(
+        r#"INSERT INTO isahl."zc_id_empl-natural"
+               (id, notice, code, dk_scene, dk_factor, dk_function)
+           VALUES ($1, $2, $3, $4, $5, $6)"#,
+    )
+    .bind(employee)
+    .bind("投影员工")
+    .bind(format!("T-EMP-{employee}"))
+    .bind(dk_scene)
+    .bind(dk_factor)
+    .bind(dk_function)
+    .execute(&pool)
+    .await
+    .expect("ensure employee leaf");
+
+    sqlx::query(
+        r#"INSERT INTO isahl."zc_id_stus-position" (id, notice, code, flag)
+           VALUES ($1, $2, $3, 'start')"#,
+    )
+    .bind(job_status)
+    .bind("测试岗位状态")
+    .bind(&job_status_code)
+    .execute(&pool)
+    .await
+    .expect("ensure job status");
+    sqlx::query(
+        r#"INSERT INTO isahl."zc_id_stus-employ" (id, notice, code, flag)
+           VALUES ($1, $2, $3, 'start')"#,
+    )
+    .bind(employ_status)
+    .bind("测试就业状态")
+    .bind(&employ_status_code)
+    .execute(&pool)
+    .await
+    .expect("ensure employ status");
+
+    sqlx::query(
+        r#"INSERT INTO isahl."zc_id_lifecycle_r_primary-status" (id, ref_left, ref_right)
+           VALUES ($1, $2, $3)"#,
+    )
+    .bind(lifecycle_bridge)
+    .bind(pos)
+    .bind(job_status)
+    .execute(&pool)
+    .await
+    .expect("lifecycle bridge");
+
+    sqlx::query(
+        r#"INSERT INTO isahl."zc_id_subj-employee_r_employ-status"
+               (id, ref_left, ref_right, status_date)
+           VALUES ($1, $2, $3, $4)"#,
+    )
+    .bind(employ_bridge)
+    .bind(employee)
+    .bind(employ_status)
+    .bind(chrono::DateTime::parse_from_rfc3339("2026-03-04T00:00:00Z").expect("date"))
+    .execute(&pool)
+    .await
+    .expect("employ-status bridge");
+
+    sqlx::query(
+        r#"INSERT INTO isahl."zc_id_subj-post_rr_employee" (ref_left, ref_right)
+           VALUES ($1, $2)"#,
+    )
+    .bind(pos)
+    .bind(employee)
+    .execute(&pool)
+    .await
+    .expect("attach employment bridge");
+
+    // active 方案：同岗位两个槽位（positionId 一为字符串、一为数字），另含无关岗位槽位
+    let content = serde_json::json!({
+        "slots": [
+            { "positionId": pos.to_string(), "planned": 5 },
+            { "positionId": pos, "planned": 3 },
+            { "positionId": "999999999999", "planned": 11 }
+        ]
+    });
+    let scheme_id: i64 = sqlx::query_scalar(
+        r#"INSERT INTO isahl_auth.org_design_scheme (code, title, content, state, created_by_id)
+           VALUES ($1, $2, $3, 'active', 1) RETURNING id"#,
+    )
+    .bind(format!("z-test-slots-{}", tid(76)))
+    .bind("槽位编制投影方案")
+    .bind(content)
+    .fetch_one(&pool)
+    .await
+    .expect("insert active scheme");
+
+    let sql = DynamicSql::build(
+        "{} WHERE p.id = $1 AND p.deleted_at IS NULL AND {}",
+        &[
+            SqlPart::Static(StaticSql::new(POSITION_SELECT)),
+            SqlPart::Static(StaticSql::new(common::real_position_row!(p))),
+        ],
+    )
+    .expect("build position sql");
+    let row: PositionRow = sqlx::query_as(sql.sql_safe())
+        .bind(pos)
+        .fetch_one(&pool)
+        .await
+        .expect("read position projection");
+    let json = serde_json::to_value(position_row_to_dto(row)).expect("serialize position dto");
+
+    assert_eq!(
+        json["employees"][0]["code"],
+        format!("T-EMP-{employee}"),
+        "员工工号取 zc_id_subj-employee.code"
+    );
+    assert_eq!(json["employees"][0]["status"], employ_status_code);
+    assert_eq!(json["employees"][0]["joinedAt"], "2026-03-04");
+    assert_eq!(json["status"], job_status_code);
+    assert_eq!(
+        json["heads"], 8,
+        "字符串与数字 positionId 均命中，planned 求和"
+    );
+
+    // 清理本用例新增的 active 方案，避免污染其它用例的 active 语义
+    sqlx::query("DELETE FROM isahl_auth.org_design_scheme WHERE id = $1")
+        .bind(scheme_id)
+        .execute(&pool)
+        .await
+        .expect("cleanup scheme");
 }

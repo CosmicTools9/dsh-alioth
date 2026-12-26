@@ -224,10 +224,12 @@ pub async fn create_subject_bank_card(
         ontology_binding::resolve_conn(&mut tx, ("TX", "FJA", "↓_GG"))
             .await
             .map_err(ApiError::from_sqlx)?;
+    let (form, layer) = trigger_registry::lifecycle::derive_form_type("↓_GG")
+        .ok_or_else(|| ApiError::Internal("银行卡 function code ↓_GG 无法派生类列".to_string()))?;
     let notice = build_notice(&body.name, &body.account);
     let card_id: i64 = sqlx::query_scalar(
-        r#"INSERT INTO "isahl"."zc_id_stor-acc-bank" (name, code, notice, fk_trustee, created_by_id, updated_by_id, dk_scene, dk_factor, dk_function)
-           VALUES ($1, $2, $3, $4, $5, $5, $6, $7, $8) RETURNING id"#,
+        r#"INSERT INTO "isahl"."zc_id_stor-acc-bank" (name, code, notice, fk_trustee, created_by_id, updated_by_id, dk_scene, dk_factor, dk_function, _f_, _t_)
+           VALUES ($1, $2, $3, $4, $5, $5, $6, $7, $8, $9, $10) RETURNING id"#,
     )
     .bind(body.name.trim())
     .bind(body.account.trim())
@@ -237,6 +239,8 @@ pub async fn create_subject_bank_card(
     .bind(dk_scene)
     .bind(dk_factor)
     .bind(dk_function)
+    .bind(form)
+    .bind(layer)
     .fetch_one(&mut *tx)
     .await
     .map_err(ApiError::from_sqlx)?;

@@ -170,20 +170,17 @@ async fn seed(pool: &PgPool, suffix: &str) -> Fixture {
 }
 
 async fn cleanup(pool: &PgPool, f: &Fixture) {
-    let _ = sqlx::query("DELETE FROM isahl_auth.ngac_association WHERE fk_object_attribute = $1")
-        .bind(f.oa)
-        .execute(pool)
-        .await;
-    let _ = sqlx::query(
-        "DELETE FROM isahl_auth.ngac_object_attribute WHERE resource_type='condres' AND fk_resource=$1",
-    )
-    .bind(f.res)
-    .execute(pool)
-    .await;
-    let _ = sqlx::query("DELETE FROM isahl_auth.ngac_user_attribute WHERE id = $1")
-        .bind(f.ua_cond)
-        .execute(pool)
-        .await;
+    let _ = ::common::testing::cleanup_exec!(
+        pool,
+        "DELETE FROM isahl_auth.ngac_association WHERE fk_object_attribute = $1",
+        f.oa
+    );
+    let _ = ::common::testing::cleanup_exec!(pool, "DELETE FROM isahl_auth.ngac_object_attribute WHERE resource_type='condres' AND fk_resource=$1", f.res);
+    let _ = ::common::testing::cleanup_exec!(
+        pool,
+        "DELETE FROM isahl_auth.ngac_user_attribute WHERE id = $1",
+        f.ua_cond
+    );
 }
 
 #[tokio::test]

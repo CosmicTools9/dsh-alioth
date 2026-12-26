@@ -45,27 +45,39 @@ async fn ensure_obligation_ddl(pool: &PgPool) {
     .execute(pool)
     .await
     .expect("bootstrap ngac_obligation DDL");
-}
-
-async fn cleanup(pool: &PgPool) {
+    // 存量测试库的早期形态表缺 `phase`（`CREATE … IF NOT EXISTS` 空转）⇒ 与生产同源的加性自愈
+    // （`SSO/backend/src/ngac/ensure.rs`）。
     sqlx::query(
-        "DELETE FROM isahl_auth.ngac_policy_audit_log WHERE new_values::text LIKE '%oblx-%'",
+        "ALTER TABLE isahl_auth.ngac_obligation \
+         ADD COLUMN IF NOT EXISTS phase text NOT NULL DEFAULT 'post' \
+         CHECK (phase IN ('pre', 'post'))",
     )
     .execute(pool)
     .await
+    .expect("ngac_obligation.phase 加性自愈");
+}
+
+async fn cleanup(pool: &PgPool) {
+    ::common::testing::cleanup_exec!(
+        pool,
+        "DELETE FROM isahl_auth.ngac_policy_audit_log WHERE new_values::text LIKE '%oblx-%'"
+    )
     .ok();
-    sqlx::query("DELETE FROM isahl_auth.ngac_obligation WHERE o_name LIKE 'oblx-%'")
-        .execute(pool)
-        .await
-        .ok();
-    sqlx::query("DELETE FROM isahl_auth.auth_user_emails WHERE email LIKE 'oblx-%@test.local'")
-        .execute(pool)
-        .await
-        .ok();
-    sqlx::query("DELETE FROM isahl_auth.auth_users WHERE username LIKE 'oblx\\_%'")
-        .execute(pool)
-        .await
-        .ok();
+    ::common::testing::cleanup_exec!(
+        pool,
+        "DELETE FROM isahl_auth.ngac_obligation WHERE o_name LIKE 'oblx-%'"
+    )
+    .ok();
+    ::common::testing::cleanup_exec!(
+        pool,
+        "DELETE FROM isahl_auth.auth_user_emails WHERE email LIKE 'oblx-%@test.local'"
+    )
+    .ok();
+    ::common::testing::cleanup_exec!(
+        pool,
+        "DELETE FROM isahl_auth.auth_users WHERE username LIKE 'oblx\\_%'"
+    )
+    .ok();
 }
 
 async fn ensure_user(pool: &PgPool, email: &str) -> i64 {

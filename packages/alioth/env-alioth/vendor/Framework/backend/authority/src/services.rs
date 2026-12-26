@@ -1,4 +1,12 @@
 //! 身份因子 Service — 业务逻辑层
+//!
+//! ## 分层边界（为何本层不删）
+//!
+//! 本 crate 的 handlers 一律经本层进入：`BACKEND_FRAMEWORK §4.5` 门禁
+//! `check-handler-repository-direct` 规定「crate 已建 services 层时，handlers MUST NOT 直引
+//! repositories」。因此 `list`/`get`/`delete` 这类薄方法虽呈转发形态，却是该门禁要求的
+//! 唯一通路，删掉它们只能让 handler 绕行（违规）。本层存在的实质理由是领域逻辑：
+//! 员工/技能标签的名称与工号校验、`list_position_options` 的任职账号展开。
 
 use common::data::{ListQuery, PaginatedResponse};
 use common::error::AliothError;

@@ -12,6 +12,10 @@
 //! 依赖真实测试库（`aliothstudio_test`）。测试数据自建自清；产品行写入遵守叶表坐标契约
 //! （`ontology_binding::resolve`，禁硬编码 ZUID）。
 
+// 整文件 feature 门控（D-052 门控化 2026-10-12）：仅 `--features adapter-wechat-pay`
+// 车道编译执行——被测模块 `openapi::payment` 同 feature 门控，默认车道下不存在。
+#![cfg(feature = "adapter-wechat-pay")]
+
 use std::sync::Mutex;
 
 use async_trait::async_trait;
@@ -178,36 +182,43 @@ async fn add_usage(
 }
 
 async fn cleanup(pool: &PgPool, fx: &Fixture, marker: &str, out_trade_no: &str) {
-    let _ = sqlx::query("DELETE FROM ext_wechat_pay.transaction WHERE out_trade_no = $1")
-        .bind(out_trade_no)
-        .execute(pool)
-        .await;
-    let _ = sqlx::query("DELETE FROM isahl_auth.api_usage WHERE fk_subscription = $1")
-        .bind(fx.subscription_id)
-        .execute(pool)
-        .await;
-    let _ = sqlx::query("DELETE FROM isahl_auth.api_subscriptions WHERE id = $1")
-        .bind(fx.subscription_id)
-        .execute(pool)
-        .await;
-    let _ = sqlx::query("DELETE FROM isahl_auth.api_clients WHERE client_id = $1")
-        .bind(&fx.client_id)
-        .execute(pool)
-        .await;
-    let _ = sqlx::query("DELETE FROM isahl_auth.auth_users WHERE id = $1")
-        .bind(fx.service_user)
-        .execute(pool)
-        .await;
+    let _ = ::common::testing::cleanup_exec!(
+        pool,
+        "DELETE FROM ext_wechat_pay.transaction WHERE out_trade_no = $1",
+        out_trade_no
+    );
+    let _ = ::common::testing::cleanup_exec!(
+        pool,
+        "DELETE FROM isahl_auth.api_usage WHERE fk_subscription = $1",
+        fx.subscription_id
+    );
+    let _ = ::common::testing::cleanup_exec!(
+        pool,
+        "DELETE FROM isahl_auth.api_subscriptions WHERE id = $1",
+        fx.subscription_id
+    );
+    let _ = ::common::testing::cleanup_exec!(
+        pool,
+        "DELETE FROM isahl_auth.api_clients WHERE client_id = $1",
+        &fx.client_id
+    );
+    let _ = ::common::testing::cleanup_exec!(
+        pool,
+        "DELETE FROM isahl_auth.auth_users WHERE id = $1",
+        fx.service_user
+    );
     for code in &fx.product_codes {
-        let _ = sqlx::query("DELETE FROM isahl.\"zc_id_prod-openapi-sales\" WHERE code = $1")
-            .bind(code)
-            .execute(pool)
-            .await;
+        let _ = ::common::testing::cleanup_exec!(
+            pool,
+            "DELETE FROM isahl.\"zc_id_prod-openapi-sales\" WHERE code = $1",
+            code
+        );
     }
-    let _ = sqlx::query("DELETE FROM isahl.\"zc_id_scal-price\" WHERE code = $1")
-        .bind(format!("{}-priced", marker))
-        .execute(pool)
-        .await;
+    let _ = ::common::testing::cleanup_exec!(
+        pool,
+        "DELETE FROM isahl.\"zc_id_scal-price\" WHERE code = $1",
+        format!("{}-priced", marker)
+    );
 }
 
 /// 上月 15 日 12:00（共享测试库中其它用例只写 NOW() ⇒ 该月无外部污染）。

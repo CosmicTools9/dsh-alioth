@@ -314,6 +314,80 @@ develop-v15 中 `.gantt-dep-svg` 的 `viewBox="0 0 100 100"` 配合未声明尺�
 
 ---
 
-**版本**：v1.1  
-**更新日期**：2026-06-14  
-**来源**：develop 模块 v15 甘特图依赖连线与高度撑开修复迭代
+## 11. 同级集合列表：同一内容井 + tabs，不纵向堆叠
+
+> 一屏几何、滚动属主与高度份额正本 = `docs/specs/DATA_SURFACE_SPEC.md`；本节只定集合切换形态。
+
+### 决策
+
+同一业务对象的多个同级集合（成员 / 动态 / 审计 / 日志等）共享一张内容卡和一个可访问的 tab 切换器；禁止把它们各做成一张全宽卡上下堆叠。只有每张表在目标断点仍保持可读列宽时，才允许并排。
+
+### 背景
+
+2026-11-29 仓库管理页右栏把「协作成员」和「推送动态」两张表上下堆叠：页面纵向变长，两表宽度却没有增加；并排又会让 5 列成员表在 1440 档挤成横向滚动。两个集合是互斥阅读面，用户很少同时对照。
+
+### 执行标准
+
+```tsx
+<div className="card flex flex-col gap-3">
+  <div role="tablist" aria-label={t("…tabsLabel")}>
+    <button role="tab" aria-selected={view === "members"} aria-controls="panel-members" />
+    <button role="tab" aria-selected={view === "activity"} aria-controls="panel-activity" />
+  </div>
+  <div role="tabpanel" id="panel-members" hidden={view !== "members"}>…</div>
+  <div role="tabpanel" id="panel-activity" hidden={view !== "activity"}>…</div>
+</div>
+```
+
+- 默认选信息密度最高或最可操作的面（成员优先，动态次之）。
+- tab 标签承载标题与计数；面板内不得重复同一标题。
+- 非活动面板 `hidden`，不得只靠透明度/定位隐藏；表格读径可保留挂载。
+- 左右方向键切换，tab 与 panel 的 `id` / `aria-controls` / `aria-labelledby` 成对。
+- 若用 `grid` 并排，先证明两表在 1440 档没有横向滚动；否则回退 tabs。
+
+### 禁止
+
+- ❌ 两张同级集合表各自一张 `card` 垂直排列。
+- ❌ 把 tab 做成仅装饰的分段按钮，缺少 `tablist` / `tabpanel` 语义。
+- ❌ tab 标签和面板标题重复（同一标题出现两次）。
+- ❌ 为并排把表格压到必须横向滚动。
+
+### 验证
+
+- 1440 / 768 / 375 三档截图，且每个 tab 各一张；只截默认面不算完成。
+- 键盘左右键可切换；非活动面板不占布局高度。
+- 机械扫描：`impeccable detect --scope layout`。
+
+---
+
+## 12. 链路概览 / 详情卡不得挤压主数据面（指针）
+
+### 决策
+
+链路概览条 + 详情卡 head/rule 用固定预算，主数据面拿剩余高度；主表 `min-height: 96px` 且 ≥ 3 行。
+
+### 背景
+
+2026-12-02 SE 数据质量页：链路详情卡内的 facts 表被 flex 压到 13px，只露表头；
+纯文本/截图断言把它当成「空数据」，直到 DOM 几何测量才暴露。
+
+### 执行标准
+
+- 完整预算表、验收与禁止形态正本 = `docs/specs/DATA_SURFACE_SPEC.md` §6（设计预算）与 §7（验收与反例）；本文件不复述取值。
+
+---
+
+## 13. 表格标题行与表头行固定（MUST）
+
+表格数据滚动时，页面标题、筛选条、**表格标题行/工具栏**与**表头行** MUST 保持固定，只有数据行在数据承载面内滚动：
+
+- 表格标题行/工具栏（如 `InlineEditTable` toolbar/toolbarTitle）MUST 位于数据滚动体之外并 `shrink-0`；MUST NOT 放进 `[data-table-scroll]` 滚动体。
+- 表头行 `thead th` MUST 在滚动体内 `position: sticky; top: 0` + 不透明背景 + 足够 z-index（生成值见 `theme-components.css` / `prototype-base.css`）。
+- 原型词表必须存在 `.sticky` 等类（`tailwind-utilities.css` 手维 → 重建 `prototype-base.css`）；`.data-table th` 已由生成链设置 sticky。
+- 验收：滚动到底后页面标题/筛选条/表格标题行/工具栏/表头 top 坐标不变（仅数据行变化）。正本 = `docs/specs/DATA_SURFACE_SPEC.md` DS-1/DS-2/DS-9。
+
+---
+
+**版本**：v1.5  
+**更新日期**：2026-12-16  
+**来源**：develop 模块 v15 甘特图依赖连线与高度撑开修复迭代；仓库管理页同级集合布局收敛；SE DMP 数据质量页链路卡压扁主表（2026-12-02）；一屏化表格/列表规约收敛到 `DATA_SURFACE_SPEC.md`（2026-12-16）；表格标题行/表头行固定写入前端设计规约与技能文档（2026-12-16）

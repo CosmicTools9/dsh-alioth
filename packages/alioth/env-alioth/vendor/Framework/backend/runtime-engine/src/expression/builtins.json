@@ -11,6 +11,9 @@
     { "name": "round", "arity": 1, "origin": "platform", "doc": "四舍五入（浮点）" },
     { "name": "floor", "arity": 1, "origin": "platform", "doc": "向下取整（浮点）" },
     { "name": "ceil", "arity": 1, "origin": "platform", "doc": "向上取整（浮点）" },
+    { "name": "to_number", "arity": 1, "origin": "platform", "doc": "数值转换：数值原样返回；字符串 trim 后空 → ()，先 parse 整数再 parse 浮点，均失败 → ()；其他类型 → ()" },
+    { "name": "to_date_iso", "arity": 1, "origin": "platform", "doc": "日期转换：数值按 Excel 序列号（基准 1899-12-30 + trunc 天，负值/溢出 → ()）；字符串空 → ()，可 parse 数值按序列号，否则依次试 YYYY-MM-DD / YYYY/MM/DD / YYYY年MM月DD日 / YYYY.MM.DD 与 RFC3339；输出 \"YYYY-MM-DD\"，失败 → ()" },
+    { "name": "to_date_iso_fmt", "arity": 2, "origin": "platform", "doc": "按格式解析字符串日期：to_date_iso_fmt(value, fmt)，先 NaiveDateTime 再 NaiveDate 解析，输出 \"YYYY-MM-DDTHH:MM:SS\"（纯日期补 T00:00:00）；非字符串/解析失败 → ()" },
     { "name": "contains", "arity": 2, "origin": "rhai", "doc": "包含判定：`x in [a,b]` 由 Rhai 降级为本调用（故 MUST 可枚举），亦为容器/字符串的自由函数形态" },
     { "name": "abs", "arity": 1, "origin": "rhai", "doc": "绝对值（Rhai 内建自由函数；登记以保证白名单可枚举，不重复注册）" },
     { "name": "type_of", "arity": 1, "origin": "rhai", "doc": "类型名（Rhai 内建自由函数；登记以保证白名单可枚举，不重复注册）" }

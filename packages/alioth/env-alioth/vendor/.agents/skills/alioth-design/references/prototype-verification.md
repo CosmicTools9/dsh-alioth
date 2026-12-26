@@ -40,7 +40,8 @@
   --primary: {模块主色 HSL};
   --primary-foreground: 0 0% 100%;
   --primary-hover: {主色 浅 8%};
-  --primary-bg: hsl(var(--primary)/0.08);
+  /* --primary-bg 无需声明：prototype-base.css 的 --primary-bg 引用 --primary，换主色后浅底自动跟随。
+     手写 hsl(var(--primary)/0.08) 会被消费式 hsl(var(--primary-bg)) 双重包装而失效。 */
 }
 ```
 

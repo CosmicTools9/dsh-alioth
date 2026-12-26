@@ -43,9 +43,6 @@ pub struct RequestContext {
     pub email: String,
     /// 用户显示名称
     pub username: String,
-    /// 是否为超级管理员
-    #[serde(default)]
-    pub is_superuser: bool,
     /// 用户组织ID（可选）
     #[serde(skip_serializing_if = "Option::is_none")]
     #[serde(default)]
@@ -61,6 +58,19 @@ pub struct RequestContext {
     /// - `Some([1, 2, 3])` → 只能看到这些 ID
     /// - `None` → 未应用 RLS（admin / 列表端点未拦截）
     pub visible_resource_ids: HashMap<String, Vec<i64>>,
+    /// 交付形态标记：PEP 无 PDP 客户端分支（standalone / e2e-test-mode）置 `true`，
+    /// remote 分支保持 `false`。下游据此选择授权入口
+    /// （`permissions::require_resource_access_with_mode`），不再以 schema 探针猜形态。
+    ///
+    /// `serde(default)`：跨进程 JSON 反序列化缺该键时回落 `false`（与既有构造器一致）。
+    #[serde(default)]
+    pub ngac_standalone: bool,
+    /// NGAC 判决执行参数（add-ngac-decision-params）：PEP 每请求即时装配
+    /// （注册表钉死参数 ⊕ PDP params 载荷位；类型化合并语义单源 =
+    /// `ngac_decision::params`）。`None` = 无参数（既有语义不变）；
+    /// 零缓存——撤销下一请求生效（决策不可缓存红线同源）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub decision_params: Option<ngac_decision::params::DecisionParams>,
 }
 
 impl RequestContext {
@@ -74,10 +84,12 @@ impl RequestContext {
             user_id,
             email: email.into(),
             username: String::new(),
-            is_superuser: false,
             org_id: None,
             tenant_id: None,
             visible_resource_ids: HashMap::new(),
+            // 默认 remote 形态：standalone 由 PEP 无 PDP 分支单点置位
+            ngac_standalone: false,
+            decision_params: None,
         }
     }
 
@@ -91,28 +103,12 @@ impl RequestContext {
             user_id,
             email: email.into(),
             username: username.into(),
-            is_superuser: false,
             org_id: None,
             tenant_id: None,
             visible_resource_ids: HashMap::new(),
-        }
-    }
-
-    /// 创建带管理员标识的请求上下文
-    pub fn with_username_and_admin(
-        user_id: i64,
-        email: impl Into<String>,
-        username: impl Into<String>,
-        is_superuser: bool,
-    ) -> Self {
-        Self {
-            user_id,
-            email: email.into(),
-            username: username.into(),
-            is_superuser,
-            org_id: None,
-            tenant_id: None,
-            visible_resource_ids: HashMap::new(),
+            // 默认 remote 形态：standalone 由 PEP 无 PDP 分支单点置位
+            ngac_standalone: false,
+            decision_params: None,
         }
     }
 
@@ -122,10 +118,12 @@ impl RequestContext {
             user_id,
             email: email.into(),
             username: String::new(),
-            is_superuser: false,
             org_id: Some(org_id),
             tenant_id: None,
             visible_resource_ids: HashMap::new(),
+            // 默认 remote 形态：standalone 由 PEP 无 PDP 分支单点置位
+            ngac_standalone: false,
+            decision_params: None,
         }
     }
 
@@ -135,10 +133,12 @@ impl RequestContext {
             user_id,
             email: email.into(),
             username: String::new(),
-            is_superuser: false,
             org_id: None,
             tenant_id: Some(tenant_id),
             visible_resource_ids: HashMap::new(),
+            // 默认 remote 形态：standalone 由 PEP 无 PDP 分支单点置位
+            ngac_standalone: false,
+            decision_params: None,
         }
     }
 
@@ -180,6 +180,20 @@ impl RequestContext {
     /// 获取指定资源类型的可见 ID 集合
     pub fn get_visible_resource_ids(&self, resource_type: &str) -> Option<&Vec<i64>> {
         self.visible_resource_ids.get(resource_type)
+    }
+
+    /// 获取判决执行参数（add-ngac-decision-params；None = 无参数）
+    pub fn decision_params(&self) -> Option<&ngac_decision::params::DecisionParams> {
+        self.decision_params.as_ref()
+    }
+
+    /// 设置判决执行参数（PEP 装配面；合并语义单源 = `ngac_decision::params`）
+    pub fn set_decision_params(&mut self, params: ngac_decision::params::DecisionParams) {
+        if params.is_empty() {
+            self.decision_params = None;
+        } else {
+            self.decision_params = Some(params);
+        }
     }
 }
 
@@ -351,6 +365,20 @@ mod tests {
     fn test_request_context_with_tenant() {
         let ctx = RequestContext::with_tenant(12345, "user@example.com", 200);
         assert_eq!(ctx.tenant_id, Some(200));
+    }
+
+    /// 交付形态标记默认 `false`：既有构造器在引入标记后行为不变
+    /// （access-control `default-context-not-standalone`）。
+    #[test]
+    fn test_request_context_defaults_to_remote_mode() {
+        for ctx in [
+            RequestContext::new(1, "a@b.c"),
+            RequestContext::with_username(1, "a@b.c", "u"),
+            RequestContext::with_org(1, "a@b.c", 7),
+            RequestContext::with_tenant(1, "a@b.c", 8),
+        ] {
+            assert!(!ctx.ngac_standalone, "既有构造器 MUST NOT 标记 standalone");
+        }
     }
 
     #[test]

@@ -63,11 +63,11 @@
   }
 
 :root {
-  --primary:  217 91% 60%;
+  --primary:  221 83% 53%;
   --primary-foreground:  0 0% 100%;
-  --primary-hover:  217 91% 53%;
-  --primary-bg:  217 91% 60% / 0.08;
-  --primary-bg-hover:  217 91% 60% / 0.12;
+  --primary-hover:  221 83% 45%;
+  --primary-bg:  var(--primary) / 0.08;
+  --primary-bg-hover:  var(--primary) / 0.12;
   --background:  0 0% 100%;
   --foreground:  222.2 84% 4.9%;
   --card:  0 0% 100%;
@@ -77,11 +77,12 @@
   --secondary:  210 40% 96.1%;
   --secondary-foreground:  222.2 47.4% 11.2%;
   --muted:  210 40% 96.1%;
-  --muted-foreground:  215 16% 47%;
+  --muted-foreground:  215 16% 40%;
   --accent:  210 40% 96.1%;
   --accent-foreground:  222.2 47.4% 11.2%;
-  --destructive:  0 84% 60%;
+  --destructive:  0 72% 51%;
   --destructive-foreground:  0 0% 100%;
+  --destructive-hover:  0 72% 40%;
   --border:  214.3 31.8% 91.4%;
   --input:  214.3 31.8% 91.4%;
   --ring:  217 91% 60%;
@@ -91,11 +92,14 @@
   --radius-lg:  12px;
   --radius-xl:  16px;
   --success:  160 84% 39%;
-  --success-foreground:  0 0% 100%;
+  --success-foreground:  147 89% 10%;
+  --success-hover:  160 84% 33%;
   --warning:  38 92% 50%;
-  --warning-foreground:  0 0% 100%;
-  --info:  217 91% 60%;
+  --warning-foreground:  26 83% 14%;
+  --warning-hover:  38 92% 42%;
+  --info:  221 83% 53%;
   --info-foreground:  0 0% 100%;
+  --info-hover:  221 83% 45%;
   --sidebar-background:  var(--sidebar);
   --font-sans:  'Inter', -apple-system, BlinkMacSystemFont, sans-serif;
   --font-mono:  'JetBrains Mono', monospace;
@@ -114,8 +118,8 @@
   --border-width-2:  2px;
   --bg-success:  160 84% 39% / 0.1;
   --bg-warning:  38 92% 50% / 0.1;
-  --bg-destructive:  0 84% 60% / 0.1;
-  --bg-info:  217 91% 60% / 0.1;
+  --bg-destructive:  0 72% 51% / 0.1;
+  --bg-info:  221 83% 53% / 0.1;
   --chart-1:  var(--categorical-1);
   --chart-2:  var(--categorical-2);
   --chart-3:  var(--categorical-3);
@@ -124,7 +128,24 @@
   --overlay-bg:  rgba(0, 0, 0, 0.2);
   --overlay-blur:  blur(4px);
   --primary-text:  var(--primary);
-  --destructive-hover:  0 70% 45%;
+  --pele-bg:  hsl(var(--background));
+  --pele-fg:  hsl(var(--foreground));
+  --pele-muted:  hsl(var(--muted-foreground));
+  --pele-line:  hsl(var(--border));
+  --pele-surface:  hsl(var(--muted));
+  --pele-surface-alt:  hsl(var(--secondary));
+  --pele-border:  hsl(var(--border));
+  --pele-accent:  hsl(var(--primary));
+  --pele-critical:  hsl(var(--destructive));
+  --pele-error:  hsl(var(--destructive));
+  --pele-font:  var(--font-display);
+  --pele-font-mono:  var(--font-mono);
+  --pele-series-1:  hsl(var(--primary));
+  --pele-series-2:  hsl(var(--success));
+  --pele-series-3:  hsl(var(--warning));
+  --pele-series-4:  hsl(var(--info));
+  --pele-series-5:  hsl(var(--destructive));
+  --pele-series-6:  hsl(var(--muted-foreground));
   --elev-modal:  var(--shadow-2xl);
   --badge-success-bg:  160 84% 92%;
   --badge-success-fg:  160 84% 25%;
@@ -137,13 +158,20 @@
   --badge-muted-bg:  215 16% 92%;
   --badge-muted-fg:  215 16% 35%;
   --shadow-color:  0 0% 0%;
-  --shadow-xs:  0 1px 2px hsl(var(--shadow-color) / 0.05);
   --shadow-sm: 0 1px 2px 0 hsl(var(--shadow-color) / 0.05);
-  --shadow:  0 4px 16px hsl(var(--shadow-color) / 0.08);
+  --shadow-md: 0 4px 6px -1px hsl(var(--shadow-color) / 0.1), 0 2px 4px -2px hsl(var(--shadow-color) / 0.1);
   --shadow-lg: 0 10px 15px -3px hsl(var(--shadow-color) / 0.1), 0 4px 6px -4px hsl(var(--shadow-color) / 0.1);
   --shadow-xl: 0 20px 25px -5px hsl(var(--shadow-color) / 0.1), 0 8px 10px -6px hsl(var(--shadow-color) / 0.1);
   --shadow-2xl: 0 25px 50px -12px hsl(var(--shadow-color) / 0.25);
-  --overlay:  hsl(var(--shadow-color) / 0.65);
+  --shadow-xs:  var(--shadow-sm);
+  --shadow:  var(--shadow-md);
+  --overlay:  hsl(var(--shadow-color) / 0.5);
+  --duration-instant:  100ms;
+  --duration-quick:  150ms;
+  --duration-normal:  200ms;
+  --duration-moderate:  300ms;
+  --duration-long:  500ms;
+  --duration-glacial:  800ms;
   --categorical-1:  243 75% 59%;
   --categorical-2:  211 100% 50%;
   --categorical-3:  142 71% 45%;
@@ -152,7 +180,26 @@
   --categorical-6:  280 65% 55%;
   --categorical-7:  335 75% 55%;
   --categorical-8:  174 70% 41%;
-  --shadow-md: 0 4px 6px -1px hsl(var(--shadow-color) / 0.1), 0 2px 4px -2px hsl(var(--shadow-color) / 0.1);
+  --ease-smooth:  cubic-bezier(0.4, 0, 0.2, 1);
+  --ease-decelerate:  cubic-bezier(0, 0, 0.2, 1);
+  --ease-accelerate:  cubic-bezier(0.4, 0, 1, 1);
+  --ease-sharp:  cubic-bezier(0.4, 0, 0.6, 1);
+  --ease-spring:  cubic-bezier(0.16, 1, 0.3, 1);
+  --font-display: "Inter", ui-sans-serif, system-ui, -apple-system, sans-serif;
+  --tag-green-bg: 160 84% 39%;
+  --tag-green-fg: 160 84% 39%;
+  --tag-amber-bg: 38 92% 50%;
+  --tag-amber-fg: 38 92% 50%;
+  --tag-red-bg: 0 84% 60%;
+  --tag-red-fg: 0 84% 60%;
+  --tag-blue-bg: 200 60% 40%;
+  --tag-blue-fg: 200 60% 40%;
+  --tag-gray-bg: 210 40% 96%;
+  --tag-gray-fg: 215 16% 47%;
+  --tag-orange-bg: 25 95% 53%;
+  --tag-orange-fg: 25 95% 53%;
+  --tag-indigo-bg: 238 84% 67%;
+  --tag-indigo-fg: 238 70% 45%;
 }
 
 .dark {
@@ -170,21 +217,25 @@
   --accent-foreground:  210 40% 98%;
   --destructive:  0 62.8% 30.6%;
   --destructive-foreground:  0 0% 100%;
+  --destructive-hover:  0 62.8% 40%;
   --border:  217.2 32.6% 17.5%;
   --input:  217.2 32.6% 17.5%;
   --ring:  224.3 76.3% 48%;
   --radius:  0.5rem;
   --success:  160 84% 39%;
-  --success-foreground:  0 0% 100%;
+  --success-foreground:  147 89% 10%;
+  --success-hover:  160 84% 33%;
   --warning:  38 92% 50%;
-  --warning-foreground:  0 0% 100%;
-  --info:  217 91% 60%;
+  --warning-foreground:  26 83% 14%;
+  --warning-hover:  38 92% 42%;
+  --info:  221 83% 53%;
   --info-foreground:  0 0% 100%;
-  --primary:  217 91% 60%;
+  --info-hover:  221 83% 45%;
+  --primary:  221 83% 53%;
   --primary-foreground:  0 0% 100%;
-  --primary-hover:  217 91% 53%;
-  --primary-bg:  217 91% 60% / 0.15;
-  --primary-bg-hover:  217 91% 60% / 0.2;
+  --primary-hover:  221 83% 45%;
+  --primary-bg:  var(--primary) / 0.15;
+  --primary-bg-hover:  var(--primary) / 0.2;
   --font-sans:  'Inter', -apple-system, BlinkMacSystemFont, sans-serif;
   --font-mono:  'JetBrains Mono', monospace;
   --sidebar:  222.2 84% 4.9%;
@@ -192,13 +243,30 @@
   --bg-success:  160 84% 39% / 0.15;
   --bg-warning:  38 92% 50% / 0.15;
   --bg-destructive:  0 62.8% 30.6% / 0.15;
-  --bg-info:  217 91% 60% / 0.15;
+  --bg-info:  221 83% 53% / 0.15;
   --chart-1:  var(--categorical-1);
   --chart-2:  var(--categorical-2);
   --chart-3:  var(--categorical-3);
   --chart-4:  var(--categorical-4);
   --chart-5:  var(--categorical-5);
-  --destructive-hover:  0 62.8% 40%;
+  --pele-bg:  hsl(var(--background));
+  --pele-fg:  hsl(var(--foreground));
+  --pele-muted:  hsl(var(--muted-foreground));
+  --pele-line:  hsl(var(--border));
+  --pele-surface:  hsl(var(--muted));
+  --pele-surface-alt:  hsl(var(--secondary));
+  --pele-border:  hsl(var(--border));
+  --pele-accent:  hsl(var(--primary));
+  --pele-critical:  hsl(var(--destructive));
+  --pele-error:  hsl(var(--destructive));
+  --pele-font:  var(--font-display);
+  --pele-font-mono:  var(--font-mono);
+  --pele-series-1:  hsl(var(--primary));
+  --pele-series-2:  hsl(var(--success));
+  --pele-series-3:  hsl(var(--warning));
+  --pele-series-4:  hsl(var(--info));
+  --pele-series-5:  hsl(var(--destructive));
+  --pele-series-6:  hsl(var(--muted-foreground));
   --badge-success-bg:  160 84% 15%;
   --badge-success-fg:  160 84% 75%;
   --badge-warning-bg:  38 92% 15%;
@@ -209,13 +277,7 @@
   --badge-info-fg:  217 91% 75%;
   --badge-muted-bg:  215 16% 20%;
   --badge-muted-fg:  215 16% 75%;
-  --shadow-xs:  0 1px 2px hsl(var(--shadow-color) / 0.12);
-  --shadow-sm: 0 1px 2px 0 hsl(var(--shadow-color) / 0.20);
-  --shadow:  0 4px 16px hsl(var(--shadow-color) / 0.2);
-  --shadow-lg: 0 10px 15px -3px hsl(var(--shadow-color) / 0.35), 0 4px 6px -4px hsl(var(--shadow-color) / 0.35);
-  --shadow-xl: 0 20px 25px -5px hsl(var(--shadow-color) / 0.35), 0 8px 10px -6px hsl(var(--shadow-color) / 0.35);
-  --shadow-2xl: 0 25px 50px -12px hsl(var(--shadow-color) / 0.40);
-  --overlay:  hsl(var(--shadow-color) / 0.75);
+  --overlay:  hsl(var(--shadow-color) / 0.7);
   --categorical-1:  243 75% 59%;
   --categorical-2:  211 100% 50%;
   --categorical-3:  142 71% 45%;
@@ -224,7 +286,18 @@
   --categorical-6:  280 65% 55%;
   --categorical-7:  335 75% 55%;
   --categorical-8:  174 70% 41%;
-  --shadow-md: 0 4px 6px -1px hsl(var(--shadow-color) / 0.20), 0 2px 4px -2px hsl(var(--shadow-color) / 0.20);
+}
+
+.dark [class^="mod-"] {
+  --primary-bg: var(--primary) / 0.15;
+  --primary-bg-hover: var(--primary) / 0.22;
+}
+:where([class^="mod-"]) {
+  --primary-bg: var(--primary) / 0.08;
+  --primary-bg-hover: var(--primary) / 0.12;
+}
+:where([class^="mod-"], [class*=" mod-"]) {
+  --color-primary-foreground: hsl(var(--primary-foreground));
 }
 
 .hide-scrollbar {
@@ -339,6 +412,12 @@ img, video { max-width: 100%; height: auto; }
 .min-w-full { min-width: 100%; }
 .max-w-full { max-width: 100%; }
 .max-w-screen-xl { max-width: 1280px; }
+.max-w-\[85vw\] { max-width: 85vw; }
+.max-h-full { max-height: 100%; }
+.max-h-60 { max-height: 15rem; }
+.max-h-80 { max-height: 20rem; }
+.max-h-96 { max-height: 24rem; }
+.overflow-auto { overflow: auto; }
 .overflow-hidden { overflow: hidden; }
 .overflow-visible { overflow: visible; }
 .overflow-y-auto { overflow-y: auto; }
@@ -346,6 +425,7 @@ img, video { max-width: 100%; height: auto; }
 .relative { position: relative; }
 .absolute { position: absolute; }
 .fixed { position: fixed; }
+.sticky { position: sticky; }
 .inset-0 { inset: 0; }
 .top-0 { top: 0; }
 .left-0 { left: 0; }
@@ -704,6 +784,18 @@ img, video { max-width: 100%; height: auto; }
  * Module theme.css should only override brand-specific deviations.
  */
 
+/* ── 按钮文字不换行（全局不变式，2026-11-03 用户口径「按钮不允许文字换行」）──
+ * 范围 = <button> 元素 + .btn 组件；role="button" 的 <div> 卡片不适用（容器可多行）。
+ * 卡片式 / 多行容器按钮 MUST 显式加 .whitespace-normal 逃逸（逃逸选择器与不变式同源）。
+ * 规约正本：docs/specs/DESIGN_COMPONENTS_SPEC.md §2.7。 */
+button {
+  white-space: nowrap;
+}
+
+button.whitespace-normal {
+  white-space: normal;
+}
+
 /* ── Button System ── */
 .btn {
   display: inline-flex;
@@ -716,6 +808,7 @@ img, video { max-width: 100%; height: auto; }
   font-size: 13px;
   font-weight: 500;
   cursor: pointer;
+  flex-shrink: 0;
   white-space: nowrap;
   transition: background 0.12s, color 0.12s, border-color 0.12s, opacity 0.12s, filter 0.12s;
   border: 1px solid transparent;
@@ -874,15 +967,34 @@ img, video { max-width: 100%; height: auto; }
   margin-bottom: 16px;
 }
 
+/* ── Data Surface（DATA_SURFACE_SPEC §1/§5：数据承载面一屏几何，原型与生产同源） ── */
+.data-surface {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 0%;
+  min-height: 0;
+  overflow: hidden;
+}
+.data-surface-chrome,
+.data-surface-footer {
+  flex-shrink: 0;
+}
+.data-surface-body {
+  flex: 1 1 0%;
+  min-height: 0;
+  overflow: auto;
+}
+
 /* ── Data Table ── */
 .data-table {
   width: 100%;
   background: hsl(var(--card));
   border: 1px solid hsl(var(--border));
   border-radius: 8px;
-  /* 横向可滚（列宽超容器出现横向滚动条）；纵向 hidden 保持圆角 */
+  /* 双轴可滚：横向列宽超容器出横向滚动条；纵向在**有界高度**（父级 flex 约束）时出内滚
+     —— 旧值 hidden 会把超出可视高的行静默裁掉（SHELL_LAYOUT_SPEC R-6 静默裁切违规）。 */
   overflow-x: auto;
-  overflow-y: hidden;
+  overflow-y: auto;
 }
 
 .data-table table,
@@ -908,6 +1020,10 @@ img, video { max-width: 100%; height: auto; }
 }
 
 .data-table th {
+  /* 表头 sticky（DATA_SURFACE_SPEC DS-2）：滚动容器是有界高度数据体，表头不随数据行滚走 */
+  position: sticky;
+  top: 0;
+  z-index: 1;
   font-size: 11px;
   font-weight: 600;
   text-transform: uppercase;
@@ -1001,8 +1117,7 @@ img, video { max-width: 100%; height: auto; }
 .drawer-overlay {
   position: fixed;
   inset: 0;
-  background: hsl(var(--shadow-color) / 25%);
-  backdrop-filter: blur(2px);
+  background: hsl(var(--overlay));
   z-index: 100;
 }
 
@@ -1013,8 +1128,8 @@ img, video { max-width: 100%; height: auto; }
   bottom: 0;
   width: 480px;
   max-width: 90vw;
-  background: hsl(var(--background));
-  box-shadow: -8px 0 32px hsl(var(--shadow-color) / 10%);
+  background: hsl(var(--card));
+  box-shadow: var(--elev-modal);
   z-index: 101;
   display: flex;
   flex-direction: column;
@@ -1188,6 +1303,55 @@ img, video { max-width: 100%; height: auto; }
 .gallery-mini-node.approval {
   background:hsl(var(--muted));
   color:hsl(var(--muted-foreground))
+}
+
+/* 缩略图节点形态扩展（thumbnail-node-shapes）：15 类节点类型 → 11 视觉形态。
+ * 人工审批族（approval/review/action/operation）共用 approval 中性形态（语义近）；
+ * 网关族（condition/branch/parallel）沿用 condition 警示色；下述 7 类专属形态
+ * 保证 vote/loop/decision 等不再退化为 approval 色块。 */
+.gallery-mini-node.vote {
+  background:hsl(var(--chart-4)/12%);
+  color:hsl(var(--chart-4));
+  border-color:hsl(var(--chart-4)/25%);
+  font-weight:600;
+}
+
+.gallery-mini-node.decision {
+  background:hsl(var(--chart-3)/12%);
+  color:hsl(var(--chart-3));
+  border-color:hsl(var(--chart-3)/25%);
+  font-weight:600;
+}
+
+.gallery-mini-node.loop {
+  background:hsl(var(--chart-5)/12%);
+  color:hsl(var(--chart-5));
+  border-color:hsl(var(--chart-5)/25%);
+  border-radius:9999px;
+  font-weight:600;
+}
+
+.gallery-mini-node.delay {
+  background:hsl(var(--muted-foreground)/8%);
+  color:hsl(var(--muted-foreground));
+  border-color:hsl(var(--muted-foreground)/25%);
+  border-style:dashed;
+  font-weight:600;
+}
+
+.gallery-mini-node.cc {
+  background:transparent;
+  color:hsl(var(--muted-foreground));
+  border-color:hsl(var(--border));
+  font-weight:400;
+}
+
+.gallery-mini-node.subflow {
+  background:hsl(var(--chart-1)/12%);
+  color:hsl(var(--chart-1));
+  border-color:hsl(var(--chart-1)/25%);
+  border-left-width:3px;
+  font-weight:600;
 }
 
 .flow-date {
@@ -1478,8 +1642,7 @@ img, video { max-width: 100%; height: auto; }
 .modal-overlay {
   position: fixed;
   inset: 0;
-  background: hsl(var(--shadow-color) / 35%);
-  backdrop-filter: blur(3px);
+  background: hsl(var(--overlay));
   z-index: 200;
   display: flex;
   align-items: center;
@@ -1491,9 +1654,9 @@ img, video { max-width: 100%; height: auto; }
   width: 440px;
   max-width: 92vw;
   max-height: 80vh;
-  background: hsl(var(--background));
+  background: hsl(var(--card));
   border-radius: 12px;
-  box-shadow: 0 20px 60px hsl(var(--shadow-color) / 20%);
+  box-shadow: var(--elev-modal);
   z-index: 201;
   display: flex;
   flex-direction: column;
@@ -1574,8 +1737,7 @@ to {
 .confirm-overlay {
   position: fixed;
   inset: 0;
-  background: hsl(var(--shadow-color) / 35%);
-  backdrop-filter: blur(3px);
+  background: hsl(var(--overlay));
   z-index: 200;
   display: flex;
   align-items: center;
@@ -1584,12 +1746,12 @@ to {
 }
 
 .confirm-dialog {
-  width: 360px;
+  width: 400px;
   max-width: calc(100vw - 32px);
   max-height: 80vh;
-  background: hsl(var(--background));
+  background: hsl(var(--card));
   border-radius: 12px;
-  box-shadow: 0 20px 60px hsl(var(--shadow-color) / 20%);
+  box-shadow: var(--elev-modal);
   z-index: 201;
   padding: 24px;
   overflow: auto;
@@ -1810,12 +1972,116 @@ to {
   gap: 12px;
 }
 
+/* ── Analytics 一屏化（SHELL_LAYOUT_SPEC R-6/R-7）──
+   页面按可视高布局：头/筛选/KPI 为固定份额，2×2 面板网格占满剩余高度，
+   纵向滚动只落在每个面板的内容体（数据承载面）内部；页面本身不滚。 */
+.analytics-page .analytics-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr) minmax(0, 1fr);
+  gap: 16px;
+  min-height: 0;
+  flex: 1 1 0%;
+}
+
+.analytics-page .bar-chart,
+.analytics-page .heatmap-list,
+.analytics-page .bottleneck-list,
+.analytics-page .trend-legend {
+  margin-top: 4px;
+}
+
+.analytics-page .trend-chart {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.analytics-page .analytics-panel {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  margin-top: 0;
+}
+
+.analytics-page .analytics-panel > .analytics-panel-head {
+  flex-shrink: 0;
+}
+
+.analytics-page .analytics-body {
+  min-height: 0;
+  overflow: auto;
+}
+
+/* 面板内容体 = 该面板的数据承载面：唯一允许纵向滚动的层 */
+.analytics-page .analytics-panel > :not(.analytics-panel-head) {
+  flex: 1 1 0%;
+  min-height: 0;
+  overflow: auto;
+}
+
+.analytics-page .trend-chart {
+  height: 120px;
+}
+
+.analytics-page .trend-bar.approved {
+  background: hsl(var(--success));
+}
+
+.analytics-page .trend-bar.rejected {
+  background: hsl(var(--destructive));
+}
+
+.analytics-page .bottleneck-list {
+  flex: 1 1 0%;
+  min-height: 0;
+  overflow: auto;
+}
+
 /* ── Page Layout ── */
 .page {
   padding: 20px 24px;
   width: 100%;
   height: 100%;
   overflow-y: auto;
+}
+
+/* 模块根撑满壳内容视口，`.page` 只做纵向滚动（height 100% 才能在 flex 壳内生效）：
+   页面不产生横向滚动；列表自身横滚 + StickyHorizontalScrollbar 常驻页面底部。 */
+[class^="mod-"]:has(> .page),
+[class*=" mod-"]:has(> .page) {
+  height: 100%;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+[class^="mod-"]:has(> .page) > .page,
+[class*=" mod-"]:has(> .page) > .page {
+  flex: 1 1 0%;
+  height: auto;
+  min-height: 0;
+}
+
+/* 有常驻横条的页面去掉底部内边距：sticky 条贴页面滚动视口底边，
+   避免条下方再露出半行数据（用户 2026-11-24 / 2026-12-09）。
+   `.page.page` 双类（0,3,0）MUST 压过模块主题 `.mod-x .page`（0,2,0，后加载）；
+   单 `.page` 曾因同特异性被模块 padding 覆盖 ⇒ 条底仍留 20px 露出下一行。
+   不写强优先级标记：`check-prototype-important` 对产物逐行扫描，基座里出现
+   感叹号-important 会让**所有重新构建的原型**被判红（2026-11-28 实测）。 */
+.page.page:has([data-table-hscroll]) {
+  padding-bottom: 0;
+}
+
+/* 表格原生滚动条全隐藏（StickyHorizontalScrollbar 是唯一横条；避免 hover 时再冒出一条）。
+   `scrollbar-width: none` 关掉 Chrome/Firefox 原生条，webkit 伪元素兜底旧内核。 */
+[data-table-scroll].table-x-scrollbar-hidden {
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+}
+[data-table-scroll].table-x-scrollbar-hidden::-webkit-scrollbar {
+  width: 0;
+  height: 0;
+  display: none;
 }
 
 .page-head {
@@ -2132,10 +2398,14 @@ select.input {
 /* ── 字典管理（「描述信息」共享页，extract-dict-mgmt-shared-component） ──
    前缀 alioth-dict- 避免与消费 ns 的同名类（.dict-* / .badge / .link-btn）冲突；
    规则自 WZ theme.css 逐条平移（视觉等值），键为 Framework 样式自持面（css-completeness）。 */
+/* 页面边距 = Framework `.page` 标准（20px 24px）：消费模块的 ContentArea 不带内边距，
+   各页自持边距——本共享页曾零边距，卡片直贴容器四边（批注 104b898d「边距设计不符合要求」，
+   实测 page rect 与滚动容器同 x/y 且 padding:0px）。 */
 .alioth-dict-page {
   display: flex;
   flex-direction: column;
   gap: 12px;
+  padding: 20px 24px;
 }
 .alioth-dict-page-header h1 {
   font-size: 18px;
@@ -2173,6 +2443,11 @@ select.input {
   min-height: 0;
   overflow-y: auto;
   padding: 8px;
+}
+.alioth-dict-nav {
+  list-style: none;
+  margin: 0;
+  padding: 0;
 }
 .alioth-dict-group-title {
   padding: 0 10px 6px;
@@ -2265,8 +2540,14 @@ select.input {
 .alioth-dict-panel-body {
   flex: 1;
   min-height: 0;
-  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
   padding: 12px 16px;
+}
+.alioth-dict-panel-body > * {
+  flex: 1 1 auto;
+  min-height: 0;
 }
 .alioth-dict-badge {
   display: inline-flex;
@@ -2409,6 +2690,12 @@ select.input {
   bottom: 24px;
   left: 50%;
   transform: translateX(-50%);
+  /* 居中 + 长文案：`left:50%` 下收缩宽度上限只有右侧剩余空间 ⇒ 长提示左半截出屏。
+     `max-content` 让盒子按内容取宽、`max-width` 封顶后仍居中（2026-10-16 用户报「提示超出屏幕」）。 */
+  width: max-content;
+  max-width: min(92vw, 560px);
+  text-align: center;
+  overflow-wrap: anywhere;
   padding: 8px 16px;
   border-radius: 8px;
   background: hsl(var(--primary));
@@ -2422,6 +2709,81 @@ select.input {
   color: hsl(var(--destructive-foreground));
 }
 
+/* sonner toast 复位（2026-10-16 实测修复）：
+   sonner 的 toast 元素自带 class `toast`（见 sonner.tsx 的 classNames），因而被上面为「本地 toast」
+   写的 `.toast { position: fixed; left: 50%; transform: translateX(-50%) }` **误命中** ⇒ 在 `.toaster`
+   容器内再叠一次居中位移 ⇒ 飞出视口（实测 rect.x=1398 / vw=1600 ⇒ 右侧超出 154px）。
+   这里对 sonner 元素复位为容器内定位：宽度由 sonner 控制、长文案允许断行。 */
+[data-sonner-toast].toast,
+[data-sonner-toast] {
+  position: relative;
+  left: auto;
+  transform: none;
+  width: 100%;
+  max-width: min(92vw, 356px);
+  overflow-wrap: anywhere;
+}
+
+/* ── 状态标签工具类（`.tag-*`）───────────────────────────────────────────────────
+   2026-11-02 用户：「平台委托、运单列表里提货单状态显示没颜色」。
+   实测：全仓 `.tag-green` 等类**无任何定义**（只有 `--tag-*-bg/fg` 变量，且仅
+   transport-wz / fleet-wz 两个模块提供）⇒ 16 个模块共 1118 处 `className="tag-*"`
+   全部渲染为无样式纯文本。
+   定义在此处（`styles.css` → 本文件，由 `@alioth/components` 的 index 引入 ⇒ 所有模块
+   打包时都会带上）。取色优先级：模块自定义 `--tag-*` 变量 → 语义色回退。 */
+.tag-green, .tag-amber, .tag-red, .tag-danger, .tag-gray, .tag-muted,
+.tag-blue, .tag-orange, .tag-indigo, .tag-system, .tag-growth, .tag-list {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 8px;
+  border-radius: 9999px;
+  font-size: 12px;
+  line-height: 18px;
+  font-weight: 500;
+  white-space: nowrap;
+}
+.tag-green {
+  background: hsl(var(--tag-green-bg, var(--success, 160 84% 39%) / 0.15));
+  color: hsl(var(--tag-green-fg, var(--success, 160 84% 39%)));
+}
+.tag-growth {
+  background: hsl(var(--tag-green-bg, var(--success, 160 84% 39%) / 0.15));
+  color: hsl(var(--tag-green-fg, var(--success, 160 84% 39%)));
+}
+.tag-amber {
+  background: hsl(var(--tag-amber-bg, var(--warning, 38 92% 50%) / 0.15));
+  color: hsl(var(--tag-amber-fg, var(--warning, 38 92% 50%)));
+}
+.tag-red, .tag-danger {
+  background: hsl(var(--tag-red-bg, var(--destructive, 0 84% 60%) / 0.15));
+  color: hsl(var(--tag-red-fg, var(--destructive, 0 84% 60%)));
+}
+.tag-gray, .tag-muted, .tag-list {
+  background: hsl(var(--tag-gray-bg, var(--muted, 210 40% 96%) / 0.6));
+  color: hsl(var(--tag-gray-fg, var(--muted-foreground, 215 16% 47%)));
+}
+.tag-blue {
+  background: hsl(var(--tag-blue-bg, var(--info, 200 60% 40%) / 0.15));
+  color: hsl(var(--tag-blue-fg, var(--info, 200 60% 40%)));
+}
+/* 卸货独立色阶（2026-11-11 用户：「已到达和已签收的颜色差不多」）：
+   卸货取 tab 色板 orange（#f97316 ≈ 25 95% 53%）；到达用既有 blue（到达≈蓝、
+   签收≈绿、卸货≈橙，三者可辨；teal 173 与模块绿 160 过近故不采用）。 */
+.tag-orange {
+  background: hsl(var(--tag-orange-bg, 25 95% 53% / 0.15));
+  color: hsl(var(--tag-orange-fg, 25 95% 53%));
+}
+/* 运输中独立色阶（用户 2026-11-12「不同状态不同色」）：indigo，
+   与已到达 blue(--info 200)、已签收 green(160)、已卸货 orange(25) 均可辨。 */
+.tag-indigo {
+  background: hsl(var(--tag-indigo-bg, 238 84% 67% / 0.15));
+  color: hsl(var(--tag-indigo-fg, 238 70% 45%));
+}
+.tag-system {
+  background: hsl(var(--primary) / 0.12);
+  color: hsl(var(--primary));
+}
+
 /* Framework/frontend/components/src/theme-flow.css
  * Generated from system-approve module theme.css
  */
@@ -2430,13 +2792,30 @@ select.input {
 :root {
   --vfd-node-color: hsl(var(--primary));
 }
-/* 抽屉滚动区隐藏滚动条（保留滚动）——避免经典滚动条吞右内边距导致左右留白不对称 */
-.vfd-scroll {
-  scrollbar-width: none;
+/* 滚动指示（用户报障 2026-10-29：右栏内容可滚但**无任何 UI 指示**）。
+ * 旧实现隐藏滚动条（换取左右内边距对称）⇒ 可滚动性不可见。新口径：**细滚动条**常驻
+ * （thumb 由浏览器按「是否溢出/滚动进度」绘制 ⇒ 天然表达可滚动与位置），并用
+ * `scrollbar-gutter: stable` 预留槽位 ⇒ 有无滚动条时右侧留白不跳变（保住旧的对称诉求）。
+ * 选择器 `div.vfd-scroll.vfd-scrollbar`（0,2,1）**高于**模块侧
+ * `.mod-<x> .vfd-scroll::-webkit-scrollbar`（0,2,0）的隐藏规则 ⇒ 模块内同样可见。 */
+div.vfd-scroll.vfd-scrollbar {
+  scrollbar-width: thin;
+  scrollbar-gutter: stable;
+  scrollbar-color: hsl(var(--muted-foreground) / 0.45) transparent;
 }
-.vfd-scroll::-webkit-scrollbar {
-  width: 0;
-  height: 0;
+div.vfd-scroll.vfd-scrollbar::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+div.vfd-scroll.vfd-scrollbar::-webkit-scrollbar-track {
+  background: transparent;
+}
+div.vfd-scroll.vfd-scrollbar::-webkit-scrollbar-thumb {
+  background: hsl(var(--muted-foreground) / 0.35);
+  border-radius: 9999px;
+}
+div.vfd-scroll.vfd-scrollbar::-webkit-scrollbar-thumb:hover {
+  background: hsl(var(--muted-foreground) / 0.6);
 }
 .vfd-shell {
   display: flex;
@@ -2449,13 +2828,21 @@ select.input {
   border-bottom: 1px solid hsl(var(--border));
 }
 
+.vfd-palette-wrap {
+  width: 220px;
+}
+
+.vfd-palette-wrap--closed {
+  width: 0;
+}
+
 .vfd-palette {
   width: 220px;
   height: 100%; /* 高度受外层（vfd-shell flex stretch）约束——缺省内容高，
                   palette-list 的 flex:1+overflow 不产生滚动，尾部节点被裁 */
   flex-shrink: 0;
   border-right: 1px solid hsl(var(--border));
-  background: hsl(var(--muted)/30%);
+  background: hsl(var(--muted) / 30%);
   display: flex;
   flex-direction: column;
   min-height: 0;
@@ -2468,7 +2855,7 @@ select.input {
   font-weight: 600;
   color: hsl(var(--muted-foreground));
   text-transform: uppercase;
-  letter-spacing: .06em;
+  letter-spacing: 0.06em;
 }
 
 .vfd-palette-list {
@@ -2487,7 +2874,7 @@ select.input {
   font-size: 13px;
   color: hsl(var(--foreground));
   margin-bottom: 4px;
-  transition: background .12s;
+  transition: background 0.12s;
 }
 
 .vfd-palette-item:hover {
@@ -2524,13 +2911,15 @@ select.input {
   border: 2px solid hsl(var(--card));
   box-shadow: 0 0 0 1px hsl(var(--background));
   z-index: 3;
-  transition: background .12s, transform .12s;
+  transition:
+    background 0.12s,
+    transform 0.12s;
 }
 
 .vfd-port:hover {
   background: hsl(var(--primary));
   border-color: hsl(var(--primary));
-  box-shadow: 0 0 0 2px hsl(var(--primary)/30%);
+  box-shadow: 0 0 0 2px hsl(var(--primary) / 30%);
 }
 
 .vfd-port:focus-visible {
@@ -2567,7 +2956,7 @@ select.input {
   min-width: 0;
   position: relative;
   overflow: auto;
-  background: hsl(var(--muted)/30%);
+  background: hsl(var(--muted) / 30%);
   padding: 24px;
 }
 
@@ -2588,11 +2977,13 @@ select.input {
   border: 1px solid hsl(var(--border));
   box-shadow: var(--shadow-xs);
   height: 100%;
-  transition: box-shadow .12s, border-color .12s;
+  transition:
+    box-shadow 0.12s,
+    border-color 0.12s;
 }
 
 .vfd-node-card:hover {
-  border-color: hsl(var(--primary)/50%);
+  border-color: hsl(var(--primary) / 50%);
   box-shadow: var(--shadow-sm);
 }
 
@@ -2603,12 +2994,12 @@ select.input {
 }
 
 .vfd-node-card--multiSelected {
-  border-color: hsl(var(--primary)/50%);
+  border-color: hsl(var(--primary) / 50%);
   border-width: 2px;
 }
 
 .vfd-node-card--highlighted {
-  box-shadow: 0 0 0 3px hsl(var(--primary)/0.3);
+  box-shadow: 0 0 0 3px hsl(var(--primary) / 0.3);
 }
 
 .vfd-node-accent {
@@ -2645,7 +3036,7 @@ select.input {
   color: var(--vfd-node-color);
   font-weight: 600;
   text-transform: uppercase;
-  letter-spacing: .04em;
+  letter-spacing: 0.04em;
   margin-bottom: 1px;
 }
 
@@ -2670,7 +3061,9 @@ select.input {
   align-items: center;
   justify-content: center;
   box-shadow: var(--shadow-xs);
-  transition: box-shadow .12s, border-color .12s;
+  transition:
+    box-shadow 0.12s,
+    border-color 0.12s;
 }
 
 .vfd-node-terminal--selected {
@@ -2681,11 +3074,11 @@ select.input {
 
 .vfd-node-terminal--multiSelected {
   border-width: 3px;
-  border-color: hsl(var(--primary)/50%);
+  border-color: hsl(var(--primary) / 50%);
 }
 
 .vfd-node-terminal--highlighted {
-  box-shadow: 0 0 0 4px hsl(var(--primary)/0.25);
+  box-shadow: 0 0 0 4px hsl(var(--primary) / 0.25);
 }
 
 .vfd-node-terminal--start {
@@ -2694,7 +3087,7 @@ select.input {
 }
 
 .vfd-node-terminal--end {
-  background: hsl(var(--muted)/50%);
+  background: hsl(var(--muted) / 50%);
   border: 3px solid hsl(var(--border));
 }
 
@@ -2708,8 +3101,8 @@ select.input {
   gap: 10px;
   padding: 12px 14px;
   margin-bottom: 12px;
-  background: hsl(var(--destructive)/8%);
-  border: 1px solid hsl(var(--destructive)/25%);
+  background: hsl(var(--destructive) / 8%);
+  border: 1px solid hsl(var(--destructive) / 25%);
   border-radius: 8px;
 }
 
@@ -2758,7 +3151,7 @@ select.input {
   font-size: 9.5px;
   font-weight: 600;
   text-transform: uppercase;
-  letter-spacing: .05em;
+  letter-spacing: 0.05em;
   color: hsl(var(--muted-foreground));
 }
 
@@ -2792,21 +3185,23 @@ select.input {
   align-items: center;
   justify-content: center;
   color: hsl(0deg 0% 100%);
-  background: hsl(var(--foreground)/55%);
-  border: 1px solid hsl(var(--foreground)/40%);
-  box-shadow: 0 1px 3px hsl(var(--shadow-color)/25%);
+  background: hsl(var(--foreground) / 55%);
+  border: 1px solid hsl(var(--foreground) / 40%);
+  box-shadow: 0 1px 3px hsl(var(--shadow-color) / 25%);
   cursor: pointer;
-  transition: background 0.12s,border-color 0.12s;
+  transition:
+    background 0.12s,
+    border-color 0.12s;
 }
 
 .vfd-node-actions button.vfd-move-btn {
-  background: hsl(var(--primary)/85%);
-  border-color: hsl(var(--primary)/90%);
+  background: hsl(var(--primary) / 85%);
+  border-color: hsl(var(--primary) / 90%);
 }
 
 .vfd-node-actions button:not(.vfd-move-btn) {
-  background: hsl(var(--destructive)/85%);
-  border-color: hsl(var(--destructive)/90%);
+  background: hsl(var(--destructive) / 85%);
+  border-color: hsl(var(--destructive) / 90%);
 }
 
 .vfd-node-actions button.vfd-move-btn:hover {
@@ -2850,8 +3245,8 @@ select.input {
   gap: 4px;
   padding: 4px 8px;
   margin: 6px 12px;
-  background: hsl(var(--primary)/8%);
-  border: 1px solid hsl(var(--primary)/25%);
+  background: hsl(var(--primary) / 8%);
+  border: 1px solid hsl(var(--primary) / 25%);
   border-radius: 6px;
   font-size: 11px;
   font-weight: 600;
@@ -2962,7 +3357,9 @@ select.input {
   margin-bottom: 4px;
 }
 
-.vfd-drawer-field input,.vfd-drawer-field textarea,.vfd-drawer-field select {
+.vfd-drawer-field input,
+.vfd-drawer-field textarea,
+.vfd-drawer-field select {
   width: 100%;
   height: 30px;
   padding: 0 8px;
@@ -2996,7 +3393,7 @@ select.input {
   box-shadow: var(--shadow);
   padding: 4px;
   min-width: 160px;
-  animation: vfd-cmenu-in .12s ease;
+  animation: vfd-cmenu-in 0.12s ease;
 }
 
 .vfd-cmenu-item {
@@ -3007,7 +3404,7 @@ select.input {
   border-radius: 6px;
   font-size: 13px;
   cursor: pointer;
-  transition: background .1s;
+  transition: background 0.1s;
   color: hsl(var(--foreground));
 }
 
@@ -3048,7 +3445,7 @@ select.input {
   align-items: center;
   gap: 8px;
   padding: 8px 12px;
-  background: hsl(var(--muted)/50%);
+  background: hsl(var(--muted) / 50%);
   border-bottom: 1px solid hsl(var(--border));
 }
 
@@ -3112,8 +3509,33 @@ select.input {
   .vfd-shell {
     flex-direction: column;
   }
-  .vfd-palette {
+  /* 窄视口：调色板改为横向条（旧实现 display:none = 添加节点的唯一入口消失，
+     触屏没有右键菜单 ⇒ 无法添加任何组件） */
+  .vfd-palette-wrap {
+    width: 100%;
+    border-right: none;
+    border-bottom: 1px solid hsl(var(--border));
+  }
+  .vfd-palette-wrap--closed {
     display: none;
+  }
+  .vfd-palette {
+    display: flex;
+    width: 100%;
+    height: auto;
+  }
+  .vfd-palette-list {
+    display: flex;
+    flex-direction: row;
+    gap: 6px;
+    padding: 8px;
+    overflow-x: auto;
+    overflow-y: hidden;
+  }
+  .vfd-palette-item {
+    flex: 0 0 auto;
+    margin-bottom: 0;
+    white-space: nowrap;
   }
   .vfd-canvas {
     order: 0;

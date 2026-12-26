@@ -49,6 +49,8 @@ div.flex.h-screen.flex-col.overflow-hidden.bg-background
 ```
 
 > 注：原型模板 `gateway-shell.tsx` 不含 accent bar；生产 `createModuleLayout` 若需提供主题色强调条，应在 TopBar 与 body 之间独立插入，不得改变上述 DOM 层次。
+>
+> 注：树中的 `block-scroll`（`flex-1 min-h-0 overflow-y-auto`）是**防裁切兜底**。Gateway/OpenActivity 壳面页面 MUST 按可视高布局、纵向滚动只在表格/列表内部（`SHELL_LAYOUT_SPEC.md` R-6）；表格/列表内滚时，表格标题行/工具栏 MUST 在滚动体外 `shrink-0`，表头行 MUST `sticky top-0` + 不透明背景，页面标题/筛选条不随滚（正本 = `DATA_SURFACE_SPEC.md` DS-2）；**Module 面内容视口**（模块原型 `py-5 px-6` + `overflow-y-auto`，门禁 `check-content-root-padding` R4 要求）属另一属主，不受 R-6 约束。
 
 #### 11.4 品牌归属（Gateway 主责）
 
@@ -92,9 +94,9 @@ createModuleLayout({
 | ---------- | -------------------------------------------- | ------------------------------------- |
 | 2026-06-21 | system-dev `App.tsx` + MODULE_SPEC.md §11.11 | 首次框架锁定，固化双模式 + 布局 Token |
 
-#### 11.8 App.tsx 标准模式（参考：system-approve）
+#### 11.8 App.tsx 标准模式（参考：`ontology-view`；`inbound-order` / `causal-analysis` 模块已不在本仓挂载面）
 
-**权威参考**：`Pre-Proc/Alioth/Sources/Apps/Modules/system-approve/frontend/src/App.tsx`
+**参考形态**：ontology-view 模块（Alioth ns，已不在本仓挂载面，路径已退役）；入口路由/布局工厂写法如下
 
 ```tsx
 import { Routes, Route, Navigate } from 'react-router';
@@ -165,9 +167,9 @@ export default function App() {
 | `accentBarColor` | MUST 提供 hex 色值                                    | Gateway `--primary` 同步换色 |
 | `accentBarStyle` | `"solid"`                                             | 3px 实色条                   |
 
-#### 11.9 NavItem 与 i18n 键结构模式（参考：system-approve locale）
+#### 11.9 NavItem 与 i18n 键结构模式（参考：`ontology-view` locale；`inbound-order` / `causal-analysis` 已不在本仓挂载面）
 
-**权威参考**：`Pre-Proc/Alioth/Sources/Apps/Modules/system-approve/frontend/src/locales/{zh-CN,en}.json`
+**参考形态**：ontology-view 模块 locales（Alioth ns，已退役）；键结构如下
 
 ```json
 {
@@ -201,9 +203,9 @@ export default function App() {
 | page   | `{module}.page.{block-id}.{key}`                       | 页面级文案（标题、列名、占位符）   |
 | common | `{module}.common.{key}`                                | 通用操作按钮、提示                 |
 
-#### 11.10 主题色注入模式（参考：system-approve theme.css）
+#### 11.10 主题色注入模式（参考：`ontology-view` theme.css；`inbound-order` / `causal-analysis` 已不在本仓挂载面）
 
-**权威参考**：`Pre-Proc/Alioth/Sources/Apps/Modules/system-approve/frontend/src/theme.css`
+**参考形态**：ontology-view 模块 theme.css（Alioth ns，已退役）；主题色声明模式如下
 
 模块的自有主题色通过**独立原始 CSS 文件**声明，不经过 Tailwind：
 
@@ -217,12 +219,15 @@ import './theme.css';
 **CSS scoping 规则**（根类 = `.mod-{module}`；实测 ns 模块 theme.css：`.mod-*` 1272 处 vs 旧 `.{module}-page` 30 处）：
 
 ```css
-/* 所有规则用 .mod-{module} 根类隔离，不泄漏到全局（实例：system-approve/frontend/src/theme.css） */
+/* 所有规则用 .mod-{module} 根类隔离，不泄漏到全局（实例：causal-analysis/frontend/src/theme.css） */
 .mod-{module} {
   --primary: H S L%;       /* HSL 色值，无逗号 */
   --primary-foreground: H S L%;
-  --primary-bg: H S L% / A;  /* MUST 裸分量（消费式 = hsl(var(--primary-bg))）；写 hsl(...) 会双包装失效 */
   --color-primary: hsl(H S L%);  /* resoloved JSX inline 用法 */
+  /* --primary-bg / --primary-bg-hover 无需声明：theme-base.css 的 :where([class^="mod-"]) 按本作用域的
+     --primary 自动派生（亮 0.08 / 0.12）。命中条件是 mod- 为元素的首个类名——抽屉 / 弹层正文等
+     mod- 类不在首位的元素仍须显式声明；显式声明时值 MUST 是裸分量
+     （消费式 = hsl(var(--primary-bg))），写 hsl(...) 会双包装失效。 */
 }
 ```
 
@@ -232,16 +237,18 @@ import './theme.css';
 
 | 变量                                                  | 用途                       | 来源                     |
 | ----------------------------------------------------- | -------------------------- | ------------------------ |
-| `--primary` / `--primary-foreground` / `--primary-bg` | 主色 + 对比色 + 10% 透底色 | Gateway `--primary` 同步 |
+| `--primary` / `--primary-foreground` | 主色 + 对比色 | Gateway `--primary` 同步 |
 | `--accent` / `--accent-foreground`                    | 强调色                     | shadcn 组件              |
 | `--background` / `--foreground`                       | 背景/前景色                | 页面基础                 |
 | `--border` / `--input`                                | 边框                       | 表单组件                 |
 | `--muted` / `--muted-foreground`                      | 禁用态                     | 次要文字                 |
 | `--color-*`（完整 resoloved set）                     | JSX inline style 用        | Tailwind 不可用时        |
 
-#### 11.11 module.json 字段模式（参考：system-approve）
+`--primary-bg` / `--primary-bg-hover`（10% 透底色及其悬停档）不必填：`theme-base.css` 按模块的 `--primary` 自动派生（亮 `:where([class^="mod-"])` 0.08 / 0.12，暗 `.dark [class^="mod-"]` 0.15 / 0.22），显式声明才覆盖。派生规则只在 `mod-` 为元素**首个**类名时命中——抽屉 / 弹层正文等 `mod-` 类不在首位的元素须显式声明。
 
-**权威参考**：`Pre-Proc/Alioth/Sources/Apps/Modules/system-approve/module.json`
+#### 11.11 module.json 字段模式（参考：`ontology-view`——含 `blockAssembly` 三块与 i18n 键映射；`causal-analysis` / `inbound-order` 已不在本仓挂载面）
+
+**参考形态**：ontology-view 模块 module.json（Alioth ns，已退役）；清单字段如下
 
 ```json
 {

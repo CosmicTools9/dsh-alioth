@@ -6,22 +6,29 @@
 //! 或自行内联转义。
 
 use crate::entity::AliothDbEntity;
-use common::search::like_pattern;
+use common::search::{fold_search_term, like_pattern};
 
-/// 构造检索谓词：`(<col>::text ILIKE '<pat>' ESCAPE '\' OR …)`。
+/// 构造检索谓词：`(<列归一> ILIKE '<pat>' ESCAPE '\' OR …)`。
 ///
-/// `columns` 为空或关键词 trim 后为空 ⇒ `None`（调用方不追加谓词，行为与历史一致）。
+/// 列归一 = `lower(regexp_replace(<col>::text, '[-_\s　]+', '', 'g'))`（剥离空白/连字符/
+/// 下划线，含全角空格）；词归一 = [`fold_search_term`]（小写 + 同款剥离 + 全角→半角）。
+/// 两侧同规则 ⇒ `cta demo` / `ＣＴＡ－ＤＥＭＯ` 均命中 `CTA-DEMO-SYS-01`；CJK 不受影响。
+/// `columns` 为空或关键词归一后为空 ⇒ `None`（调用方不追加谓词，行为与历史一致）。
 /// 列名来自实体 `&'static [&'static str]` 声明（编译期常量）⇒ 不作转义；
 /// 关键词经 `like_pattern` 转义（`\` `%` `_`），另将 `'` 转义为 `''`（本处是字面量 SQL）。
 pub fn search_predicate(columns: &[&str], raw: &str) -> Option<String> {
-    let query = raw.trim();
+    let query = fold_search_term(raw);
     if columns.is_empty() || query.is_empty() {
         return None;
     }
-    let pattern = like_pattern(query).replace('\'', "''");
+    let pattern = like_pattern(&query).replace('\'', "''");
     let conditions: Vec<String> = columns
         .iter()
-        .map(|col| format!("{col}::text ILIKE '{pattern}' ESCAPE '\\'"))
+        .map(|col| {
+            format!(
+                "lower(regexp_replace({col}::text, '[-_\\s　]+', '', 'g')) ILIKE '{pattern}' ESCAPE '\\'"
+            )
+        })
         .collect();
     Some(format!("({})", conditions.join(" OR ")))
 }
@@ -42,23 +49,31 @@ mod tests {
     }
 
     #[test]
-    fn predicate_ors_columns_and_escapes_wildcards() {
-        let p = search_predicate(&["notice", "code"], "100%").unwrap();
-        assert_eq!(
-            p,
-            "(notice::text ILIKE '%100\\%%' ESCAPE '\\' OR code::text ILIKE '%100\\%%' ESCAPE '\\')"
-        );
+    fn predicate_normalizes_columns_and_folds_term() {
+        let p = search_predicate(&["notice", "code"], "CTA demo").unwrap();
+        assert!(p.contains("lower(regexp_replace(notice::text"), "got {p}");
+        assert!(p.contains(" OR lower(regexp_replace(code::text"), "got {p}");
+        assert!(p.contains("'%ctademo%'"), "got {p}");
     }
 
     #[test]
-    fn underscore_is_literal_and_quote_is_escaped() {
-        let p = search_predicate(&["notice"], "o'brien_1").unwrap();
-        assert!(p.contains("'%o''brien\\_1%'"), "got {p}");
+    fn wildcards_still_escape_after_folding() {
+        let p = search_predicate(&["notice"], "100%").unwrap();
+        assert!(p.contains("'%100\\%%'"), "got {p}");
     }
 
     #[test]
-    fn regex_wrapper_is_stripped_before_escaping() {
-        let p = search_predicate(&["notice"], "/a_b/").unwrap();
-        assert!(p.contains("'%a\\_b%'"), "got {p}");
+    fn fullwidth_and_quote_fold_and_escape() {
+        // 全角Ａ→半角 a；引号 '' 转义保留
+        let p = search_predicate(&["notice"], "Ａo'brien_1").unwrap();
+        assert!(p.contains("'%ao''brien1%'"), "got {p}");
+    }
+
+    #[test]
+    fn regex_wrapper_stripped_after_fold() {
+        // 顺序 = 折叠（fold_search_term）→ 剥离包裹（like_pattern 内 strip_regex_wrapper）→ 转义：
+        // "/a b/" 折叠成 "/ab/" 后仍是合法包裹，剥离得 ab。
+        let p = search_predicate(&["notice"], "/a b/").unwrap();
+        assert!(p.contains("'%ab%'"), "got {p}");
     }
 }

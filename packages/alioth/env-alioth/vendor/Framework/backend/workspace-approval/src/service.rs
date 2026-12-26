@@ -72,7 +72,7 @@ impl ApprovalService {
                 };
                 match sqlx::query_scalar::<_, i64>(
                     r#"INSERT INTO isahl."zc_id_stus-approve" (id, code, notice, flag)
-                       VALUES (isahl.gen_next_uid(73), $1, $2, $3::isahl.status_flag) RETURNING id"#,
+                       VALUES (isahl.gen_next_uid(101), $1, $2, $3::isahl.status_flag) RETURNING id"#,
                 )
                 .bind(status_code)
                 .bind(label)
@@ -113,38 +113,10 @@ impl ApprovalService {
         };
         let old_status = row.filter(|(_, active)| *active).map(|(s, _)| s);
 
-        let r = match row {
-            Some((_, true)) => {
-                sqlx::query(
-                    r#"UPDATE isahl."zc_id_lifecycle_r_primary-status"
-                       SET ref_right = $1, updated_at = NOW()
-                       WHERE ref_left = $2 AND deleted_at IS NULL"#,
-                )
-                .bind(status_id)
-                .bind(approval_id)
-                .execute(&mut *tx)
-                .await
-            }
-            Some((_, false)) => {
-                sqlx::query(
-                    r#"UPDATE isahl."zc_id_lifecycle_r_primary-status"
-                       SET ref_right = $1, deleted_at = NULL, updated_at = NOW()
-                       WHERE ref_left = $2 AND deleted_at IS NOT NULL"#,
-                )
-                .bind(status_id)
-                .bind(approval_id)
-                .execute(&mut *tx)
-                .await
-            }
-            None => sqlx::query(
-                r#"INSERT INTO isahl."zc_id_lifecycle_r_primary-status" (id, ref_left, ref_right)
-                       VALUES (isahl.gen_next_uid(260), $1, $2)"#,
-            )
-            .bind(approval_id)
-            .bind(status_id)
-            .execute(&mut *tx)
-            .await,
-        };
+        // 主状态写唯一实现（restore-aware）：活跃/软删/无行三态统一由 upsert 处理
+        let r = crud::audit_outbox::upsert_primary_status_tx(&mut tx, approval_id, status_id, None)
+            .await
+            .map(|_| ());
 
         if let Err(e) = r {
             let _ = tx.rollback().await;

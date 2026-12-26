@@ -19,6 +19,7 @@ use super::publish::validate_graph;
 pub async fn validate_flow(
     pool: web::Data<sqlx::PgPool>,
     body: web::Json<Value>,
+    catalog: Option<web::Data<crate::operation_contract::OperationCatalog>>,
 ) -> Result<HttpResponse, AliothError> {
     let parsed = body.into_inner();
     let (nodes, edges) = validate_graph(&parsed)?;
@@ -35,7 +36,22 @@ pub async fn validate_flow(
             None
         }
     };
-    let report = crate::scan::scan_graph(nodes, edges, conn.as_deref_mut()).await;
+    let mut report = crate::scan::scan_graph(nodes, edges, conn.as_deref_mut()).await;
+    report.errors.splice(
+        0..0,
+        crate::operation_contract::validate_operation_bindings(
+            nodes,
+            catalog.as_ref().map(|c| c.as_ref()),
+        ),
+    );
+    // 节点视图配置（formRef/pageRef）与操作契约同判据：发布前即可定位悬空引用与非法描述符。
+    let (_view_snapshot, view_findings) = crate::view_config::resolve_views(
+        pool.get_ref(),
+        nodes,
+        catalog.as_ref().map(|c| c.as_ref()),
+    )
+    .await;
+    report.errors.splice(0..0, view_findings);
 
     if !report.errors.is_empty() {
         let first = &report.errors[0];

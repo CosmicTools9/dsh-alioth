@@ -1,0 +1,24 @@
+# AppAgent TraceEvent 变体登记表
+# 格式: 每行一个 <VariantName>（# 开头为注释）
+# 纪律（openspec spec appagent-trace::tool-intent-outcome-pairing / AGENTS.md env 四源同源）:
+#   事件变体是 retro / 运维视图 / e2e 断言的契约面 —— 新增变体 MUST 在同一变更内登记到本表，
+#   否则门禁 `check-appagent-observability` 判违规（防「实现加了事件而下游未登记」的静默丢失）。
+#   变体退役时同步移除本表行（脚本对「登记表有而代码无」给提示不阻断）。
+ModelRequest
+ModelResponse
+Heartbeat
+ToolCall
+Approval
+SkillStep
+StateTransition
+Error
+TurnStart
+TurnEnd
+ParallelBatch
+ParallelUnit
+CompletionNudge
+BudgetOverride
+AutoGateShadow
+ToolIntent
+ToolOutcome
+ToolCompleted

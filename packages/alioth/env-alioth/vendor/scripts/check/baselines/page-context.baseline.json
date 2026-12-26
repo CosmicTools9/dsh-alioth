@@ -1,5 +1,0 @@
-{
-  "version": "1.0.0",
-  "rule_reference": "docs/specs/FRONTEND_PAGE_CONTEXT_SPEC.md §2.1 — 页面级组件必须注册页面上下文（pageContextModule.register）。存量未注册页面登记，只减不增。",
-  "violations": []
-}

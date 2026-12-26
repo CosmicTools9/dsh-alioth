@@ -31,22 +31,21 @@ async fn open_test_pool() -> Option<PgPool> {
 
 async fn cleanup(pool: &PgPool) {
     for rt in [RT, "*", "zz-wild-other"] {
-        let _ = sqlx::query(
-            "DELETE FROM isahl_auth.ngac_association a USING isahl_auth.ngac_object_attribute oa \
-             WHERE a.fk_object_attribute = oa.id AND oa.resource_type = $1",
-        )
-        .bind(rt)
-        .execute(pool)
-        .await;
         let _ =
-            sqlx::query("DELETE FROM isahl_auth.ngac_object_attribute WHERE resource_type = $1")
-                .bind(rt)
-                .execute(pool)
-                .await;
+            ::common::testing::cleanup_exec!(pool,
+        "DELETE FROM isahl_auth.ngac_association a USING isahl_auth.ngac_object_attribute oa \
+                 WHERE a.fk_object_attribute = oa.id AND oa.resource_type = $1",
+        rt);
+        let _ = ::common::testing::cleanup_exec!(
+            pool,
+            "DELETE FROM isahl_auth.ngac_object_attribute WHERE resource_type = $1",
+            rt
+        );
     }
-    let _ = sqlx::query("DELETE FROM isahl_auth.ngac_user_attribute WHERE o_name LIKE 'zz-wild%'")
-        .execute(pool)
-        .await;
+    let _ = ::common::testing::cleanup_exec!(
+        pool,
+        "DELETE FROM isahl_auth.ngac_user_attribute WHERE o_name LIKE 'zz-wild%'"
+    );
 }
 
 #[tokio::test]

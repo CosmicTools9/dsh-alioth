@@ -5,8 +5,9 @@
 
 use actix_web::{web, HttpRequest, HttpResponse};
 use common::search::like_pattern;
+use common::sql_dispatch::{DynamicSql, SqlPart, StaticSql};
 use serde::{Deserialize, Serialize};
-use sqlx::{AssertSqlSafe, PgPool};
+use sqlx::PgPool;
 
 use crate::ngac::pip::PostgresPip;
 
@@ -164,7 +165,8 @@ pub async fn list_user_attributes(
 
     let attrs = sqlx::query_as::<_, UserAttributeResponse>(
         r#"
-        SELECT ua.id, ua.o_name, ua.fk_policy_class, ua.property->>'description' AS description, ua.created_at
+        SELECT ua.id, ua.o_name, ua.fk_policy_class, ua.property->>'description' AS description,
+               COALESCE(ua.ancestor_ids, '{}') AS ancestor_ids, ua.created_at
         FROM isahl_auth.ngac_user_attribute ua
         JOIN isahl_auth.ngac_user_rr_attribute ur ON ua.id = ur.fk_user_attribute
         WHERE ur.fk_user = $1
@@ -524,6 +526,63 @@ pub async fn bind_user_attribute(
         }
     };
     let result: sqlx::Result<Option<i64>> = async {
+        // 先锁行判定现有绑定状态：唯一键覆盖软删行，`ON CONFLICT DO NOTHING`
+        // 无法区分「有效绑定已存在」与「仅软删行存在」（后者必须恢复而非静默 already_bound）。
+        let existing: Option<(i64, bool)> = sqlx::query_as(
+            "SELECT id, (deleted_at IS NOT NULL) FROM isahl_auth.ngac_user_rr_attribute \
+             WHERE fk_user = $1 AND fk_user_attribute = $2 FOR UPDATE",
+        )
+        .bind(user_id_param)
+        .bind(body.fk_user_attribute)
+        .fetch_optional(&mut *tx)
+        .await?;
+        if let Some((binding_id, is_deleted)) = existing {
+            if !is_deleted {
+                // 有效绑定已存在：幂等无变更、零审计
+                return sqlx::Result::Ok(None);
+            }
+            // 软删行重绑：恢复同一行并写 update 双镜像审计
+            let old_values = crate::ngac::audit_writer::user_rr_mirror_tx(
+                &mut tx,
+                user_id_param,
+                body.fk_user_attribute,
+            )
+            .await?;
+            let r = sqlx::query(
+                "UPDATE isahl_auth.ngac_user_rr_attribute \
+                 SET deleted_at = NULL, updated_at = NOW(), updated_by_id = $2 \
+                 WHERE id = $1 AND deleted_at IS NOT NULL",
+            )
+            .bind(binding_id)
+            .bind(admin_id)
+            .execute(&mut *tx)
+            .await?;
+            if r.rows_affected() == 0 {
+                return sqlx::Result::Ok(None);
+            }
+            let new_values = crate::ngac::audit_writer::user_rr_mirror_tx(
+                &mut tx,
+                user_id_param,
+                body.fk_user_attribute,
+            )
+            .await?;
+            crate::ngac::audit_writer::write_audit_tx(
+                &mut tx,
+                &crate::ngac::audit_writer::AuditRecord {
+                    action: "update",
+                    entity_type: "user_assignment",
+                    entity_id: binding_id,
+                    old_values,
+                    new_values,
+                    actor: admin_id,
+                    session_id,
+                    ip_address: ip,
+                },
+            )
+            .await?;
+            tx.commit().await?;
+            return sqlx::Result::Ok(Some(binding_id));
+        }
         let r = sqlx::query_as::<_, (i64,)>(
             r#"
             INSERT INTO isahl_auth.ngac_user_rr_attribute (fk_user, fk_user_attribute, created_by_id)
@@ -1283,11 +1342,18 @@ pub async fn list_associations(
     let offset = query.offset.unwrap_or(0).max(0);
     let q = query.q.as_deref().unwrap_or("").trim();
     let like = like_pattern(q);
-    let sql = format!(
+    let sql = match DynamicSql::build(
         "{} WHERE a.deleted_at IS NULL AND ($1 = '' OR ua.o_name ILIKE $2 OR oa.o_name ILIKE $2) ORDER BY a.created_at DESC LIMIT $3 OFFSET $4",
-        ASSOCIATION_SELECT
-    );
-    let rows = sqlx::query_as::<_, AssociationResponse>(AssertSqlSafe(sql.as_str()))
+        &[SqlPart::Static(StaticSql::new(ASSOCIATION_SELECT))],
+    ) {
+        Ok(s) => s,
+        Err(e) => {
+            log::error!("list_associations: sql build error: {}", e);
+            return HttpResponse::InternalServerError()
+                .json(serde_json::json!({"error": "Failed to list associations"}));
+        }
+    };
+    let rows = sqlx::query_as::<_, AssociationResponse>(sql.sql_safe())
         .bind(q)
         .bind(&like)
         .bind(limit)
@@ -1766,11 +1832,18 @@ pub async fn list_prohibitions(
     let offset = query.offset.unwrap_or(0).max(0);
     let q = query.q.as_deref().unwrap_or("").trim();
     let like = like_pattern(q);
-    let sql = format!(
+    let sql = match DynamicSql::build(
         "{} WHERE p.deleted_at IS NULL AND ($1 = '' OR ua.o_name ILIKE $2 OR oa.o_name ILIKE $2) ORDER BY p.created_at DESC LIMIT $3 OFFSET $4",
-        PROHIBITION_SELECT
-    );
-    let rows = sqlx::query_as::<_, ProhibitionResponse>(AssertSqlSafe(sql.as_str()))
+        &[SqlPart::Static(StaticSql::new(PROHIBITION_SELECT))],
+    ) {
+        Ok(s) => s,
+        Err(e) => {
+            log::error!("list_prohibitions: sql build error: {}", e);
+            return HttpResponse::InternalServerError()
+                .json(serde_json::json!({"error": "Failed to list prohibitions"}));
+        }
+    };
+    let rows = sqlx::query_as::<_, ProhibitionResponse>(sql.sql_safe())
         .bind(q)
         .bind(&like)
         .bind(limit)
@@ -2268,17 +2341,25 @@ pub async fn get_audit_log(
     "#;
 
     // where_clause 为上方硬编码字面量（占位符恒 $1..$5），无用户输入拼接
-    let total: Result<i64, _> = sqlx::query_scalar(AssertSqlSafe(format!(
+    let count_sql = match DynamicSql::build(
         "SELECT COUNT(*) FROM isahl_auth.ngac_policy_audit_log l {}",
-        where_clause
-    )))
-    .bind(&query.entity_type)
-    .bind(&query.action)
-    .bind(query.actor)
-    .bind(query.from)
-    .bind(query.to)
-    .fetch_one(pool.get_ref())
-    .await;
+        &[SqlPart::Static(StaticSql::new(where_clause))],
+    ) {
+        Ok(sql) => sql,
+        Err(e) => {
+            log::error!("get_audit_log count sql build error: {}", e);
+            return HttpResponse::InternalServerError()
+                .json(serde_json::json!({"error": "Failed to load audit log"}));
+        }
+    };
+    let total: Result<i64, _> = sqlx::query_scalar(count_sql.sql_safe())
+        .bind(&query.entity_type)
+        .bind(&query.action)
+        .bind(query.actor)
+        .bind(query.from)
+        .bind(query.to)
+        .fetch_one(pool.get_ref())
+        .await;
 
     let total = match total {
         Ok(t) => t,
@@ -2307,7 +2388,7 @@ pub async fn get_audit_log(
         created_at: chrono::DateTime<chrono::Utc>,
     }
 
-    let rows = sqlx::query_as::<_, AuditLogRow>(AssertSqlSafe(format!(
+    let rows_sql = match DynamicSql::build(
         r#"
         SELECT l.id, l.action, l.entity_type, l.entity_id, l.old_values, l.new_values,
                l.fk_user, u.username AS actor_username, l.session_id, l.ip_address::text AS ip_address, l.created_at
@@ -2317,17 +2398,25 @@ pub async fn get_audit_log(
         ORDER BY l.created_at DESC, l.id DESC
         LIMIT $6 OFFSET $7
         "#,
-        where_clause
-    )))
-    .bind(&query.entity_type)
-    .bind(&query.action)
-    .bind(query.actor)
-    .bind(query.from)
-    .bind(query.to)
-    .bind(limit)
-    .bind(offset)
-    .fetch_all(pool.get_ref())
-    .await;
+        &[SqlPart::Static(StaticSql::new(where_clause))],
+    ) {
+        Ok(sql) => sql,
+        Err(e) => {
+            log::error!("get_audit_log rows sql build error: {}", e);
+            return HttpResponse::InternalServerError()
+                .json(serde_json::json!({"error": "Failed to load audit log"}));
+        }
+    };
+    let rows = sqlx::query_as::<_, AuditLogRow>(rows_sql.sql_safe())
+        .bind(&query.entity_type)
+        .bind(&query.action)
+        .bind(query.actor)
+        .bind(query.from)
+        .bind(query.to)
+        .bind(limit)
+        .bind(offset)
+        .fetch_all(pool.get_ref())
+        .await;
 
     match rows {
         Ok(rows) => HttpResponse::Ok().json(serde_json::json!({

@@ -105,7 +105,7 @@ async fn analyze(
         }
     };
 
-    // LLM 接入点（turn seam 单入口：approval::llm_assist 单实现；不可用 fail-closed）
+    // LLM 接入点（turn seam 单入口：llm::assist 单实现；不可用 fail-closed）
     let service = match turn::load_llm(pool.get_ref()).await {
         Ok(s) => s,
         Err(e) => {
@@ -144,11 +144,100 @@ async fn analyze(
     }
 }
 
+#[derive(Debug, Deserialize)]
+pub struct OcrRecognizeRequest {
+    pub image_base64: String,
+    #[serde(default)]
+    pub mime: Option<String>,
+    #[serde(default)]
+    pub image_no: Option<String>,
+    /// 业务单据类型（缺省 `invoice`；`/recognize` 支持发票与证件类型码；磅单/保单走各自专用端点）。
+    #[serde(default)]
+    pub document_type: Option<String>,
+}
+
+/// GET /ocr/status — 当前 OCR 路由（引擎/模型/设备/准确率）。
+async fn ocr_status(req: HttpRequest, pool: web::Data<PgPool>) -> HttpResponse {
+    if let Err(resp) = verify_service_key(&req) {
+        return *resp;
+    }
+    let client = match ocr::shared(pool.get_ref()).await {
+        Ok(client) => client,
+        Err(e) => return ocr_unavailable(e),
+    };
+    match client.status().await {
+        Ok(status) => HttpResponse::Ok().json(status),
+        Err(e) => ocr_unavailable(e),
+    }
+}
+
+/// POST /ocr/recognize — 图像识别（返回 OcrDocument，含 fields）。
+async fn ocr_recognize(
+    req: HttpRequest,
+    pool: web::Data<PgPool>,
+    body: web::Json<OcrRecognizeRequest>,
+) -> HttpResponse {
+    if let Err(resp) = verify_service_key(&req) {
+        return *resp;
+    }
+    if body.image_base64.len() > MAX_B64_BYTES {
+        return HttpResponse::BadRequest()
+            .json(serde_json::json!({ "code": "TOO_LARGE", "message": "图像超过 10MB 上限" }));
+    }
+    let bytes = match base64::engine::general_purpose::STANDARD.decode(body.image_base64.trim()) {
+        Ok(bytes) => bytes,
+        Err(e) => return HttpResponse::BadRequest().json(
+            serde_json::json!({ "code": "BAD_BASE64", "message": format!("base64 解码失败: {e}") }),
+        ),
+    };
+    if bytes.is_empty() {
+        return HttpResponse::BadRequest()
+            .json(serde_json::json!({ "code": "EMPTY_IMAGE", "message": "图像内容为空" }));
+    }
+    let client = match ocr::shared(pool.get_ref()).await {
+        Ok(client) => client,
+        Err(e) => return ocr_unavailable(e),
+    };
+    match client
+        .recognize_document(
+            &bytes,
+            body.mime.as_deref().unwrap_or("image/png"),
+            body.image_no.as_deref().unwrap_or(""),
+            body.document_type.as_deref().unwrap_or("invoice"),
+        )
+        .await
+    {
+        Ok(document) => HttpResponse::Ok().json(document),
+        Err(e) => ocr_unavailable(e),
+    }
+}
+
+/// POST /ocr/reload — 重读 `env_config` 并重新探测 sidecar。
+async fn ocr_reload(req: HttpRequest, pool: web::Data<PgPool>) -> HttpResponse {
+    if let Err(resp) = verify_service_key(&req) {
+        return *resp;
+    }
+    match ocr::reload_shared(pool.get_ref()).await {
+        Ok(_) => HttpResponse::Ok().json(serde_json::json!({ "ok": true })),
+        Err(e) => ocr_unavailable(e),
+    }
+}
+
+fn ocr_unavailable(error: common::AliothError) -> HttpResponse {
+    HttpResponse::ServiceUnavailable().json(serde_json::json!({
+        "code": "OCR_UNAVAILABLE",
+        "message": error.to_string(),
+    }))
+}
+
 pub fn configure_routes(cfg: &mut web::ServiceConfig) {
     cfg.service(
         web::scope("/service/doc-recognition")
             // base64 载荷放宽（actix 默认 2MB 会拒收常见扫描件；仅此子域生效）
             .app_data(web::JsonConfig::default().limit(MAX_B64_BYTES))
-            .service(web::resource("/analyze").route(web::post().to(analyze))),
+            .service(web::resource("/analyze").route(web::post().to(analyze)))
+            .service(web::resource("/ocr/status").route(web::get().to(ocr_status)))
+            .service(web::resource("/ocr/recognize").route(web::post().to(ocr_recognize)))
+            .service(web::resource("/ocr/reload").route(web::post().to(ocr_reload))),
     );
 }

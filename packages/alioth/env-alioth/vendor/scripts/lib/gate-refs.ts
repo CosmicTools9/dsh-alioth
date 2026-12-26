@@ -6,7 +6,7 @@
  * 为什么要有这一份：门禁声明面有三处——`scripts/pre/gates.ts` 的 `argv` / `coveredBy` 与
  * `scripts/pre/gate-inventory.txt`（迁移前 hook 的机械提取清单）——此前被四个消费者**各自**重新解析：
  *   · `scripts/pre/run-gates.ts` 的 `--audit` 只解析 **argv** 的存在性（`coveredBy` 与清单里的
- *     已删脚本静默通过：`check-db-pipeline-guard.ts` 即实测一例）；
+ *     已删脚本静默通过——实测一例即此类声明）；
  *   · `scripts/check/check-script-refs.ts` 的扫描面只有 `scripts/**.sh` + `.mise.toml` + hook 薄壳
  *     （看不见 `.ts` 门禁声明）；
  *   · `scripts/check/check-all-attribution.ts` 自带 `parseGateSeats`（文本正则解析 gates.ts argv）
@@ -15,7 +15,7 @@
  * 多份实现必然漂移（`scripts/` 前缀表、CHECKS 行文法、`${CHECK}` 模板各一份）⇒ 收敛到本模块：
  *   · `SCRIPT_REF_SOURCE` / `extractScriptRefs()` —— 声明面脚本路径的**唯一形状**；
  *   · `resolveScriptRefs()` —— argv ∪ coveredBy ∪ inventory 的引用清单 + 存在性 + 执行面归属 + 退役登记；
- *   · `parseChecks()` —— `scripts/check/check-all.sh` CHECKS 数组的唯一解析；
+ *   · `parseChecks()` —— 历史 T1 清单行文法的解析（生产已无消费者，保留供测试）；
  *   · `RETIRED_SCRIPT_REFS` —— 显式退役登记（唯一来源：登记即「允许缺失」，未登记缺失 = 硬失败）。
  *
  * 四个消费者（run-gates --audit / check-script-refs / check-all-attribution / check-gate-hygiene）
@@ -27,8 +27,7 @@
 import { existsSync, readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 
-import { GATES, type Gate } from "../pre/gates";
-import { renderCheckAllBash } from "../pre/registry-view";
+import { CHECK_ALL, GATES, type Gate } from "../pre/gates";
 
 // ── 唯一形状：声明面脚本路径 ────────────────────────────────
 
@@ -55,10 +54,10 @@ export function extractScriptRefs(text: string): string[] {
  * 未登记 ⇒ 缺失即硬失败（fail-closed，不许静默通过）；登记项在审计输出中显式列出（不得静默）。
  */
 export const RETIRED_SCRIPT_REFS: Readonly<Record<string, string>> = {
-  "scripts/check/check-db-pipeline-guard.ts":
-    "随 db_guard 机制退役（change remove-db-pipeline-guard）；其 safety-guard 行为段由 isahl-ddl-guard gate 承接",
   "scripts/check/check-age-drift.ts":
     "随 NGAC 侧 AGE 图投影退役（change retire-ngac-age-graph-projection）；判据对象 isahl_auth.age_ngac_projection_diff() 已无生产方，门禁恒绿 = 静默死角（无法检出任何真实缺陷）；后续归零由 ngac-unwired-registry gate 与 NGAC_SPEC §12 登记承担",
+  "scripts/check/check-dynamic-table-name.ts":
+    "器械终态退役（change retire-dynamic-table-name，用户 2026-10-12 裁决「最终要退役」）：实测可清偿债务 0（表位/列位分列），基线 328 条 100% 为规约明文允许的运行期来源站点 ⇒ 剩余产出只有行锚定漂移假阳性（近月 7 笔 --refresh-lines 重锚、新真站点 0；全树 --fail 当下 19 处基线外全部落在他会话在途脏面）。判据（可枚举者 MUST 编译期静态分发）保留在 proc-align 活规约，判定面转人工审查（spec-audit / code review）；MUST NOT 复活同名脚本（如需机械判定，按内容哈希键新建独立 change）",
 };
 
 // ── 声明面来源与执行面 ─────────────────────────────────────
@@ -69,7 +68,7 @@ export type RefSource = "argv" | "coveredBy" | "inventory";
 /**
  * 执行面归属：
  *   argv      —— 某 gate 的 argv 直接执行（真执行位）；
- *   aggregate —— 聚合执行面文件（check-all.sh CHECKS / repo-wide-gates / test-all / hook 薄壳）执行；
+ *   aggregate —— 聚合执行面文件（T1 清单 / repo-wide-gates / test-all / hook 薄壳）执行；
  *   manual    —— 仅 notify/hint 提示（人工通道；gate 显式输出，非静默）；
  *   none      —— 无任何归属（声明了却永不执行 = 静默死角，审计硬失败）。
  */
@@ -83,7 +82,6 @@ export type RefSeat = "argv" | "aggregate" | "manual" | "none";
  * 归属 = `aggregate`（否则成员从 gate argv 退出后成无执行位，`run-gates --audit` ③ 硬失败）。
  */
 export const AGGREGATE_FACE_FILES = [
-  "scripts/check/check-all.sh",
   "scripts/check/check-repo-wide-gates.sh",
   "scripts/test-all.sh",
   ".husky/pre-commit",
@@ -137,15 +135,14 @@ function aggregateFaceText(root: string): string {
 }
 
 /**
- * 聚合执行面的**判定文本**（含 `check-all.sh` 的派生清单）。
+ * 聚合执行面的**判定文本**（含 T1 清单的脚本面）。
  *
- * `check-all.sh` 自 change `unify-gate-registration` 起不再内嵌 `declare -a CHECKS`——
- * 清单唯一真源 = `scripts/pre/gates.ts` 的 `CHECK_ALL`，由 `registry-view.ts` 派生。故这里
- * MUST 消费**派生文本**（`renderCheckAllBash()`），否则 check-all 承载的脚本会失去 `aggregate`
- * 执行位归属（`check-script-refs` 与 `run-gates --audit` 会据此转红）。
+ * 清单唯一真源 = `scripts/pre/gates.ts` 的 `CHECK_ALL`（change unify-check-execution-surface
+ * 起由 `run-gates.ts t1` 直接消费）。这里直接取 `CHECK_ALL` 的脚本路径，否则 T1 承载的脚本
+ * 会失去 `aggregate` 执行位归属（`check-script-refs` 与 `run-gates --audit` 会据此转红）。
  */
 function aggregateFaceJudgementText(root: string): string {
-  return `${aggregateFaceText(root)}\n${renderCheckAllBash()}`;
+  return `${aggregateFaceText(root)}\n${CHECK_ALL.map((item) => item.script).join("\n")}`;
 }
 
 /**
@@ -248,7 +245,7 @@ export function gateArgvRefsById(
   return out;
 }
 
-// ── check-all.sh CHECKS 的唯一解析 ──────────────────────────
+// ── T1 清单 的唯一解析 ──────────────────────────
 
 export interface CheckEntry {
   name: string;
@@ -261,7 +258,7 @@ export interface CheckEntry {
 }
 
 /**
- * 解析 `check-all.sh` 的 CHECKS 条目（`name|level|cmd|script|args…`）。
+ * 解析历史 CHECKS 行文法（`name|level|cmd|script|args…`）（`name|level|cmd|script|args…`）。
  * 优先取 `declare -a CHECKS=( … )` 块（块外不存在同形行时与全文解析等价），否则回退全文。
  */
 export function parseChecks(text: string): CheckEntry[] {
@@ -346,7 +343,7 @@ function selfTest(): number {
     const gate = mkGate({
       id: "retired",
       argv: [],
-      coveredBy: ["scripts/check/check-db-pipeline-guard.ts"],
+      coveredBy: ["scripts/check/check-age-drift.ts"],
     });
     const missing = missingScriptRefs({ gates: [gate], inventory: [] });
     const retired = retiredScriptRefs({ gates: [gate], inventory: [] });
@@ -370,7 +367,7 @@ function selfTest(): number {
       seatless.length === 1 && seatless[0]!.seat === "none",
     );
   }
-  // 正例：聚合执行面（check-all.sh CHECKS）认领 ⇒ aggregate，不判无执行位
+  // 正例：聚合执行面（T1 清单）认领 ⇒ aggregate，不判无执行位
   {
     const ref = resolveScriptRefs({
       gates: [],

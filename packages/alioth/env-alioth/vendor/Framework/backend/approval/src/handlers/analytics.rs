@@ -296,7 +296,138 @@ async fn exemplar_efficiency(pool: web::Data<PgPool>) -> Result<HttpResponse, Al
     Ok(HttpResponse::Ok().json(ApiResponse::success(result)))
 }
 
+/// KPI 聚合（server-side-kpi）：服务端全实例口径（非前端「本人已办」客户端计算）。
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct KpiSummary {
+    pub window_days: i64,
+    /// 窗口内终态实例数（吞吐）
+    pub throughput: i64,
+    /// 平均周期（小时；终态时间 = 最后意见行/桥行 created_at，与 node-durations 同口径）
+    pub avg_cycle_hours: f64,
+    /// SLA 达标率（已配置 SLA 实例口径；分母 = 窗口内有 SLA 配置的终态实例）
+    pub sla_configured_rate: f64,
+    /// 全实例口径达标率（SLA 未配置实例计入分母且不计达标——诚实降级展示）
+    pub overall_rate: f64,
+    /// 窗口内有 SLA 配置的终态实例数（slaConfiguredRate 分母）
+    pub sla_configured_total: i64,
+    /// 窗口内 SLA 达标实例数（分子）
+    pub sla_met_total: i64,
+    pub trend: Vec<KpiTrendPoint>,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct KpiTrendPoint {
+    /// 日桶（yyyy-MM-dd，UTC）
+    pub date: String,
+    pub completed: i64,
+    pub approved: i64,
+    pub rejected: i64,
+}
+
+/// GET /analytics/kpi?window=30（窗口天数，默认 30、上限 365）
+async fn kpi(
+    pool: web::Data<PgPool>,
+    query: web::Query<std::collections::HashMap<String, String>>,
+) -> Result<HttpResponse, AliothError> {
+    let window_days: i64 = query
+        .get("window")
+        .and_then(|v| v.parse().ok())
+        .map(|d: i64| d.clamp(1, 365))
+        .unwrap_or(30);
+
+    // 终态集合 CTE + GROUPING SETS 单查询（日桶 + 总计行一次取回；编译期常量 SQL，
+    // 无运行期拼装——check-raw-sql-escape 口径）。终态时间 = GREATEST(最后意见行,
+    // 桥行) 时间戳（与 node-durations 的意见行口径一致）；SLA 小时 = 事件 qk_sla →
+    // duration.mark（与 sla_timeout 同一解析链）。总计行 bucket 为 NULL。
+    const KPI_SQL: &str = r#"
+        WITH terminal AS (
+            SELECT i.id, i.created_at, s.code AS result,
+                   GREATEST(
+                       COALESCE((SELECT MAX(o.created_at) FROM isahl."zc_id_deta-opinion" o
+                                 WHERE o.fk_list = i.id AND o.deleted_at IS NULL), i.created_at),
+                       ls.created_at, COALESCE(ls.updated_at, ls.created_at)
+                   ) AS ended_at,
+                   sd.mark::float8 AS sla_hours
+            FROM isahl."zc_id_oper-approve" i
+            JOIN isahl."zc_id_lifecycle_r_primary-status" ls
+              ON ls.ref_left = i.id AND ls.deleted_at IS NULL
+            JOIN isahl."zc_id_stus-approve" s ON s.id = ls.ref_right
+            LEFT JOIN isahl.zc_id_operation_rr_event oe
+              ON oe.ref_left = i.id AND oe.deleted_at IS NULL
+            LEFT JOIN isahl."zc_id_even-approve" ev
+              ON ev.id = oe.ref_right AND ev.deleted_at IS NULL
+            LEFT JOIN isahl."zc_id_scal-duration" sd ON sd.id = ev.qk_sla
+            WHERE i.deleted_at IS NULL AND i.tpl_id IS NOT NULL
+              AND s.code IN ('approved', 'rejected', 'withdrawn', 'cancelled', 'abstained')
+              AND GREATEST(
+                      COALESCE((SELECT MAX(o.created_at) FROM isahl."zc_id_deta-opinion" o
+                                WHERE o.fk_list = i.id AND o.deleted_at IS NULL), i.created_at),
+                      ls.created_at, COALESCE(ls.updated_at, ls.created_at)
+                  ) >= NOW() - ($1 || ' days')::interval
+        )
+        SELECT to_char(date_trunc('day', ended_at), 'YYYY-MM-DD') AS bucket,
+               COUNT(*)::bigint AS total,
+               COUNT(*) FILTER (WHERE result = 'approved')::bigint AS approved,
+               COUNT(*) FILTER (WHERE result = 'rejected')::bigint AS rejected,
+               COUNT(*) FILTER (WHERE sla_hours IS NOT NULL)::bigint AS with_sla,
+               SUM(CASE WHEN sla_hours IS NOT NULL
+                        AND EXTRACT(EPOCH FROM (ended_at - created_at)) / 3600.0 <= sla_hours
+                   THEN 1 ELSE 0 END)::bigint AS met,
+               (AVG(EXTRACT(EPOCH FROM (ended_at - created_at)) / 3600.0)
+                   FILTER (WHERE ended_at > created_at))::float8 AS avg_cycle_hours
+        FROM terminal
+        GROUP BY GROUPING SETS ((date_trunc('day', ended_at)), ())
+        ORDER BY bucket NULLS LAST"#;
+
+    let rows = sqlx::query_as::<_, (Option<String>, i64, i64, i64, i64, i64, Option<f64>)>(KPI_SQL)
+        .bind(window_days.to_string())
+        .fetch_all(&**pool)
+        .await
+        .map_err(AliothError::from)?;
+
+    // 拆分：bucket NULL 行 = 全窗总计；其余 = 趋势日桶
+    let mut trend = Vec::new();
+    let mut agg: Option<(i64, i64, i64, f64)> = None;
+    for r in rows {
+        match r.0 {
+            Some(date) => trend.push(KpiTrendPoint {
+                date,
+                completed: r.1,
+                approved: r.2,
+                rejected: r.3,
+            }),
+            None => {
+                agg = Some((r.1, r.4, r.5, r.6.unwrap_or(0.0)));
+            }
+        }
+    }
+    let (total, with_sla, met, avg_cycle) = agg.unwrap_or((0, 0, 0, 0.0));
+    let round4 = |v: f64| (v * 10000.0).round() / 10000.0;
+
+    Ok(HttpResponse::Ok().json(ApiResponse::success(KpiSummary {
+        window_days,
+        throughput: total,
+        avg_cycle_hours: (avg_cycle * 100.0).round() / 100.0,
+        sla_configured_rate: round4(if with_sla > 0 {
+            met as f64 / with_sla as f64
+        } else {
+            0.0
+        }),
+        overall_rate: round4(if total > 0 {
+            met as f64 / total as f64
+        } else {
+            0.0
+        }),
+        sla_configured_total: with_sla,
+        sla_met_total: met,
+        trend,
+    })))
+}
+
 pub fn register(cfg: &mut web::ServiceConfig) {
+    cfg.route("/analytics/kpi", web::get().to(kpi));
     cfg.route("/analytics/node-durations", web::get().to(node_durations));
     cfg.route(
         "/analytics/approver-workloads",

@@ -68,7 +68,7 @@ export const DERIVED_FAMILIES: readonly DerivedFamily[] = [
     probe: "scripts/check/check-i18n-key-type-integrity.ts",
     source: "各前端包 src/locales/zh-CN.json（i18n 字典真源）",
     derived:
-      "同包 src/types/i18n-keys.ts（生成物，scripts/gen-module-i18n-keys.ts 唯一通道）",
+      "同包 src/api/i18n-keys.ts（模块前端）或 src/types/i18n-keys.ts（其余包）（生成物，scripts/gen-module-i18n-keys.ts 唯一通道）",
     argvByContext: { staged: ["--cached", "--fail"], full: ["--fail"] },
     baseline: null,
     stage: "commit",
@@ -80,7 +80,7 @@ export const DERIVED_FAMILIES: readonly DerivedFamily[] = [
     source:
       "Framework/frontend/config/vite/*.ts（tsc 真源）+ 各平面包 exports 面",
     derived:
-      "Framework/frontend/config/vite/{index,singletons}.{js,d.ts}（入库 tsc 产物）+ 各包 dev-face 解析",
+      "Framework/frontend/config/vite/{index,singletons,compiler}.{js,d.ts}（入库 tsc 产物）+ 各包 dev-face 解析",
     argvByContext: { staged: ["--fail"], full: ["--fail"] },
     baseline: null,
     stage: "commit",
@@ -110,7 +110,7 @@ export const DERIVED_FAMILIES: readonly DerivedFamily[] = [
     baseline: null,
     stage: "push",
     nsOwnedContent: true,
-    note: "App 壳 Tab 表（TAB_IDS/MODULE_TABS/DEFAULT_TAB）MUST 派生自 app.json（已接入后漂移/缺失 ⇒ 阻断；未迁移 App = INFO）——`--ns` 缺省 = 全部挂载 ns",
+    note: "App 壳 Tab 表（TAB_IDS/MODULE_TABS/DEFAULT_TAB）MUST 派生自 app.json（已接入后漂移/缺失 ⇒ 阻断；未迁移 App = INFO）——判定范围跟随调用方所在仓（ns 仓 = 本 ns / 平台仓 = 全部已挂载 ns；探针经 --repo-root 显式转交，change fix-app-shell-tabs-drift-probe-scope）",
   },
   {
     id: "module-dist-freshness",
@@ -159,6 +159,41 @@ export const DERIVED_FAMILIES: readonly DerivedFamily[] = [
     note: "逐字节一致性；DB 依赖由 gate needsDb 承接（生成器无法运行 ⇒ 跳过并告警；漂移/缺失 ⇒ 红）",
   },
   {
+    id: "semantic-index",
+    probe: "scripts/check/check-semantic-index.ts",
+    source:
+      "isahl_meta.meta_field_semantics（approved+effective）⇄ meta_business_terms ⇄ meta_fields.config->enum_values（生成器 scripts/generate-semantic-index.ts）",
+    derived:
+      "Framework/backend/crud/semantic-index.tsv（crud/build.rs 编译期输入，ai-agent query_schema 语义投影）",
+    argvByContext: { staged: [], full: [] },
+    baseline: null,
+    stage: "commit",
+    note: "逐字节一致性；DB 依赖由 gate needsDb 承接（生成器无法运行 ⇒ 跳过并告警；漂移/缺失 ⇒ 红）。不接共享通过态缓存（gate-db-digest）——生成器读面不在既有 DIGEST_SQL 键面，接入前 MUST 先扩键",
+  },
+  {
+    id: "ontology-guidance",
+    probe: "scripts/check/check-ontology-guidance.ts",
+    source:
+      "isahl_meta.meta_collections（type=table / schema=isahl；config.category / depth / inherits；生成器 scripts/generate-ontology-guidance.ts）",
+    derived:
+      "Framework/backend/crud/ontology-guidance.tsv（crud/build.rs 编译期输入；EmpAgent / AppAgent 本体指南 + 围栏与机械门禁短语）",
+    argvByContext: { staged: ["--fail"], full: ["--fail"] },
+    baseline: null,
+    stage: "commit",
+    note: "逐字节一致性；DB 依赖由 gate needsDb 承接（DB 不可用/ns 库无 isahl_meta ⇒ 跳过并告警；漂移/缺失/结构违例 ⇒ 红）",
+  },
+  {
+    id: "metric-index",
+    probe: "scripts/check/check-metric-index.ts",
+    source: "isahl_meta.meta_metrics（enabled-only；生成器 scripts/generate-metric-index.ts）",
+    derived:
+      "Framework/backend/crud/metric-index.tsv（crud/build.rs 编译期输入，ai-agent query_metric Tier 1 匹配与执行面）",
+    argvByContext: { staged: [], full: [] },
+    baseline: null,
+    stage: "commit",
+    note: "逐字节一致性；DB 依赖由 gate needsDb 承接（生成器无法运行 ⇒ 跳过并告警；漂移/缺失 ⇒ 红；无已发布指标 = 生成器 fail-loud = 红）。不接共享通过态缓存（gate-db-digest）——读面 meta_metrics 不在既有键面，接入前 MUST 先扩键",
+  },
+  {
     id: "check-derived-copies",
     probe: "scripts/check/check-derived-copies.ts",
     source: "平台单源（scripts/lib/derived-copies.ts 登记的各派生族单源面）",
@@ -196,12 +231,38 @@ export const DERIVED_FAMILIES: readonly DerivedFamily[] = [
   {
     id: "openapi-doc-drift",
     probe: "scripts/check/check-openapi-doc-drift.ts",
-    source: "生成器脚本 scripts/lib/openapi-doc.ts（与 CLI 同 import）",
+    source:
+      "抽取/组装 scripts/lib/openapi-doc.ts（与 CLI 同 import）+ 序列化 alioth-gen canonical renderer（`alioth openapi-render`）",
     derived: "Pre-Proc/{ns}/openapi.json（发布包文档产物）",
     argvByContext: { staged: ["--fail"], full: ["--fail"] },
     baseline: null,
     stage: "commit",
-    note: "产物缺失/陈旧/重生成失败 ⇒ 红（fail-closed）；ns 面双档位由 gate-kit.nsScopes 枚举",
+    note: "产物缺失/陈旧/重生成失败 ⇒ 红（fail-closed）；ns 面双档位由 gate-kit.nsScopes 枚举；序列化经渲染器二进制 `.tmp/alioth-bin/alioth`（平台仓 `bun scripts/openapi-render-build.ts` 构建；ns 档 REPO_ROOT 经 realpath 解析平台根）",
+  },
+  {
+    id: "agent-frame-contract",
+    probe: "scripts/check/check-agent-protocol-contract.ts",
+    source:
+      "Rust `DialogEvent` 枚举 + 协议版本常量（Meta/backend/app-agent/src/{dialog_loop,protocol}.rs）",
+    derived:
+      "Meta/backend/app-agent/schema/dialog-event.schema.json + Meta/frontend/src/api/dialogEvents.generated.ts（生成物）",
+    argvByContext: { staged: ["--fail"], full: ["--fail"] },
+    baseline: null,
+    stage: "push",
+    note: "三面逐字节（Rust 枚举 → schema → 前端派生类型）；判据需 .tmp/appagent-bin/appagent-schema（bun scripts/appagent-schema-build.ts 构建，缺失即 fail-closed）",
+  },
+  {
+    id: "operation-contracts",
+    probe: "scripts/check/check-operation-contracts.ts",
+    source:
+      "Pre-Proc/{ns}/Sources/Apps/Services/<id>/service.json#services[] 操作声明（id/endpoint/handler/契约引用）",
+    derived:
+      "同目录 backend/generated/frontend/operations/contracts.json（alioth-gen operation-contracts 从 Rust DTO 生成）",
+    argvByContext: { staged: ["--fail"], full: ["--fail"] },
+    baseline: null,
+    stage: "commit",
+    nsOwnedContent: true,
+    note: "四轴 1:1（id / endpoint / handler / service）；字段级新鲜度 = 生成期（DTO 唯一读取面）；无 service 面的平台检出 = 0 输入",
   },
   {
     id: "openspec-index-drift",
@@ -249,7 +310,7 @@ export const DERIVED_FAMILIES: readonly DerivedFamily[] = [
     argvByContext: { staged: [], full: [] },
     baseline: null,
     stage: "push",
-    note: "warn 档（gate blocking:false；合并面 rt-gate 直调强制）；缺哈希/缺 SKILL = warn，漂移 rc1 恒（不依赖 --fail）",
+    note: "blocking 档（gate blocking:true；合并面 rt-gate 直调强制）；缺哈希/缺 SKILL = warn，hash/语义 drift rc1 恒（不依赖 --fail）",
   },
   {
     id: "context-fields-sync",
@@ -273,6 +334,77 @@ export const DERIVED_FAMILIES: readonly DerivedFamily[] = [
     stage: "push",
     note: "判据 = refresh-ns-registry.sh --check 逐字节比对；与 check-ports-conf / check-sso-mode-conf 的缓存⇔声明面 error 判据同源（本族只做台账收敛，自测由 bash lib 自检承接 ⇒ selfTest:false）",
     selfTest: false,
+  },
+  {
+    id: "component-catalog-manifest",
+    probe: "scripts/check/check-component-manifest.ts",
+    source:
+      "Framework/frontend/components/src/index.ts（barrel；组件基板唯一运行时导出面）",
+    derived:
+      "Framework/frontend/components/component-manifest.json + .agents/skills/alioth-design/references/component-index.md（确定性投影；--write 唯一再生成通道）",
+    argvByContext: { staged: ["--fail", "--staged"], full: ["--fail"] },
+    baseline: null,
+    stage: "commit",
+    note: "组件目录 manifest/dense 引用 MUST 与真源一致（零容忍无基线；change add-component-catalog-manifest，Astryx 借鉴 #1）",
+  },
+  {
+    id: "theme-targets-manifest",
+    probe: "scripts/check/check-theme-targets.ts",
+    source:
+      "Framework/frontend/components/src/theme-base.css（平台 token 真源；css-tree AST 提取）",
+    derived:
+      "Framework/frontend/components/theme-targets.json（theming targets 清单：name/layer/axis/scopes；--write 唯一再生成通道）",
+    argvByContext: { staged: ["--fail"], full: ["--fail"] },
+    baseline: null,
+    stage: "check-all",
+    note: "theming targets 清单 MUST 与真源一致（零容忍；政策单源 = scripts/lib/theme-targets.ts AXIS_POLICY。封闭轴越界判定在 check-module-theme-content X5（ns 面 ratchet），不属本族——change add-theme-targets-contract，Astryx 借鉴 #3）",
+  },
+  {
+    id: "theme-probe-coverage",
+    probe: "scripts/check/check-theme-probe.ts",
+    source:
+      "Framework/frontend/components/src/theme-base.css（经 scripts/lib/theme-targets.ts 提取 targets）",
+    derived:
+      "Framework/frontend/components/theme-probe.css（每 target 一条 var() 消费规则；运行时零导入——覆盖门禁 + 视觉回归 fixture 源；--write 唯一再生成通道）",
+    argvByContext: { staged: ["--fail"], full: ["--fail"] },
+    baseline: null,
+    stage: "check-all",
+    note: "theming targets 探针 MUST 全量覆盖（期望态天然 100%；Astryx theme-probe 对应物——change add-theme-probe-fixture）",
+  },
+  {
+    id: "design-tokens-export",
+    probe: "scripts/check/check-design-tokens.ts",
+    source:
+      "Framework/frontend/components/src/theme-base.css（平台 token 真源；css-tree AST 提取，核 = scripts/lib/design-tokens.ts）",
+    derived:
+      "Framework/frontend/components/tokens.json（W3C DTCG 导出：颜色 / 尺度 / 字体 / 阴影 / 动效；暗色组只含差异；--write 唯一再生成通道）",
+    argvByContext: { staged: ["--fail"], full: ["--fail"] },
+    baseline: null,
+    stage: "check-all",
+    note: "tokens.json MUST 与真源派生期望逐字节一致；同一 probe 一并钉定动效 token（DESIGN_MOTION_SPEC）/ 状态悬停档 / 浅底派生形态 / 第三方保留名（零容忍；change upgrade-design-token-substrate）",
+  },
+  {
+    id: "exchange-contract-types",
+    probe: "scripts/check/check-exchange-contract-types.ts",
+    source: "Framework/backend/runtime-contract/src/exchange.rs（Rust 交换契约单源）",
+    derived:
+      "Framework/backend/runtime-contract/schema/exchange-contract.schema.json + Framework/frontend/api/src/exchange-ontology.generated.ts（exchange-schema / gen-exchange-ontology-types 唯一通道）",
+    argvByContext: { staged: ["--fail"], full: ["--fail"] },
+    baseline: null,
+    stage: "push",
+    note: "三面逐字节（Rust 类型 → schema → TS）；needsDb=false（DB 不可用不跳过）；判据需 .tmp/exchange-bin/exchange-schema（bun scripts/exchange-schema-build.ts，缺失即 fail-closed）",
+  },
+  {
+    id: "exchange-model-snapshot",
+    probe: "scripts/check/check-exchange-model-snapshot.ts",
+    source:
+      "发布模型事实（isahl_meta.meta_collections / meta_fields）+ Framework/backend/crud/{relation-index,semantic-index}.tsv（生成器 scripts/generate-exchange-model-snapshot.ts）",
+    derived:
+      "Framework/backend/runtime-contract/exchange-model-snapshot.json（ModelSnapshot 组合投影，供交换契约消费）",
+    argvByContext: { staged: ["--fail"], full: ["--fail"] },
+    baseline: null,
+    stage: "commit",
+    note: "逐字节一致性；判定 MUST 带 --fail（probe 无 --fail 时只报告不退出非零 ⇒ dispatcher 聚合假绿）；DB 依赖由 gate needsDb 承接（生成器无法运行 ⇒ 跳过告警；fail-loud/漂移/缺失 ⇒ 红）；语义只取 semantic-index 的 approved+effective 投影，禁回读/第二过滤",
   },
 ];
 

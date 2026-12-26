@@ -21,6 +21,7 @@
 //! `ToolStreamEvent` 的别名（change `retire-tool-passthrough`）。
 
 use async_trait::async_trait;
+use common::sql_dispatch::{DynamicSql, Ident, SqlPart};
 use serde_json::{json, Value};
 use sqlx::PgPool;
 use std::collections::HashMap;
@@ -29,7 +30,7 @@ use std::sync::Arc;
 use ai_agent::agents::tool_orchestrator::{
     ActionHandler, DbToolAdapter, ToolExecutionPort, ToolRunResult,
 };
-use ai_agent::tools::action_catalogue::{ActionCatalogue, ActionDispatch};
+use ai_agent::tools::action_catalogue::ActionCatalogue;
 use ai_agent::tools::form_contract::FormContract;
 use ai_agent::tools::registry::ToolRegistry;
 use ai_agent::tools::{ToolCall, ToolContext, ToolResult};
@@ -144,8 +145,11 @@ impl GatewayActionHandler {
     /// HTTP 直接执行入口（orchestrator.execute_action 调用）：
     /// 与工具路径同实现，仅 ctx 由调用方构造（allowed_schemas 来自 agent 配置）。
     ///
-    /// 派发 MUST 按 id 查**动作目录**（单一真相源）——未知 id 显式失败
-    /// （`UNKNOWN_ACTION_TYPE`），执行体各自保留。MUST NOT 手写字符串 match。
+    /// 派发 MUST 按 id 查**动作目录**（声明单源 action-catalogue.json）——未知 id 显式失败
+    /// （`UNKNOWN_ACTION_TYPE`）。路由按声明的执行体绑定：`trigger_crud` = 通用实体推进
+    /// 执行体；`local:<fn>` = 平台本地执行体键（冻结面）。动作清单数据驱动（新增动作 =
+    /// 加声明实例，复用既有/通用执行体零 Rust）；本地执行体键解析 fail-closed
+    /// （`UNRESOLVED_EXECUTOR*`），MUST NOT 静默回落。
     pub async fn run_action(
         &self,
         action_type: &str,
@@ -155,20 +159,24 @@ impl GatewayActionHandler {
     ) -> Result<Value, String> {
         let spec = ActionCatalogue::get(action_type)
             .ok_or_else(|| format!("UNKNOWN_ACTION_TYPE: {}", action_type))?;
-        match spec.dispatch {
-            ActionDispatch::BatchApprove => self.batch_approve(target_ids, params, ctx).await,
-            ActionDispatch::SendNotification => {
-                self.send_notification(target_ids, params, ctx).await
-            }
-            ActionDispatch::StatusTransition => {
-                self.status_transition(target_ids, params, ctx).await
-            }
-            ActionDispatch::GenerateDocument => {
-                self.generate_document(target_ids, params, ctx).await
-            }
-            ActionDispatch::NgacOrgPolicyApply => self.ngac_org_policy_apply(params, ctx).await,
-            ActionDispatch::NgacStrategyApply => self.ngac_strategy_apply(params, ctx).await,
-            ActionDispatch::SystemConfigApply => self.system_config_apply(params, ctx).await,
+        match spec.executor.kind.as_str() {
+            "trigger_crud" => self.status_transition(target_ids, params, ctx).await,
+            "local" => match spec.executor.fn_key.as_deref() {
+                Some("batch_approve") => self.batch_approve(target_ids, params, ctx).await,
+                Some("send_notification") => self.send_notification(target_ids, params, ctx).await,
+                Some("generate_document") => self.generate_document(target_ids, params, ctx).await,
+                Some("ngac_org_policy_apply") => self.ngac_org_policy_apply(params, ctx).await,
+                Some("ngac_strategy_apply") => self.ngac_strategy_apply(params, ctx).await,
+                Some("system_config_apply") => self.system_config_apply(params, ctx).await,
+                other => Err(format!(
+                    "UNRESOLVED_EXECUTOR: {} -> local:{:?}",
+                    action_type, other
+                )),
+            },
+            other => Err(format!(
+                "UNRESOLVED_EXECUTOR_KIND: {} -> {}",
+                action_type, other
+            )),
         }
     }
 
@@ -364,14 +372,17 @@ impl GatewayActionHandler {
     }
 
     /// C8/D2.4：工具路径动作审计——成功 Permit / 失败 Deny + error；
-    /// metadata{action_type,target_count,confirmed:false}（工具路径无用户确认
-    /// 通道）；object_path=chat-sessions/{sid}/actions/agent_action:{type}。
+    /// metadata{action_type,target_ids,target_count,confirmed:false,linked_work?}
+    /// （工具路径无用户确认通道）；
+    /// object_path=chat-sessions/{sid}/actions/agent_action:{type}。
+    /// 目标标识与 durable 对象引用的归一/有界口径单源 = `super::super::linked_work`
+    /// （与 HTTP execute-action 路同一实现，MUST NOT 各写一份）。
     /// 无用户上下文（仅测试/内部）不记；await + 错误仅 telemetry 不阻断主链。
     async fn audit_execution(
         &self,
         ctx: &ToolContext,
         action_type: &str,
-        target_count: usize,
+        target_ids: &[i64],
         outcome: &Result<Value, String>,
     ) {
         use common::audit::{record_audit_event_with_metadata, Decision};
@@ -379,24 +390,33 @@ impl GatewayActionHandler {
             return;
         };
         let email = resolve_user_email(&self.pool, user_id).await;
-        let (decision, metadata) = match outcome {
-            Ok(_) => (
-                Decision::Permit,
-                serde_json::json!({
-                    "action_type": action_type,
-                    "target_count": target_count,
-                    "confirmed": false,
-                }),
-            ),
-            Err(e) => (
-                Decision::Deny,
-                serde_json::json!({
-                    "action_type": action_type,
-                    "target_count": target_count,
-                    "confirmed": false,
-                    "error": e,
-                }),
-            ),
+        // 归属引用：读径失败 ⇒ None + warn（审计载荷缺陷不阻断执行主链）
+        let linked_work =
+            super::super::linked_work::latest_declared_reference(&self.pool, ctx.session_id)
+                .await
+                .unwrap_or_else(|e| {
+                    common::telemetry::warn!("linked_work 归属读取失败（审计不携引用）: {}", e);
+                    None
+                });
+        let targets = super::super::linked_work::format_audit_targets(target_ids);
+        let mut metadata = serde_json::Map::new();
+        metadata.insert("action_type".to_string(), serde_json::json!(action_type));
+        for (key, value) in super::super::linked_work::target_ids_metadata(&targets) {
+            metadata.insert(key, value);
+        }
+        metadata.insert("confirmed".to_string(), serde_json::json!(false));
+        if let Some(reference) = &linked_work {
+            metadata.insert(
+                super::super::linked_work::STRUCTURED_KEY.to_string(),
+                reference.clone(),
+            );
+        }
+        let decision = match outcome {
+            Ok(_) => Decision::Permit,
+            Err(e) => {
+                metadata.insert("error".to_string(), serde_json::json!(e));
+                Decision::Deny
+            }
         };
         if let Err(e) = record_audit_event_with_metadata(
             &self.pool,
@@ -408,7 +428,7 @@ impl GatewayActionHandler {
             ),
             "chat_ai.action.execute",
             &decision,
-            metadata,
+            Value::Object(metadata),
         )
         .await
         {
@@ -555,16 +575,19 @@ impl GatewayActionHandler {
         let mut updated = 0u32;
         for &id in target_ids {
             // 旧记录（update_with_triggers 前置输入；含 deleted_at 行级守卫）
-            let old_sql = format!(
-                r#"SELECT to_jsonb(e) AS record FROM isahl."{}" AS e WHERE e.id = $1 AND e.deleted_at IS NULL"#,
-                table
-            );
-            let old_record: Option<(Value,)> =
-                sqlx::query_as(sqlx::AssertSqlSafe(old_sql.as_str()))
-                    .bind(id)
-                    .fetch_optional(&self.pool)
-                    .await
-                    .map_err(|e| format!("DB_ERROR: {}", e))?;
+            let table_ident =
+                Ident::parse(table).map_err(|e| format!("INVALID_PARAM: table name {}", e))?;
+            let old_sql = DynamicSql::build(
+                r#"SELECT to_jsonb(e) AS record FROM isahl.{} AS e WHERE e.id = $1 AND e.deleted_at IS NULL"#,
+                &[SqlPart::Ident(table_ident)],
+            )
+            // 模板为编译期常量、槽位数固定 ⇒ 装配失败不可达（错误经 Display 透传）
+            .map_err(|e| e.to_string())?;
+            let old_record: Option<(Value,)> = sqlx::query_as(old_sql.sql_safe())
+                .bind(id)
+                .fetch_optional(&self.pool)
+                .await
+                .map_err(|e| format!("DB_ERROR: {}", e))?;
             let Some((old_json,)) = old_record else {
                 return Err(format!("TARGET_NOT_FOUND: {} {} 不存在或已删除", table, id));
             };
@@ -660,7 +683,7 @@ impl ActionHandler for GatewayActionHandler {
         // C8/D2.4：工具路径真实执行审计（Explicit/High/Critical 已被 S1 门禁
         // 挡在 needs_confirmation 提案——能到 handler 的仅 None/Preview/Low
         // 直接执行；预览不经本方法故不记）。await + 错误仅 telemetry。
-        self.audit_execution(ctx, action_type, target_ids.len(), &outcome)
+        self.audit_execution(ctx, action_type, target_ids, &outcome)
             .await;
         outcome
     }
@@ -748,7 +771,17 @@ impl GatewayToolPort {
 #[async_trait]
 impl ToolExecutionPort for GatewayToolPort {
     fn list_tools(&self) -> Vec<ai_agent::agents::ToolDefinition> {
-        self.inner.list_tools()
+        let mut tools = self.inner.list_tools();
+        if self.tool_allowed("run_code") {
+            tools.push(Self::ptc_definition());
+        }
+        if self.tool_allowed("read_folder") {
+            tools.push(Self::folder_definition());
+        }
+        if self.tool_allowed("query_database") {
+            tools.push(Self::db_definition());
+        }
+        tools
     }
 
     async fn execute(
@@ -761,6 +794,59 @@ impl ToolExecutionPort for GatewayToolPort {
         // C3：所有出向 ToolResult（execute_action 与 DB 工具）统一经
         // cap_tool_result——output 序列化 >4000 字符截断 + 提示。exec Err
         //（<tool_error> 渲染路径）短小不进截断。
+        if call.name == "read_folder" {
+            let path = call
+                .arguments
+                .get("path")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string();
+            return self.execute_folder(call, &path, session_id, user_id).await;
+        }
+        if call.name == "query_database" {
+            let code = call
+                .arguments
+                .get("code")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string();
+            let query = call
+                .arguments
+                .get("query")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string();
+            return self
+                .execute_external_db(call, &code, &query, session_id, user_id)
+                .await;
+        }
+        if call.name == "http_get" {
+            let url = call
+                .arguments
+                .get("url")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string();
+            if url.starts_with("http://") || url.starts_with("https://") {
+                return self
+                    .execute_external_url(call, &url, session_id, user_id)
+                    .await;
+            }
+        }
+        if call.name == "run_code" {
+            if !self.tool_allowed(&call.name) {
+                return Ok(ToolResult {
+                    tool_call_id: call.id.clone(),
+                    name: call.name.clone(),
+                    success: false,
+                    output: Value::Null,
+                    error: Some("tool not allowed for agent".to_string()),
+                });
+            }
+            return self
+                .execute_run_code(call, session_id, user_id, allowed_schemas)
+                .await;
+        }
         let needs_handler =
             call.name == "execute_action" || ANALYSIS_TOOL_NAMES.contains(&call.name.as_str());
         let outcome = if needs_handler {
@@ -780,6 +866,7 @@ impl ToolExecutionPort for GatewayToolPort {
                     allowed_schemas: allowed_schemas.to_vec(),
                     action_handler: Some(self.handler.clone()),
                     form_contract: self.form_contract.clone(),
+                    web_tools: None,
                 };
                 let registry = ToolRegistry::new();
                 registry.execute(call, &ctx).await
@@ -790,6 +877,520 @@ impl ToolExecutionPort for GatewayToolPort {
                 .await
         };
         outcome.map(cap_tool_result)
+    }
+}
+
+// ============================================
+// PTC（run_code）—— 沙箱执行 + 宿主窄 RPC（change add-sandboxed-external-source-execution）
+// ============================================
+
+const PTC_MAX_TOOL_CALLS: u32 = 20;
+const PTC_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(120);
+const PTC_OUTPUT_CAP: usize = 16_000;
+
+/// PTC 嵌套工具闸：禁止递归 run_code；必须同时在白名单与已绑定集合内。
+fn nested_tool_allowed(name: &str, nested: &[String], allowed_names: &[String]) -> bool {
+    if name == "run_code" {
+        return false;
+    }
+    let allowed = allowed_names.is_empty() || allowed_names.iter().any(|n| n == name);
+    allowed && nested.iter().any(|n| n == name)
+}
+
+/// 投递 PTC 作业到 SES 并等待终态。
+async fn submit_ptc_job(code: &str, tools: &[String], rpc_socket: &str) -> Result<String, String> {
+    let spec = json!({
+        "kind": "ptc",
+        "source": {},
+        "program": code,
+        "tools": tools,
+        "limits": { "max_chars": PTC_OUTPUT_CAP, "timeout_ms": 120_000 }
+    });
+    submit_job(spec, Some(json!({ "socket": rpc_socket }))).await
+}
+
+/// 投递外源 URL 作业（一次性授权已在调用侧消费）。
+async fn submit_api_job(url: &str, grant_id: &str) -> Result<String, String> {
+    let spec = json!({
+        "kind": "api_url",
+        "source": { "url": url },
+        "grant_id": grant_id, // id-json-ok：grant_id 为字符串授权令牌
+        "limits": { "max_chars": PTC_OUTPUT_CAP, "timeout_ms": 30_000 }
+    });
+    submit_job(spec, None).await
+}
+
+/// 投递 folder 作业（审批已在调用侧消费）。
+async fn submit_folder_job(path: &str, approval_id: &str) -> Result<String, String> {
+    let spec = json!({
+        "kind": "folder",
+        "source": { "paths": [path] },
+        "approval_id": approval_id, // id-json-ok：approval_id 为字符串审批令牌
+        "limits": { "max_chars": PTC_OUTPUT_CAP, "timeout_ms": 30_000 }
+    });
+    submit_job(spec, None).await
+}
+
+/// 通用作业投递 + 轮询（返回 artifacts 首条文本）。
+async fn submit_job(spec: Value, rpc: Option<Value>) -> Result<String, String> {
+    let base =
+        std::env::var("SANDBOX_URL").unwrap_or_else(|_| "http://127.0.0.1:14748".to_string());
+    let body = match rpc {
+        Some(r) => json!({ "spec": spec, "rpc": r }),
+        None => json!({ "spec": spec }),
+    };
+    let client = reqwest::Client::new();
+    let mut req = client.post(format!("{base}/jobs")).json(&body);
+    if let Ok(t) = std::env::var("SANDBOX_TOKEN") {
+        if !t.is_empty() {
+            req = req.header("x-sandbox-token", t);
+        }
+    }
+    let resp = req
+        .send()
+        .await
+        .map_err(|e| format!("沙箱不可用（SANDBOX_UNAVAILABLE）：{e}"))?;
+    if !resp.status().is_success() {
+        let status = resp.status().as_u16();
+        let text = resp.text().await.unwrap_or_default();
+        return Err(format!(
+            "沙箱拒绝作业（HTTP {status}）：{}",
+            text.chars().take(300).collect::<String>()
+        ));
+    }
+    let created: Value = resp.json().await.map_err(|e| e.to_string())?;
+    let job_id = created
+        .get("job_id")
+        .and_then(|v| v.as_str())
+        .ok_or("作业响应缺 job_id")?
+        .to_string();
+    let deadline = std::time::Instant::now() + PTC_TIMEOUT + std::time::Duration::from_secs(15);
+    loop {
+        if std::time::Instant::now() > deadline {
+            return Err("执行超时（沙箱作业未在预算内完成）".into());
+        }
+        let mut poll = client.get(format!("{base}/jobs/{job_id}"));
+        if let Ok(t) = std::env::var("SANDBOX_TOKEN") {
+            if !t.is_empty() {
+                poll = poll.header("x-sandbox-token", t);
+            }
+        }
+        let got = poll
+            .send()
+            .await
+            .map_err(|e| format!("沙箱不可用（SANDBOX_UNAVAILABLE）：{e}"))?;
+        let value: Value = got.json().await.map_err(|e| e.to_string())?;
+        match value.get("status").and_then(|v| v.as_str()).unwrap_or("") {
+            "queued" | "running" => tokio::time::sleep(std::time::Duration::from_millis(100)).await,
+            "succeeded" => {
+                return Ok(value
+                    .get("result")
+                    .and_then(|r| r.get("artifacts"))
+                    .and_then(|a| a.as_array())
+                    .and_then(|a| a.first())
+                    .and_then(|x| x.get("text"))
+                    .and_then(|t| t.as_str())
+                    .unwrap_or("null")
+                    .to_string())
+            }
+            "failed" | "cancelled" => {
+                let msg = value
+                    .get("result")
+                    .and_then(|r| r.get("error"))
+                    .and_then(|e| e.get("message"))
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("沙箱作业失败");
+                return Err(msg.to_string());
+            }
+            other => return Err(format!("未知作业状态：{other}")),
+        }
+    }
+}
+
+impl GatewayToolPort {
+    async fn execute_external_url(
+        &self,
+        call: &ToolCall,
+        url: &str,
+        session_id: i64,
+        user_id: Option<i64>,
+    ) -> Result<ToolResult, String> {
+        let denied = |message: &str| ToolResult {
+            tool_call_id: call.id.clone(),
+            name: call.name.clone(),
+            success: false,
+            output: Value::Null,
+            error: Some(message.to_string()),
+        };
+        if !self.tool_allowed(&call.name) {
+            return Ok(denied("tool not allowed for agent"));
+        }
+        let Some(uid) = user_id else {
+            return Ok(denied(
+                "external_source_confirmation_required: 需登录用户确认外源访问",
+            ));
+        };
+        let grant = match crate::api::chat_sessions::external_source_grant::consume_for(
+            uid, session_id, "api_url", url,
+        ) {
+            Ok(Some(id)) => id,
+            Ok(None) => {
+                crate::api::chat_sessions::external_source_requests::record(
+                    uid, session_id, "api_url", url,
+                );
+                return Ok(denied(&format!(
+                    "external_source_confirmation_required: 请先在对话中确认访问 {url}"
+                )));
+            }
+            Err(e) => return Ok(denied(&format!("external_source_grant: {e}"))),
+        };
+        match submit_api_job(url, &grant).await {
+            Ok(text) => Ok(ToolResult {
+                tool_call_id: call.id.clone(),
+                name: call.name.clone(),
+                success: true,
+                output: Value::String(text),
+                error: None,
+            }),
+            Err(e) => Ok(ToolResult {
+                tool_call_id: call.id.clone(),
+                name: call.name.clone(),
+                success: false,
+                output: Value::Null,
+                error: Some(e),
+            }),
+        }
+    }
+
+    async fn execute_external_db(
+        &self,
+        call: &ToolCall,
+        code: &str,
+        query: &str,
+        session_id: i64,
+        user_id: Option<i64>,
+    ) -> Result<ToolResult, String> {
+        let denied = |message: &str| ToolResult {
+            tool_call_id: call.id.clone(),
+            name: call.name.clone(),
+            success: false,
+            output: Value::Null,
+            error: Some(message.to_string()),
+        };
+        if !self.tool_allowed(&call.name) {
+            return Ok(denied("tool not allowed for agent"));
+        }
+        if code.trim().is_empty() || query.trim().is_empty() {
+            return Ok(denied("query_database 需 code 与 query"));
+        }
+        let Some(uid) = user_id else {
+            return Ok(denied(
+                "external_source_confirmation_required: 需登录用户确认外源 DB 查询",
+            ));
+        };
+        let grant = match crate::api::chat_sessions::external_source_grant::consume_for(
+            uid, session_id, "db_url", code,
+        ) {
+            Ok(Some(id)) => id,
+            Ok(None) => {
+                crate::api::chat_sessions::external_source_requests::record(
+                    uid, session_id, "db_url", code,
+                );
+                return Ok(denied(&format!(
+                    "external_source_confirmation_required: 请先在对话中确认查询出向注册方 {code}"
+                )));
+            }
+            Err(e) => return Ok(denied(&format!("external_source_grant: {e}"))),
+        };
+        let _ = grant;
+        match crate::api::chat_sessions::external_source_db::run(&self.pool, code, query).await {
+            Ok(text) => Ok(ToolResult {
+                tool_call_id: call.id.clone(),
+                name: call.name.clone(),
+                success: true,
+                output: Value::String(text),
+                error: None,
+            }),
+            Err(e) => Ok(denied(&format!("DB_QUERY_FAILED: {e}"))),
+        }
+    }
+
+    fn db_definition() -> ai_agent::agents::ToolDefinition {
+        ai_agent::agents::ToolDefinition {
+            name: "query_database".to_string(),
+            description: "对**用户已确认**的出向注册方执行一条只读查询（人在回路）：\
+                DSN 由注册表解密后仅经宿主内存传给沙箱；同一次确认仅可使用一次。"
+                .to_string(),
+            parameters: json!({
+                "type": "object",
+                "properties": {
+                    "code": { "type": "string", "description": "出向注册方 code" },
+                    "query": { "type": "string", "description": "单条 SELECT/WITH 查询" }
+                },
+                "required": ["code", "query"]
+            }),
+            execution_target: ai_agent::agents::ExecutionTarget::Backend,
+        }
+    }
+
+    fn folder_definition() -> ai_agent::agents::ToolDefinition {
+        ai_agent::agents::ToolDefinition {
+            name: "read_folder".to_string(),
+            description: "读取用户**已审批**的目录（人在回路）：需用户先在对话中批准该路径范围，\
+                同一次审批仅可使用一次。内容在沙箱容器内文本化，宿主不解析。"
+                .to_string(),
+            parameters: json!({
+                "type": "object",
+                "properties": { "path": { "type": "string", "description": "绝对目录路径" } },
+                "required": ["path"]
+            }),
+            execution_target: ai_agent::agents::ExecutionTarget::Backend,
+        }
+    }
+
+    async fn execute_folder(
+        &self,
+        call: &ToolCall,
+        path: &str,
+        session_id: i64,
+        user_id: Option<i64>,
+    ) -> Result<ToolResult, String> {
+        let denied = |message: &str| ToolResult {
+            tool_call_id: call.id.clone(),
+            name: call.name.clone(),
+            success: false,
+            output: Value::Null,
+            error: Some(message.to_string()),
+        };
+        if !self.tool_allowed(&call.name) {
+            return Ok(denied("tool not allowed for agent"));
+        }
+        let Some(uid) = user_id else {
+            return Ok(denied(
+                "folder_access_approval_required: 需登录用户批准目录访问",
+            ));
+        };
+        let approval = match crate::api::chat_sessions::folder_approval::consume_for_path(
+            uid, session_id, path,
+        ) {
+            Ok(Some(id)) => id,
+            Ok(None) => {
+                crate::api::chat_sessions::external_source_requests::record(
+                    uid, session_id, "folder", path,
+                );
+                return Ok(denied(&format!(
+                    "folder_access_approval_required: 请先批准目录范围 {path}"
+                )));
+            }
+            Err(e) => return Ok(denied(&format!("folder_approval: {e}"))),
+        };
+        match submit_folder_job(path, &approval).await {
+            Ok(text) => Ok(ToolResult {
+                tool_call_id: call.id.clone(),
+                name: call.name.clone(),
+                success: true,
+                output: Value::String(text),
+                error: None,
+            }),
+            Err(e) => Ok(ToolResult {
+                tool_call_id: call.id.clone(),
+                name: call.name.clone(),
+                success: false,
+                output: Value::Null,
+                error: Some(e),
+            }),
+        }
+    }
+
+    fn ptc_definition() -> ai_agent::agents::ToolDefinition {
+        ai_agent::agents::ToolDefinition {
+            name: "run_code".to_string(),
+            description: "执行一段 JS 程序（程序化工具调用）：程序内用 tools.call(name, args) \
+                完成多步操作，最后 tools.finish(result) 返回汇总。程序在**隔离沙箱容器**内执行\
+                （宿主不执行模型代码），工具调用经窄 RPC 回到宿主既有管线（gate/白名单/权限/审计）。"
+                .to_string(),
+            parameters: json!({
+                "type": "object",
+                "properties": { "code": { "type": "string", "description": "JS 程序体" } },
+                "required": ["code"]
+            }),
+            execution_target: ai_agent::agents::ExecutionTarget::Backend,
+        }
+    }
+
+    async fn execute_run_code(
+        &self,
+        call: &ToolCall,
+        session_id: i64,
+        user_id: Option<i64>,
+        allowed_schemas: &[String],
+    ) -> Result<ToolResult, String> {
+        let code = call
+            .arguments
+            .get("code")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string();
+        if code.trim().is_empty() {
+            return Ok(ToolResult {
+                tool_call_id: call.id.clone(),
+                name: call.name.clone(),
+                success: false,
+                output: Value::Null,
+                error: Some("缺 code".to_string()),
+            });
+        }
+        if code.chars().count() > PTC_OUTPUT_CAP {
+            return Ok(ToolResult {
+                tool_call_id: call.id.clone(),
+                name: call.name.clone(),
+                success: false,
+                output: Value::Null,
+                error: Some(format!("程序码超长（上限 {PTC_OUTPUT_CAP} 字符）")),
+            });
+        }
+
+        let socket_path =
+            std::env::temp_dir().join(format!("gw-ptc-{}.sock", uuid::Uuid::new_v4()));
+        let listener = tokio::net::UnixListener::bind(&socket_path)
+            .map_err(|e| format!("PTC 宿主 RPC 启动失败：{e}"))?;
+        let (tx, mut rx) =
+            tokio::sync::mpsc::unbounded_channel::<(Value, tokio::sync::oneshot::Sender<String>)>();
+        let stop = Arc::new(tokio::sync::Notify::new());
+        let server_stop = stop.clone();
+        let server = tokio::spawn(async move {
+            loop {
+                let accepted = tokio::select! {
+                    r = listener.accept() => r,
+                    _ = server_stop.notified() => return,
+                };
+                let Ok((mut sock, _)) = accepted else {
+                    return;
+                };
+                let tx = tx.clone();
+                tokio::spawn(async move {
+                    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+                    let mut reader = BufReader::new(&mut sock);
+                    let mut line = String::new();
+                    if reader.read_line(&mut line).await.unwrap_or(0) == 0 {
+                        return;
+                    }
+                    let reply = match serde_json::from_str::<Value>(line.trim()) {
+                        Ok(v) => {
+                            let (rtx, rrx) = tokio::sync::oneshot::channel();
+                            if tx.send((v, rtx)).is_err() {
+                                return;
+                            }
+                            rrx.await
+                                .unwrap_or_else(|_| json!({"error":"宿主已退出"}).to_string())
+                        }
+                        Err(e) => json!({"error": format!("RPC 请求非法：{e}")}).to_string(),
+                    };
+                    let _ = sock.write_all(format!("{reply}\n").as_bytes()).await;
+                });
+            }
+        });
+
+        let nested_tools: Vec<String> = self
+            .inner
+            .list_tools()
+            .into_iter()
+            .map(|t| t.name)
+            .filter(|n| n != "run_code" && self.tool_allowed(n))
+            .collect();
+        let socket_str = socket_path.to_string_lossy().to_string();
+        let job_tools = nested_tools.clone();
+        let code_for_job = code.clone();
+        let job =
+            tokio::spawn(
+                async move { submit_ptc_job(&code_for_job, &job_tools, &socket_str).await },
+            );
+
+        let deadline = std::time::Instant::now() + PTC_TIMEOUT + std::time::Duration::from_secs(15);
+        let mut tool_calls = 0u32;
+        let mut job = job;
+        let payload: Result<String, String> = loop {
+            tokio::select! {
+                done = &mut job => {
+                    break match done {
+                        Ok(Ok(p)) => Ok(p),
+                        Ok(Err(e)) => Err(e),
+                        Err(e) => Err(format!("PTC 作业任务失败：{e}")),
+                    };
+                }
+                req = rx.recv() => {
+                    let Some((value, reply_tx)) = req else { continue };
+                    let reply = match value.get("kind").and_then(|k| k.as_str()) {
+                        Some("tool") => {
+                            let name = value.get("name").and_then(|v| v.as_str()).unwrap_or("").to_string();
+                            if tool_calls >= PTC_MAX_TOOL_CALLS {
+                                json!({"error": format!("工具调用次数超限（上限 {PTC_MAX_TOOL_CALLS}）")}).to_string()
+                            } else if !nested_tool_allowed(&name, &nested_tools, &self.allowed_names) {
+                                json!({"error": format!("工具未绑定：{name}")}).to_string()
+                            } else {
+                                tool_calls += 1;
+                                let args = value
+                                    .get("args")
+                                    .and_then(|v| v.as_str())
+                                    .and_then(|s| serde_json::from_str::<Value>(s).ok())
+                                    .unwrap_or(Value::Null);
+                                let nested = ToolCall {
+                                    id: format!("ptc-{tool_calls}"),
+                                    name: name.clone(),
+                                    arguments: args,
+                                };
+                                let res = tokio::time::timeout_at(
+                                    tokio::time::Instant::from_std(deadline),
+                                    self.execute(&nested, session_id, user_id, allowed_schemas),
+                                )
+                                .await;
+                                match res {
+                                    Ok(Ok(r)) if r.success => json!({"result": r.output}).to_string(),
+                                    Ok(Ok(r)) => json!({"error": r.error.unwrap_or_else(|| "工具失败".to_string())}).to_string(),
+                                    Ok(Err(e)) => json!({"error": e}).to_string(),
+                                    Err(_) => json!({"error": "工具调用超时"}).to_string(),
+                                }
+                            }
+                        }
+                        Some("llm") => {
+                            json!({"error": "模型桥不可用（Gateway PTC 未接 LLM）"}).to_string()
+                        }
+                        _ => json!({"error": "未知 RPC 调用类型"}).to_string(),
+                    };
+                    let _ = reply_tx.send(reply);
+                }
+            }
+        };
+        stop.notify_waiters();
+        server.abort();
+        let _ = std::fs::remove_file(&socket_path);
+
+        match payload {
+            Ok(text) => {
+                let truncated = if text.chars().count() > PTC_OUTPUT_CAP {
+                    text.chars().take(PTC_OUTPUT_CAP).collect::<String>()
+                } else {
+                    text
+                };
+                Ok(ToolResult {
+                    tool_call_id: call.id.clone(),
+                    name: call.name.clone(),
+                    success: true,
+                    output: json!({
+                        "result": serde_json::from_str::<Value>(&truncated).unwrap_or(Value::String(truncated)),
+                        "tool_calls": tool_calls,
+                    }),
+                    error: None,
+                })
+            }
+            Err(e) => Ok(ToolResult {
+                tool_call_id: call.id.clone(),
+                name: call.name.clone(),
+                success: false,
+                output: Value::Null,
+                error: Some(e),
+            }),
+        }
     }
 }
 
@@ -1051,6 +1652,7 @@ mod tests {
             allowed_schemas: vec!["isahl".to_string()],
             action_handler: None,
             form_contract: None,
+            web_tools: None,
         };
         let err = handler
             .run_action("no_such_action", &[], &json!({}), &ctx)
@@ -1088,5 +1690,39 @@ mod tests {
             ),
             "未知动作 MUST fail-safe 归 Explicit"
         );
+    }
+}
+
+#[cfg(test)]
+mod ptc_tests {
+    use super::*;
+
+    #[test]
+    fn nested_tool_gate_denies_unbound_and_recursive() {
+        let nested = vec!["query".to_string()];
+        assert!(!nested_tool_allowed("run_code", &nested, &[]));
+        assert!(!nested_tool_allowed("other", &nested, &[]));
+        assert!(!nested_tool_allowed(
+            "query",
+            &nested,
+            &["other".to_string()]
+        ));
+        assert!(nested_tool_allowed("query", &nested, &[]));
+        assert!(nested_tool_allowed(
+            "query",
+            &nested,
+            &["query".to_string()]
+        ));
+    }
+
+    #[test]
+    fn ptc_tool_definition_is_backend_scoped() {
+        let def = GatewayToolPort::ptc_definition();
+        assert_eq!(def.name, "run_code");
+        assert!(matches!(
+            def.execution_target,
+            ai_agent::agents::ExecutionTarget::Backend
+        ));
+        assert_eq!(def.parameters["required"][0], "code");
     }
 }

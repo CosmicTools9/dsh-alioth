@@ -46,19 +46,26 @@ pub mod document_ingester;
 pub mod entity;
 pub mod error;
 pub mod ext_hooks;
+pub mod ext_registry;
 pub mod filter;
 pub mod fk_index;
 pub mod generic_repository;
 pub mod handler;
 pub mod id_json;
+pub mod metric_index;
+pub mod ontology_guidance;
 pub mod ontology_handler;
 pub mod pagination;
+pub mod portal_confirm;
 pub mod query_builder;
 pub mod reference;
+pub mod relation_index;
 pub mod repository;
 pub mod schema_handler;
 pub mod schema_repository;
 pub mod search;
+pub mod select_fields;
+pub mod semantic_index;
 pub mod sort;
 pub mod subject;
 pub mod transaction;
@@ -85,14 +92,17 @@ pub use handler::{
     crud_get_with_refs, crud_list, crud_list_refs, crud_ref_routes, crud_routes,
     crud_routes_with_refs, crud_update, crud_update_with_refs, extract_user_id,
     parse_authorized_columns, parse_visible_ids, register_created_resource_ngac, resolve_dk_ctx,
+    soft_delete_resource_ngac,
 };
 pub use ontology_handler::{
     ontology_routes, ontology_routes_with_reference, reference_routes, LeafListResponse,
 };
 pub use pagination::{ListQuery, ListQueryExt};
+pub use portal_confirm::{insert_portal_confirm_tx, PortalConfirmCase};
 pub use query_builder::QueryBuilder;
 pub use reference::{
-    build_refs_select_suffix, Card, HasReferenceJoins, JoinKind, JunctionField, ReferenceJoin,
+    build_refs_select_suffix, build_refs_select_suffix_for, Card, HasReferenceJoins, JoinKind,
+    JunctionField, ReferenceJoin, RefsJson,
 };
 pub use repository::{AliothRepository, SubtableRouter};
 pub use schema_handler::schema_routes;

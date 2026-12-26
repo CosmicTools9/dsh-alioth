@@ -16,7 +16,7 @@ ls docs/specs/{ns}/ONTOLOGY_SPEC.md
 | 实体覆盖   | `db_bindings[].model_entity`                                                                             | 是否全部已存在于 ONTOLOGY_SPEC.md 与 `service.json.ontology.entities[].name`                |
 | 坐标一致性 | `prototype_semantics[].coordinates`（条目级 `alignment_matrix[].layer2_coordinate_mapping`）              | 三元组与 block.json `coordinates`、`service.json.ontology.entities[].coordinates` 一致      |
 | 字段映射   | `db_bindings[].fields[]`（`column` ↔ `model_field`）                                                     | 业务名→column 映射与 ONTOLOGY_SPEC.md 一致                                                 |
-| 标量引用   | `db_bindings[].fields[]` 中 `column` 前缀 `qk_` / `sk_` 的字段（`DTO_DESIGN_SPEC` §6/§8）                 | 在 DTO 设计中被标记为需解析                                                                 |
+| 标量引用   | `db_bindings[].fields[]` 中 `column` 前缀 `qk_` / `sk_` 的字段（`DTO_DESIGN_SPEC` §6/§8）                 | 在 DTO 设计中被标记为需解析；**引用 id 在 wire 为 string**（`ID_JSON_PRECISION`），不是 JSON number |
 | 对齐置信度 | `alignment_matrix[].layer1_model_binding.confidence`（声明驱动产物无该字段，以可追溯 `provenance` 为准） | 低置信度字段需额外审查                                                                     |
 | 语义分组   | `prototype_semantics[].intent_context`                                                                   | 推断 DTO 语义分组（对象形态取 `page_title` / `breadcrumb`；字符串形态直接使用）              |
 | 覆盖闭合   | `coverage.closure`（原型驱动）或 `coverage.gap`（声明驱动）                                               | 前者须为 `"all_blocks_covered"`，后者须为 `0`，才能进入 Phase 2                              |

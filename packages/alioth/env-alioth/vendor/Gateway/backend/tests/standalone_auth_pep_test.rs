@@ -65,7 +65,8 @@ fn issue_standalone_token(sub: &str) -> String {
 }
 
 /// 构造 PEP：静态公钥 = standalone 公钥，iss/aud 绑定 = 指定 issuer。
-/// sso_service_url 传空串（无 PDP 可达）；NGAC_FAIL_OPEN=true 时跳过 PDP 决策。
+/// sso_service_url 传空串（无 PDP 可达）⇒ **standalone 形态**：持有效 JWT 即放行
+/// （dev 逃生门开关已退役，该语义为标准路径）。
 fn enforcer(pool: &PgPool, issuer: &str) -> NgacEnforcer {
     NgacEnforcer::new(
         pool.clone(),
@@ -79,7 +80,6 @@ fn enforcer(pool: &PgPool, issuer: &str) -> NgacEnforcer {
 /// TDD-GW-019 同构模式：standalone token → PEP 对齐 STANDALONE_ISSUER → 200
 #[actix_web::test]
 async fn standalone_chain_001_standalone_token_passes_aligned_pep() {
-    std::env::set_var("NGAC_FAIL_OPEN", "true");
     let pool = connect_test_db().await;
 
     let app = test::init_service(App::new().wrap(enforcer(&pool, STANDALONE_ISSUER)).route(
@@ -106,7 +106,6 @@ async fn standalone_chain_001_standalone_token_passes_aligned_pep() {
 /// 历史死锁回归：PEP 沿用默认 issuer 绑定（http://localhost:9002）→ 401
 #[actix_web::test]
 async fn standalone_chain_002_default_issuer_binding_rejects_standalone_token() {
-    std::env::set_var("NGAC_FAIL_OPEN", "true");
     let pool = connect_test_db().await;
 
     let app = test::init_service(

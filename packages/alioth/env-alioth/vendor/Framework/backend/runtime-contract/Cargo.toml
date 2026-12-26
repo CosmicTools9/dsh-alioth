@@ -12,4 +12,12 @@ name = "runtime_contract"
 [dependencies]
 serde = { workspace = true }
 serde_json = { workspace = true }
+schemars = { workspace = true }
 chrono = { workspace = true }
+sha2 = { workspace = true }
+rust_decimal = { workspace = true }
+num-bigint = "0.4"
+
+# 继承平台根 [workspace.lints.cargo]（cargo 1.100 目录 manifest 裁决，见根 Cargo.toml）。
+[lints]
+workspace = true

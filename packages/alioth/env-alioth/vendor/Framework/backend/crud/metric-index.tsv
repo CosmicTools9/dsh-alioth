@@ -1,0 +1,7 @@
+# alioth-metric-index	format=1
+# model_version: v10.1.26
+# generated_from: isahl_meta.meta_metrics（enabled-only；change add-ai-governed-metric-resolution）
+# 列序 M: namespace<TAB>name<TAB>expression<TAB>unit<TAB>return_type<TAB>synonyms<TAB>instructions<TAB>examples<TAB>source_refs<TAB>version
+# synonyms 以 \x1D 连接；文本转义 \\ \t \n \r \x1F \x1E \x1D（生成器转义，build.rs 还原）
+# enabled=false / 软删指标永不入产物；表达式执行前 MUST 经 ai-agent 侧 AST 安全链全量复检
+M		交易订单数	SELECT COUNT(*)::numeric AS value FROM isahl."zc_id_deta-trade_order"	单	numeric	交易订单数量\x1D订单总数	命中后若问题含限定词（如「上季度」「华东」）必须 decline 改走 query_relations/query_sql。	问「交易订单总数」⇒ 直接返回计数；问「上季度华东交易订单数」⇒ decline。	seed: add-ai-governed-metric-resolution 首版目录种子（2026-10-28）	v1

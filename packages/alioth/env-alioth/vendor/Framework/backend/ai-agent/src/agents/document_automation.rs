@@ -87,6 +87,7 @@ impl DocumentAutomationAgent {
                 service_tier: None,
                 reasoning_split: None,
                 response_format: None,
+                safety_check: None,
             }),
             user_selectable: true,
             sort_order: 50,
@@ -97,6 +98,7 @@ impl DocumentAutomationAgent {
             available_tools: vec![
                 crate::tools::executor::QuerySqlTool::definition(),
                 crate::tools::executor::QuerySchemaTool::definition(),
+                crate::tools::exchange_ontology::ExchangeOntologyTool::definition(),
                 crate::tools::executor::ExecuteActionTool::definition(),
             ],
             db_access_level: super::DbAccessLevel::SchemaRestricted,

@@ -17,7 +17,8 @@ import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'nod
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
-import { NS_REPO_MARKER, repoRoleOf, repoRootOf, resolveRepoDbUrl } from './repo-role';
+import { NS_REPO_MARKER, repoRoleOf, repoRootOf, resolveRepoDbUrl, sameRepoRoot } from './repo-role';
+import { testGitEnv } from './test-git-env';
 
 let repo = '';
 
@@ -36,7 +37,7 @@ function makeNsRepo(withEnv: boolean, ns = 'WZ'): void {
 
 beforeEach(() => {
   repo = mkdtempSync(join(tmpdir(), 'repo-role-'));
-  spawnSync('git', ['init', '-q'], { cwd: repo });
+  spawnSync('git', ['init', '-q'], { cwd: repo, env: testGitEnv() });
   delete process.env.DATABASE_URL;
 });
 
@@ -55,6 +56,23 @@ describe('repo-role：角色判据', () => {
     makeNsRepo(true);
     expect(repoRoleOf(repo)).toBe('ns');
     expect(repoRootOf(join(repo, 'Deploy', 'WZ'))).toBe(realpathSync(repo));
+  });
+
+  it('sameRepoRoot：linked worktree 与主检出同仓，旁仓不同仓', () => {
+    makeNsRepo(true);
+    const git = (cwd: string, args: string[]): number =>
+      spawnSync('git', ['-C', cwd, ...args], { env: testGitEnv() }).status ?? 1;
+    expect(git(repo, ['-c', 'user.email=t@t', '-c', 'user.name=t', 'commit', '-q', '--allow-empty', '-m', 'init'])).toBe(0);
+    const wt = join(repo, '.worktrees', 'wt');
+    expect(git(repo, ['worktree', 'add', '-q', '--detach', wt, 'HEAD'])).toBe(0);
+    const other = mkdtempSync(join(tmpdir(), 'repo-role-other-'));
+    try {
+      spawnSync('git', ['init', '-q'], { cwd: other, env: testGitEnv() });
+      expect(sameRepoRoot(repo, wt)).toBe(true);
+      expect(sameRepoRoot(repo, other)).toBe(false);
+    } finally {
+      rmSync(other, { recursive: true, force: true });
+    }
   });
 
   it('壳/TS 的 ns 仓标记单源一致（跨语言常量漂移会让 DSN 与档位判定分裂）', async () => {

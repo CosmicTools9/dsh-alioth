@@ -13,11 +13,13 @@
 2. 像素叠加对比: scripts/visual-verify.ts --regions → 区域加权评分
 3. CSS 变量对比: scripts/visual-verify.ts → 变量值一致性检查
 4. 按 6 维度评分（0-100）+ 人工修正
-5. 加权总分 → PASS(90+) / REVISE(60-89) / FAIL(<60)
+5. 加权总分 → PASS(98+) / REVISE(60-97) / FAIL(<60)　（门禁线常量 = `VISUAL_PASS_SCORE`，单一来源见 §4）
 6. REVISE/FAIL: 输出具体 mismatch + 区域/变量修复建议
 7. 修复 → 重新截图评分 → 重复直到 PASS（最多 5 轮）
 8. PASS: Track 2 完成
 ```
+
+**证据面前提（MUST）**：截图对象 MUST 是 dev server（首页含 `/@vite/client`）或 `Deploy/{ns}/frontend` 发布面；`vite preview`（首页返回 `/assets/index-*.js`）与平台共享 `Gateway/frontend/dist` MUST NOT 作为 ns 证据。判据正本 = `.omp/rules/frontend-visual-verify.md` 执行流程第 0 步。
 
 ## 2. 评分维度与权重
 
@@ -48,8 +50,20 @@ total = layout * 0.25 + typography * 0.15 + color * 0.15
 
 `smoke-test` 的维度分口径（MUST NOT 再用固定值编造）：
 
-- `Layout` ← 各档 `realOverlap` 最大值、`Typography` ← 各档 `vstack` 最大值、`Responsive` ← 窄档劣化违规数（每档 −10）。
+- **模型 v2（2026-10-27，`SCORING_VERSION = 2`）**：100 制，`score = 100 − 扣项`，扣项 ≡ 可点名的机械缺陷
+  （硬错误 −5/项·封顶 6；窄屏劣化 −3/档·封顶 4；`vstack` −1/例、`realOverlap` −2/例、`clipped` −1/例、
+  `h_overflow` −2/例，各封顶 6）。**无瑕页 = 100**，门禁线 `VISUAL_PASS_SCORE = 98` ⇒ 至多 2 分轻微瑕疵。
+- 维度分同源：`Layout` ← `realOverlap` + `clipped` + `h_overflow` 极值，`Typography` ← `vstack` 极值，
+  `Responsive` ← 窄档劣化档数（每档 −3）；三者与总分共用同一组扣项常量（MUST NOT 各写一套权重）。
 - 无机械信号支撑的维度（`Color` / `Interactive` / `Content`）记 `null`＝**未测量**，报告 MUST NOT 出现无信号支撑的固定分；门禁的维度阈值计算天然跳过 `null`（`typeof d.score === 'number' ? d.score : Infinity`）。人工 `manual` 口径仍 MUST 为全部 6 维给分。
+- **跨模型不可比**：报告记录 `scoring_version`；判据侧对落后版本的报告用其内已有测量（`viewport_metrics`）按当前模型
+  **重算**分数与维度（`effectiveScore`）后判定，输出标注 `重算 v2`。MUST NOT 直接把旧模型分数与新门禁线比较。
+
+### 2.2 数据页 MUST 补 DOM 几何断言
+
+截图无法区分「表被 flex 压扁」与「表本就无数据」。含主数据表的页面在评分前 MUST 对主表执行
+`document.querySelector('<主表选择器>').getBoundingClientRect().height`，要求 ≥ 3 行数据高度
+（2026-12-02 SE 实测：1440×900 下 3 行 = 172px）。不足即判 Layout 缺陷，MUST NOT 记为「空数据」放行。
 
 ## 3. 评分细则
 
@@ -116,8 +130,8 @@ const s = window.getComputedStyle(el);
 > **机械判据（自动口径 `smoke-test` 的 Responsive 语义，先于人工打分）**：Responsive 的机械含义是**窄档（tablet/mobile）相对桌面档（1440）的劣化量**，而非绝对计数——
 > `Δvstack = max(0, 窄档 vstack − desktop vstack)`，`Δvstack >= 3` 或 `ΔrealOverlap >= 1` 记一次违规。
 > 取 Δ 的原因：密集表格在桌面档本身即有竖排属设计取舍（实测 3 例），绝对阈值误伤；实测干净页三档全 0、破版页窄档 +8~+12。
-> 命中 ⇒ Responsive 每档 −10 分、总分同降，总分 < 90 即 `verify` 退出码 1（`check-visual-verify.ts` 判 FAIL）。
-> 存量原型经 `scripts/check/.visual-layout-baseline.txt` 只拦新增（命中且在基线 → WARN 待治）；报告缺 `viewport_metrics`（旧报告）按 WARN 兼容。
+> 命中 ⇒ Responsive 每档 −3 分、总分同降（v2 扣项），总分 < `VISUAL_PASS_SCORE`(98) 即 `verify` 退出码 1（`check-visual-verify.ts` 判 FAIL）。
+> 存量原型经 `scripts/check/baselines/visual-layout.txt` 只拦新增（命中且在基线 → WARN 待治）；报告缺 `viewport_metrics`（旧报告）按 WARN 兼容。
 > 判据依据与信号定义见 `docs/specs/DESIGN_VISUAL_QA_SPEC.md` §4.4.1。
 
 ### Interactive 交互态（0-100）
@@ -140,11 +154,25 @@ const s = window.getComputedStyle(el);
 
 ## 4. 判定阈值
 
+> **门禁线单一来源**：`scripts/lib/layout-signals.ts::VISUAL_PASS_SCORE`（= 98）。生成器 verdict、判据门禁
+> （`check-visual-verify.ts`：总分与维度最低分）、本文档同引此常量；脚本与文档 MUST NOT 另写裸数字。
+> 98 的语义 = **至多 2 分机械瑕疵**（例：2 例竖排 = 98 通过、3 例 = 97 不通过、1 档窄屏劣化 = 97 不通过）。
+
 | 终裁       | 分数   | 含义     | 动作                                            |
 | ---------- | ------ | -------- | ----------------------------------------------- |
-| **PASS**   | 90-100 | 可交付   | 进入最终验证，无需修复                          |
-| **REVISE** | 60-89  | 需要修复 | 输出 mismatch 表 + 修复建议，修复后重新评分     |
+| **PASS**   | 98-100 | 可交付   | 进入最终验证，无需修复                          |
+| **REVISE** | 60-97  | 需要修复 | 输出 mismatch 表 + 修复建议，修复后重新评分     |
 | **FAIL**   | <60    | 重大返工 | 输出全部 mismatch，必须修复到 REVISE 以上再迭代 |
+
+**存量欠账通道**（不改变上述判据）：换评分模型后低于 98 的**存量报告**登记于
+`scripts/check/baselines/visual-score.txt` —— 登记 = WARN（逐条可见），未登记的新缺口 = FAIL，
+登记行过期（页面已达标）= WARN（正向改进不得致红）。纪律：**只减不增**，页面修好时同批删除登记行。
+
+- 维护入口：`bun scripts/check/check-visual-verify.ts --update-score-baseline [--dry-run]` —— **默认只减不增**
+  （只重写「候选 ∩ 既有登记」；新缺口打印为「未登记、仍判 FAIL」而**不写入**）。
+- 接受一笔新债 MUST 是显式动作：`--accept-new` 写入后，还须抬高 anti-pattern 水位
+  （`bun scripts/check/check-anti-pattern-baseline.ts --init`），否则 `anti-pattern-baseline` 以
+  `expansion:` 阻断（台账登记于 `scripts/check/ledger-inventory.json`，`class: anti-pattern`）。
 
 ## 5. 迭代限制
 
@@ -298,7 +326,7 @@ bun scripts/visual-verify.ts capture <url> --out <dir> --close
 ## 9. 验证门禁（HARD GATE）
 
 ```
-视觉验证未通过（PASS < 90 或迭代 > 5 轮）= Track 2 未完成，禁止交付。
+视觉验证未通过（PASS < 98 或迭代 > 5 轮）= Track 2 未完成，禁止交付。
 ```
 
 - 所有 mismatch 必须录入修复清单
@@ -415,7 +443,7 @@ bun scripts/visual-verify.ts compare \
 | sidebar      | `#root div[class*="bg-secondary"]`, `#root nav`         | 侧栏容器   |
 | topbar       | `#root header`, `#root div[class*="h-14"]`              | 顶栏       |
 | content-area | `#root main`, `#root div[class*="overflow-y-auto"]`     | 内容区域   |
-| main-content | `#root div[class*="min-h-0"][class*="overflow-y-auto"]` | 滚动内容区 |
+| main-content | `#root div[class*="min-h-0"][class*="overflow-y-auto"]` | 滚动内容区（**兜底滚动体**：其纵向溢出即 `SHELL_LAYOUT_SPEC.md` R-6 违规信号；Module 面内容视口除外） |
 | nav-items    | `#root nav button`, `#root button[class*="rounded-lg"]` | 导航项     |
 | table        | `table`                                                 | 数据表格   |
 | form-input   | `input, select`                                         | 表单输入   |
@@ -468,11 +496,11 @@ bun scripts/visual-verify.ts compare \
 
 ### 10.6 工具组合评分公式
 
-> **现状（2026-10-09 实测）**：下式的前两项分量**未实装**（无 `--regions`，亦无 CSS 变量比对入口）。
-> **实装形态**（`visual-verify verify` 产出）为：`base_score = 90`，按自动信号扣分（`hard_errors` / `babel_errors` /
-> `narrow_violations` / `layout signals: vstack·overlap·hOverflow·clipped`），`dimensions` 自动给出
-> Layout / Typography / Responsive 三项，Color / Interactive / Content 为 `null`（需人工补判 ⇒ 见 §8/§9 与 `--score` 通道）。
-> 下表按**目标形态**保留。
+> **现状（2026-10-09 实测；2026-10-27 换评分模型 v2）**：下式的前两项分量**未实装**（无 `--regions`，亦无 CSS 变量比对入口）。
+> **实装形态**（`visual-verify verify` 产出）为：`base_score = 100`（模型 v2，`SCORING_VERSION`），按自动信号扣分
+> （`hard_errors` / `babel_errors` / `narrow_violations` / `layout signals: vstack·overlap·hOverflow·clipped`），
+> `dimensions` 自动给出 Layout / Typography / Responsive 三项，Color / Interactive / Content 为 `null`（需人工补判 ⇒ 见 §8/§9 与 `--score` 通道）。
+> 判定线 = `VISUAL_PASS_SCORE` = **98**（总分与维度最低分同判）。下表按**目标形态**保留。
 
 最终视觉验证分数由三项自动化指标 + 人工修正分加权组成：
 
@@ -484,6 +512,6 @@ auto_score = regional_pixel_score * 0.40 + css_var_match_pct * 0.20 + 6_dimensio
 | -------------- | ---- | ------------------------------------ | ----- |
 | 像素区域加权分 | 0.40 | `scripts/visual-verify.ts --regions`（**未实装**） | ≥ 95  |
 | CSS 变量匹配率 | 0.20 | `scripts/visual-verify.ts`（**未实装**）           | ≥ 95% |
-| 6 维度人工评分 | 0.40 | 评审者按评分细则打分                 | ≥ 90  |
+| 6 维度人工评分 | 0.40 | 评审者按评分细则打分                 | ≥ 98  |
 
-`auto_score` ≥ 90 判定 PASS。任一项低于阈值（像素 < 90 / CSS < 80 / 人工 < 80）直接 FAIL。
+`auto_score` ≥ 98 判定 PASS。任一项低于阈值（像素 < 90 / CSS < 80 / 人工 < 98）直接 FAIL。

@@ -58,12 +58,24 @@ pub fn cookie_scope(req: &HttpRequest) -> Option<String> {
         .get(SCOPE_HEADER)
         .and_then(|v| v.to_str().ok())
         .map(|s| s.trim().to_string())
-        .filter(|s| {
-            !s.is_empty()
-                && s.len() <= 32
-                && s.chars()
-                    .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
-        })
+        .filter(|s| valid_scope(s))
+}
+
+/// 查询参数 `?namespace=WZ` 的 scope 兜底（浏览器 `<img>` / `<a>` 无法设置自定义头）。
+/// 仅选择当前用户自己的 `{ns}_access_token` cookie，不改变授权主体。
+fn query_cookie_scope(req: &HttpRequest) -> Option<String> {
+    req.query_string()
+        .split('&')
+        .find_map(|kv| kv.strip_prefix("namespace="))
+        .map(str::to_string)
+        .filter(|s| valid_scope(s))
+}
+
+fn valid_scope(s: &str) -> bool {
+    !s.is_empty()
+        && s.len() <= 32
+        && s.chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
 }
 
 /// `{s}_access_token` / `access_token`。
@@ -109,12 +121,10 @@ fn bearer_value(req: &HttpRequest) -> Option<String> {
 /// 令牌提取 + 来源判定（顺序 = `auth` capability「访问令牌提取优先级」：
 /// scoped cookie → Bearer → 环境 cookie）。
 pub fn resolve_credential(req: &HttpRequest) -> Option<(String, CredentialSource)> {
-    if let Some(scope) = req
-        .headers()
-        .get(SCOPE_HEADER)
-        .and_then(|v| v.to_str().ok())
-    {
-        if let Some(token) = cookie_value(req, &access_cookie_name(Some(scope.trim()))) {
+    // 浏览器 `<img src>` / `<a download>` 不能设置 `x-auth-cookie-scope` ⇒ 文件类 URL
+    // 以 `?namespace=` 声明 scope，按同名 scoped cookie 取令牌（仅本人 cookie，无提权）。
+    if let Some(scope) = cookie_scope(req).or_else(|| query_cookie_scope(req)) {
+        if let Some(token) = cookie_value(req, &access_cookie_name(Some(&scope))) {
             return Some((token, CredentialSource::ScopedCookie));
         }
     }
@@ -310,6 +320,17 @@ mod tests {
                 .to_http_request();
             assert!(cookie_scope(&r).is_none(), "非法 scope 应回退缺省: {bad:?}");
         }
+    }
+
+    #[test]
+    fn namespace_query_selects_scoped_cookie_for_browser_preview() {
+        let req = TestRequest::default()
+            .uri("/api/files/1?namespace=WZ&inline=1")
+            .cookie(actix_web::cookie::Cookie::new("WZ_access_token", "tok"))
+            .to_http_request();
+        let (token, source) = resolve_credential(&req).expect("query scope token");
+        assert_eq!(token, "tok");
+        assert_eq!(source, CredentialSource::ScopedCookie);
     }
 
     #[test]

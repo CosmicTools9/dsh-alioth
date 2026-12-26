@@ -24,12 +24,17 @@ pub async fn ensure_knowledge_graph_self_check(pool: &PgPool) {
         Ok(true) => {
             log::info!("[knowledge-graph] 检测到未注册/漂移/投影函数缺失，重放 022 迁移自愈...");
             if let Err(e) = heal(pool).await {
+                // eprintln 双通道：测试进程不初始化 logger（log::warn 进黑洞）——
+                // 迁移失败原因 MUST 可达（022 历史上经 psql 宽松模式应用，个别语句
+                // 失败被静默吞掉；raw_sql 单事务下任何语句失败即整批回滚 ⇒ 图不注册）。
+                eprintln!("[knowledge-graph] 自愈失败（多跳读将保持 SQL 降级）: {e}");
                 log::warn!("[knowledge-graph] 自愈失败（多跳读将保持 SQL 降级）: {e}");
             }
         }
         Err(e) => {
             log::warn!("[knowledge-graph] 探测异常（按需自愈处理）: {e}");
             if let Err(e) = heal(pool).await {
+                eprintln!("[knowledge-graph] 自愈失败（多跳读将保持 SQL 降级）: {e}");
                 log::warn!("[knowledge-graph] 自愈失败（多跳读将保持 SQL 降级）: {e}");
             }
         }

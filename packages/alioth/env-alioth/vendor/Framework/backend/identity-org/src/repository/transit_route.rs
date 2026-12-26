@@ -6,10 +6,11 @@
 
 use async_trait::async_trait;
 use common::data::{ListQuery, PaginatedResponse};
+use common::sql_dispatch::{fragment_join2, DynamicSql, Ident, SqlPart};
 use common::AliothError as ApiError;
 use crud::repository::AliothRepository;
 use crud::GenericRepository;
-use sqlx::{AssertSqlSafe, PgPool};
+use sqlx::PgPool;
 
 use crate::models::{CreateTransitRouteRequest, TransitRoute, UpdateTransitRouteRequest};
 
@@ -113,11 +114,15 @@ impl AliothRepository<TransitRoute, CreateTransitRouteRequest, UpdateTransitRout
             ontology_binding::resolve(&self.pool, ("TX", "FJA", "↑_GG"))
                 .await
                 .map_err(ApiError::from)?;
+        let (form, layer) =
+            trigger_registry::lifecycle::derive_form_type("↑_GG").ok_or_else(|| {
+                ApiError::Internal("TransitRoute 线路职能码 ↑_GG 无法派生类列".to_string())
+            })?;
         if let Err(e) = sqlx::query(
-            r#"INSERT INTO "isahl"."zc_id_stor-traffic_line" (id, notice, code, comments, qk_path, created_by_id, dk_scene, dk_factor, dk_function)
+            r#"INSERT INTO "isahl"."zc_id_stor-traffic_line" (id, notice, code, comments, qk_path, created_by_id, dk_scene, dk_factor, dk_function, _f_, _t_)
                VALUES (isahl.gen_next_zuid(), $1,
                        'TL-' || COALESCE(NULLIF($2, ''), 'R' || (($3) % 1000000)),
-                       $4, $3, $5, $6, $7, $8)
+                       $4, $3, $5, $6, $7, $8, $9, $10)
                ON CONFLICT DO NOTHING"#,
         )
         .bind(&created.notice)
@@ -128,6 +133,8 @@ impl AliothRepository<TransitRoute, CreateTransitRouteRequest, UpdateTransitRout
         .bind(dk_scene)
         .bind(dk_factor)
         .bind(dk_function)
+        .bind(form)
+        .bind(layer)
         .execute(&self.pool)
         .await
         {
@@ -145,47 +152,51 @@ impl AliothRepository<TransitRoute, CreateTransitRouteRequest, UpdateTransitRout
         // 方案 B：sk_unit 语义 = 图商坐标系（zc_id_unit-geo）
         let coord_sys_id =
             resolve_coord_sys_id(&self.pool, req.coord_sys.as_deref(), req.sk_unit).await?;
-        let mut sets = Vec::new();
-        let mut idx: usize = 0;
+        let mut set_cols: Vec<&'static str> = Vec::new();
 
         if req.notice.is_some() {
-            idx += 1;
-            sets.push(format!("notice = ${}", idx));
+            set_cols.push("notice");
         }
         if req.code.is_some() {
-            idx += 1;
-            sets.push(format!("code = ${}", idx));
+            set_cols.push("code");
         }
         if req.comments.is_some() {
-            idx += 1;
-            sets.push(format!("comments = ${}", idx));
+            set_cols.push("comments");
         }
         if req.ak_nodes.is_some() {
-            idx += 1;
-            sets.push(format!("ak_nodes = ${}", idx));
+            set_cols.push("ak_nodes");
         }
         if req.sk_unit.is_some() || req.coord_sys.is_some() {
-            idx += 1;
-            sets.push(format!("sk_unit = ${}", idx));
+            set_cols.push("sk_unit");
         }
 
-        if sets.is_empty() {
+        if set_cols.is_empty() {
             return self.get(id).await;
         }
 
-        sets.push("updated_at = NOW()".into());
-        idx += 1;
-        sets.push(format!("updated_by_id = ${}", idx));
-        let id_param = idx + 1;
+        let set_pairs = set_cols
+            .iter()
+            .enumerate()
+            .map(|(i, col)| Ident::parse(col).map(|ident| (ident, (i + 1) as i64)))
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|e| ApiError::Internal(e.to_string()))?;
+        let sets = fragment_join2("{} = ${}", ", ", &set_pairs)
+            .map_err(|e| ApiError::Internal(e.to_string()))?;
+        let updated_by_param = set_cols.len() as i64 + 1;
+        let id_param = updated_by_param + 1;
 
-        let sql = format!(
-            r#"UPDATE "isahl"."zc_id_geom-path" SET {} WHERE id = ${} AND deleted_at IS NULL
+        let sql = DynamicSql::build(
+            r#"UPDATE "isahl"."zc_id_geom-path" SET {}, updated_at = NOW(), updated_by_id = ${} WHERE id = ${} AND deleted_at IS NULL
                RETURNING id, notice, code, comments, ak_nodes, sk_unit, created_at, updated_at, deleted_at"#,
-            sets.join(", "),
-            id_param
-        );
+            &[
+                SqlPart::Fragment(sets),
+                SqlPart::Number(updated_by_param),
+                SqlPart::Number(id_param),
+            ],
+        )
+        .map_err(|e| ApiError::Internal(e.to_string()))?;
 
-        let mut q = sqlx::query_as::<_, TransitRoute>(AssertSqlSafe(sql.as_str()));
+        let mut q = sqlx::query_as::<_, TransitRoute>(sql.sql_safe());
         if let Some(ref v) = req.notice {
             q = q.bind(v);
         }

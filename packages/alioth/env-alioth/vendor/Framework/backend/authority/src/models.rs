@@ -20,9 +20,6 @@ pub struct Employee {
     #[serde(default)]
     #[serde(with = "common::serde_zuid::opt")]
     pub ck_category: Option<i64>,
-    #[serde(default)]
-    #[serde(with = "common::serde_zuid::opt")]
-    pub sk_unit: Option<i64>,
     pub created_at: DateTime<Utc>,
     pub updated_at: Option<DateTime<Utc>>,
     pub deleted_at: Option<DateTime<Utc>>,
@@ -39,7 +36,7 @@ impl AliothDbEntity for Employee {
         "isahl.\"zc_id_subj-employee\""
     }
     const SELECT_FIELDS: &'static str =
-        "id, notice AS name, code, fk_user, sk_currency, ck_category, sk_unit, created_at, updated_at, deleted_at";
+        "id, notice AS name, code, fk_user, sk_currency, ck_category, created_at, updated_at, deleted_at";
     const ENTITY_NAME: &'static str = "employee";
     const SOFT_DELETE: bool = true;
     const HAS_AUDIT: bool = false;
@@ -172,9 +169,6 @@ pub struct CreateEmployeeRequest {
     pub role: Option<i64>,
     #[serde(default)]
     #[serde(with = "common::serde_zuid::opt")]
-    pub team: Option<i64>,
-    #[serde(default)]
-    #[serde(with = "common::serde_zuid::opt")]
     pub fk_user: Option<i64>,
     #[serde(default)]
     #[serde(with = "common::serde_zuid::opt")]
@@ -188,9 +182,6 @@ pub struct UpdateEmployeeRequest {
     #[serde(default)]
     #[serde(with = "common::serde_zuid::opt")]
     pub role: Option<i64>,
-    #[serde(default)]
-    #[serde(with = "common::serde_zuid::opt")]
-    pub team: Option<i64>,
     #[serde(default)]
     #[serde(with = "common::serde_zuid::opt")]
     pub fk_user: Option<i64>,

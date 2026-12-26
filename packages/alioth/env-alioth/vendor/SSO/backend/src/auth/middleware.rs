@@ -220,6 +220,41 @@ fn throttle_tier(path: &str) -> (&'static str, u32) {
     }
 }
 
+/// 内部可信注册调用判定（门户批量建号专用）：
+/// ① `x-service-key` = `PLATFORM_SERVICE_KEY`（服务间共享密钥，门户侧已持有）；或
+/// ② 本机回环直连且无转发头（门户后端直调 SSO；经 nginx 转发会带 `X-Forwarded-For`）。
+/// 仅对外部注册通道生效——匿名公网调用仍走 `register` 严格限流。
+fn trusted_internal_register(req: &ServiceRequest) -> bool {
+    // 配置了共享密钥时 fail-closed：只认正确的 x-service-key，不再回退任何网络拓扑判断。
+    if let Ok(expected) = std::env::var("PLATFORM_SERVICE_KEY") {
+        if !expected.is_empty() {
+            return req
+                .headers()
+                .get("x-service-key")
+                .and_then(|v| v.to_str().ok())
+                .is_some_and(|got| got == expected);
+        }
+    }
+    // 旧部署未向 SSO 注入 PLATFORM_SERVICE_KEY 时的兼容兜底：仅本机回环直连且无转发头
+    // （门户后端直调 SSO）；经 nginx/Gateway 转发会携带 X-Forwarded-For，不落入此支。
+    if req.headers().get("x-forwarded-for").is_some() || req.headers().get("forwarded").is_some() {
+        return false;
+    }
+    let conn = req.connection_info();
+    conn.peer_addr()
+        .and_then(|raw| {
+            raw.parse::<std::net::SocketAddr>()
+                .ok()
+                .map(|a| a.ip().is_loopback())
+                .or_else(|| {
+                    raw.parse::<std::net::IpAddr>()
+                        .ok()
+                        .map(|ip| ip.is_loopback())
+                })
+        })
+        .unwrap_or(false)
+}
+
 /// Require valid JWT for all non-public routes
 pub struct RequireAuth {
     matcher: PublicRouteMatcher,
@@ -310,7 +345,15 @@ where
                 // 分档（fix-auth-ratelimit-bucket-split）：`credential`（凭证提交/交换，防爆破）/
                 // `session`（会话与权限只读）/ `register`（外部注册，更严）三档独立桶，
                 // 档位判定见 `throttle_tier`。
-                if is_auth_throttled_path(&path) {
+                let bypass_register_limit =
+                    is_external_register_path(&path) && trusted_internal_register(&req);
+                if bypass_register_limit {
+                    log::debug!(
+                        "SSO middleware: trusted internal external-register bypass rate-limit path={}",
+                        path
+                    );
+                }
+                if is_auth_throttled_path(&path) && !bypass_register_limit {
                     // 分桶键 = 可信跳采信的客户端地址（2026-09-23 fix-auth-ratelimit-client-ip：
                     // 旧实现无条件读转发头 ⇒ 平台链路全部远程用户折进 127.0.0.1 同一桶，
                     // 且客户端可自带伪造头绕过限流；详见 `auth::session::client_ip` 文档）。
@@ -768,15 +811,7 @@ mod tests {
     use super::*;
 
     async fn test_pool() -> PgPool {
-        let url = std::env::var("DATABASE_URL")
-            .or_else(|_| std::env::var("SSO_TEST_DATABASE_URL"))
-            .unwrap_or_else(|_| {
-                let user = std::env::var("USER").unwrap_or_else(|_| "postgres".to_string());
-                format!("postgres://{}@localhost:5432/aliothstudio_test", user)
-            });
-        PgPool::connect(&url)
-            .await
-            .expect("无法连接测试库，请先运行 `bash scripts/db/reset-db.sh --test`")
+        common::testing::connect_test_db().await
     }
 
     /// 固定窗口内前 max 次放行，超限拒绝；窗口翻转后恢复（G3 DB-backed 语义）。

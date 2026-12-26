@@ -3,13 +3,21 @@
 //! 已登录用户查看和更新自己的个人信息。
 //!
 //! PATCH /auth/me/profile — 更新个人资料
-use sqlx::AssertSqlSafe;
-
 use actix_web::{web, HttpRequest, HttpResponse};
 use serde::Deserialize;
 
+use common::sql_dispatch::{fragments_join, DynamicSql, SqlFragment, SqlPart};
+
 use super::jwt::{decode_token_any, Claims};
 use super::login::AuthError;
+
+/// profile 更新 SQL 装配失败 → 500（模板/槽位均为编译期常量，正常不可达）。
+fn sql_build_error(e: common::sql_dispatch::SqlBuildError) -> HttpResponse {
+    log::error!("profile update sql build error: {}", e);
+    HttpResponse::InternalServerError().json(AuthError {
+        error: "Failed to update profile".to_string(),
+    })
+}
 
 #[derive(Debug, Deserialize)]
 pub struct UpdateProfileRequest {
@@ -66,9 +74,15 @@ pub async fn update_profile(
     // 显示名唯一落点 = `display_name`（`name` 为 DTO 兼容字段，同源写入；
     // 二者同时给出时以 `display_name` 为准，避免同列重复赋值）
     let display_name_value: Option<&String> = body.display_name.as_ref().or(body.name.as_ref());
-    let mut set_clauses: Vec<String> = Vec::new();
+
+    // 运行期 SET 片段：`display_name = $n`（位序由设施渲染）+ 常量 `updated_at = NOW()`
+    let mut set_clauses: Vec<SqlFragment> = Vec::new();
     if display_name_value.is_some() {
-        set_clauses.push(format!("display_name = ${}", set_clauses.len() + 1));
+        let n = set_clauses.len() as i64 + 1;
+        match DynamicSql::build("display_name = ${}", &[SqlPart::Number(n)]) {
+            Ok(s) => set_clauses.push(SqlFragment::of(&s)),
+            Err(e) => return sql_build_error(e),
+        }
     }
 
     if set_clauses.is_empty() {
@@ -76,15 +90,30 @@ pub async fn update_profile(
             error: "No fields to update".to_string(),
         });
     }
-    set_clauses.push("updated_at = NOW()".to_string());
 
-    let sql = format!(
+    let updated_at = match DynamicSql::build("updated_at = NOW()", &[]) {
+        Ok(s) => SqlFragment::of(&s),
+        Err(e) => return sql_build_error(e),
+    };
+    set_clauses.push(updated_at);
+
+    let sets = match fragments_join(", ", &set_clauses) {
+        Ok(s) => s,
+        Err(e) => return sql_build_error(e),
+    };
+
+    let sql = match DynamicSql::build(
         "UPDATE isahl_auth.auth_users SET {} WHERE id = ${}",
-        set_clauses.join(", "),
-        set_clauses.len()
-    );
+        &[
+            SqlPart::Fragment(sets),
+            SqlPart::Number(set_clauses.len() as i64),
+        ],
+    ) {
+        Ok(s) => s,
+        Err(e) => return sql_build_error(e),
+    };
 
-    let mut query = sqlx::query(AssertSqlSafe(sql.as_str()));
+    let mut query = sqlx::query(sql.sql_safe());
     if let Some(display_name) = display_name_value {
         query = query.bind(display_name);
     }

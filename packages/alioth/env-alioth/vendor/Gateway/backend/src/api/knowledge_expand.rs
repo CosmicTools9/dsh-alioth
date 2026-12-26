@@ -251,6 +251,8 @@ mod tests {
             max_retries: 0,
             generation_params: Default::default(),
             roles: Default::default(),
+            protocol: Default::default(),
+            provider_params: serde_json::Value::Null,
         })
         .expect("dummy llm");
 
@@ -296,6 +298,8 @@ mod tests {
             max_retries: 0,
             generation_params: Default::default(),
             roles: Default::default(),
+            protocol: Default::default(),
+            provider_params: serde_json::Value::Null,
         })
         .expect("dummy llm");
         let terms = expand_keywords(&llm, "赔多少", "zh-CN").await;

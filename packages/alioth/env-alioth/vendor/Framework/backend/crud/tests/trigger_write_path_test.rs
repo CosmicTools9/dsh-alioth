@@ -18,7 +18,7 @@ use std::collections::HashMap;
 
 const TEST_TABLE: &str = "zc_id_status";
 
-/// 断言查询（静态 SQL，遵循 dynamic-table-name 门禁）；与 `TEST_TABLE` MUST 一致。
+/// 断言查询（静态 SQL，遵循静态分发判据）；与 `TEST_TABLE` MUST 一致。
 const COUNT_ROW_SQL: &str = r#"SELECT count(*) FROM ONLY isahl."zc_id_status" WHERE id = $1"#;
 
 /// 编译期硬编码图**未收录**的叶表（`zc_id_stus-project -> zc_id_status -> zc_id_object`）：
@@ -48,6 +48,17 @@ async fn ensure_registry(pool: &PgPool) {
 fn notice_record(notice: &str) -> HashMap<String, Value> {
     let mut record = HashMap::new();
     record.insert("notice".to_string(), Value::String(notice.to_string()));
+    record
+}
+
+/// 状态族行（`zc_id_status` 继承链，含叶表 `zc_id_stus-*`）：额外带 `flag`。
+///
+/// 为什么必需：`isahl.zc_id_status.flag`（枚举 `isahl.status_flag`）**非空且无默认值**（继承列叶子同形），
+/// 只给 `notice` 会 `23502`（2026-10-14 实测：dev/test 两侧列定义同形 ⇒ 夹具与模型漂移，非库差异）。
+/// 取枚举中位态 `doing`——本文件断言只关心写径与 `o_number` 派生，与阶段语义无关。
+fn status_record(notice: &str) -> HashMap<String, Value> {
+    let mut record = notice_record(notice);
+    record.insert("flag".to_string(), Value::String("doing".to_string()));
     record
 }
 
@@ -97,7 +108,7 @@ async fn pool_variant_writes_canonical_o_number() {
     let row = insert_with_triggers(
         &pool,
         TEST_TABLE,
-        notice_record("trigger-write-path-pool"),
+        status_record("trigger-write-path-pool"),
         None,
     )
     .await
@@ -130,7 +141,7 @@ async fn tx_variant_rollback_leaves_no_row() {
         &mut tx,
         &pool,
         TEST_TABLE,
-        notice_record("trigger-write-path-tx-rollback"),
+        status_record("trigger-write-path-tx-rollback"),
         None,
     )
     .await
@@ -166,7 +177,7 @@ async fn tx_variant_commit_persists_row() {
         &mut tx,
         &pool,
         TEST_TABLE,
-        notice_record("trigger-write-path-tx-commit"),
+        status_record("trigger-write-path-tx-commit"),
         None,
     )
     .await
@@ -191,7 +202,7 @@ async fn leaf_table_gets_o_number_after_pg_catalog_refresh() {
     let row = insert_with_triggers(
         &pool,
         LEAF_TABLE,
-        notice_record("trigger-write-path-leaf"),
+        status_record("trigger-write-path-leaf"),
         None,
     )
     .await

@@ -1,13 +1,20 @@
 [package]
 name = "gateway-sso"
-version = "0.1.0"
-edition = "2021"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
 description = "AliothStudio Single Sign-On Service - Authentication, Authorization, and Audit"
 default-run = "gateway-sso"
 
+# `main.rs` 以 `#[cfg(feature = "ns-wiring")]` 切换 ns 接线臂（默认为 `not(...)` 臂）；
+# feature 未声明会让 `-D warnings` 下的 `unexpected_cfgs` 变硬错误（2026-10-14 push 档 clippy 实测）。
+[features]
+ns-wiring = []
+
 [dependencies]
 # Web Framework
-actix-web = "4.13"
+actix-web = { workspace = true }
 tokio = { workspace = true, features = ["full"] }
 
 # Database
@@ -21,7 +28,6 @@ serde_json = { workspace = true }
 uuid = { workspace = true, features = ["v4", "serde"] }
 chrono = { workspace = true, features = ["serde"] }
 time = { workspace = true }
-cookie = "0.18"
 thiserror = { workspace = true }
 anyhow = { workspace = true }
 env_logger = { workspace = true }
@@ -43,15 +49,15 @@ sha2 = { workspace = true }
 md5 = { workspace = true }
 p256 = { workspace = true, features = ["pkcs8", "pem", "alloc"] }
 
-# TOTP and QR Code
-totp-rs = { workspace = true, features = ["otpauth"] }
-qrcode = { version = "0.14", default-features = false, features = ["svg"] }
+# TOTP (RFC 6238, HMAC-SHA1 自持实现) and QR Code
+hmac = { workspace = true }
+sha1 = { workspace = true }
+qrcode = { workspace = true }
 
 # WebSocket
 actix-web-actors = { workspace = true }
 actix = { workspace = true }
-dashmap = { workspace = true }
-arc-swap = { workspace = true }
+concurrent-map = { path = "../../Framework/backend/concurrent-map" }
 jsonwebtoken = { workspace = true }
 
 # HTTP Client for OAuth
@@ -62,7 +68,6 @@ urlencoding = { workspace = true }
 ldap3 = { workspace = true }
 
 # CORS
-actix-cors = { workspace = true }
 
 # NGAC contract
 ngac-contract = { path = "../../Framework/backend/ngac-contract" }
@@ -70,7 +75,7 @@ ngac-contract = { path = "../../Framework/backend/ngac-contract" }
 ngac-decision = { path = "../../Framework/backend/ngac-decision" }
 
 # Shared infrastructure
-common = { path = "../../Framework/backend/common" }
+common = { path = "../../Framework/backend/common", features = ["email"] }
 ngac-host = { path = "../../Framework/backend/ngac-host" }
 # 平台唯一表达式引擎（Rhai）——NGAC 义务求值（`ngac/obligation.rs`）与既有表达式消费面同源
 runtime-engine = { path = "../../Framework/backend/runtime-engine" }
@@ -88,9 +93,12 @@ ontology-binding = { path = "../../Framework/backend/ontology-binding" }
 openapi-billing = { path = "../../Framework/backend/openapi-billing" }
 
 # SAML 2.0 已移除（remove-saml-sso）：xmlsec/quick-xml/flate2/libxml 依赖链随之下线
-webauthn-rs = { version = "0.5", features = ["danger-allow-state-serialisation"] }
+webauthn-rs = { workspace = true }
 
 [dev-dependencies]
 actix-http = { workspace = true }
-actix-rt = { workspace = true }
 sqlx = { workspace = true, features = ["postgres", "runtime-tokio", "chrono", "uuid", "json", "macros"] }
+
+# 继承平台根 [workspace.lints.cargo]（cargo 1.100 目录 manifest 裁决，见根 Cargo.toml）。
+[lints]
+workspace = true

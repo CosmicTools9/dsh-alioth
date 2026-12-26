@@ -211,32 +211,36 @@ async fn seed(pool: &PgPool, suffix: &str) -> Fixture {
 }
 
 async fn cleanup(pool: &PgPool, f: &Fixture, suffix: &str) {
-    let _ = sqlx::query("DELETE FROM isahl_auth.ngac_association WHERE id = $1")
-        .bind(f.assoc_id)
-        .execute(pool)
-        .await;
-    let _ = sqlx::query("DELETE FROM isahl_auth.ngac_object_attribute WHERE id = $1")
-        .bind(f.oa_id)
-        .execute(pool)
-        .await;
+    let _ = ::common::testing::cleanup_exec!(
+        pool,
+        "DELETE FROM isahl_auth.ngac_association WHERE id = $1",
+        f.assoc_id
+    );
+    let _ = ::common::testing::cleanup_exec!(
+        pool,
+        "DELETE FROM isahl_auth.ngac_object_attribute WHERE id = $1",
+        f.oa_id
+    );
     // 认知 UA（第二用例 ensure 物化的 position:*）
-    let _ = sqlx::query(
-        "DELETE FROM isahl_auth.ngac_user_attribute WHERE o_name LIKE 'position:GRAPH-SNAP-%'",
-    )
-    .execute(pool)
-    .await;
-    let _ = sqlx::query("DELETE FROM isahl_auth.ngac_user_rr_attribute WHERE fk_user = ANY($1)")
-        .bind(vec![f.user_id, f.admin_id])
-        .execute(pool)
-        .await;
-    let _ = sqlx::query("DELETE FROM isahl_auth.auth_user_emails WHERE fk_user = ANY($1)")
-        .bind(vec![f.user_id, f.admin_id])
-        .execute(pool)
-        .await;
-    let _ = sqlx::query("DELETE FROM isahl_auth.auth_users WHERE id = ANY($1)")
-        .bind(vec![f.user_id, f.admin_id])
-        .execute(pool)
-        .await;
+    let _ = ::common::testing::cleanup_exec!(
+        pool,
+        "DELETE FROM isahl_auth.ngac_user_attribute WHERE o_name LIKE 'position:GRAPH-SNAP-%'"
+    );
+    let _ = ::common::testing::cleanup_exec!(
+        pool,
+        "DELETE FROM isahl_auth.ngac_user_rr_attribute WHERE fk_user = ANY($1)",
+        vec![f.user_id, f.admin_id]
+    );
+    let _ = ::common::testing::cleanup_exec!(
+        pool,
+        "DELETE FROM isahl_auth.auth_user_emails WHERE fk_user = ANY($1)",
+        vec![f.user_id, f.admin_id]
+    );
+    let _ = ::common::testing::cleanup_exec!(
+        pool,
+        "DELETE FROM isahl_auth.auth_users WHERE id = ANY($1)",
+        vec![f.user_id, f.admin_id]
+    );
     let _ = format!("_{}", suffix); // suffix 保留供扩展
 }
 

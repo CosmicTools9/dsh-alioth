@@ -498,7 +498,12 @@ pub fn refresh_access_token(
 }
 
 /// Set refresh token cookie
-use cookie::Cookie;
+///
+/// 单一实现 = `actix_web::cookie`（actix-web 内建 re-export）：与 `common::csrf`（CSRF cookie
+/// 签发/校验同源）一致，MUST NOT 直用独立 `cookie` crate（change `trim-dependency-duplicates`
+/// 删除该第二实现依赖；actix 转出的类型本身即 `cookie 0.16`，语义同为 Path/HttpOnly/Secure/
+/// SameSite/Max-Age）。
+use actix_web::cookie::Cookie;
 use time::Duration;
 
 /// 认证 cookie 应用作用域（isolate-auth-cookie-scope）：带 scope 时 cookie 名
@@ -571,15 +576,10 @@ fn cookie_secure() -> bool {
 /// localhost still carry the cookie, preventing repeated login prompts after page
 /// refresh. Production (HTTPS, Secure=true) uses Strict for stronger CSRF protection.
 ///
-/// 单一实现 = `common::csrf::same_site_for`（CSRF cookie 同档）；档位语义 1:1，
-/// 仅做**跨 crate 版本**类型映射——actix-web 转出的 `cookie`(0.16) 与本文件直接
-/// 依赖的 `cookie`(0.18) 是不同版本的同名类型，值语义一致（Strict/Lax/None）。
-fn cookie_same_site() -> cookie::SameSite {
-    match common::csrf::same_site_for(cookie_secure()) {
-        actix_web::cookie::SameSite::Strict => cookie::SameSite::Strict,
-        actix_web::cookie::SameSite::Lax => cookie::SameSite::Lax,
-        actix_web::cookie::SameSite::None => cookie::SameSite::None,
-    }
+/// 单一实现 = `common::csrf::same_site_for`（CSRF cookie 同档）；两侧同用
+/// `actix_web::cookie::SameSite`（同一 crate 版本）⇒ 直接取值，无跨版本映射。
+fn cookie_same_site() -> actix_web::cookie::SameSite {
+    common::csrf::same_site_for(cookie_secure())
 }
 
 fn set_cookie(

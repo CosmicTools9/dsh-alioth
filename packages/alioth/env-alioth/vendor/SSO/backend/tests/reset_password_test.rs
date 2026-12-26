@@ -104,15 +104,14 @@ async fn setup_user(pool: &PgPool, email: &str) -> i64 {
 }
 
 async fn cleanup_by_email(pool: &PgPool, email: &str) {
-    sqlx::query(
+    ::common::testing::cleanup_exec!(
+        pool,
         r#"
         DELETE FROM isahl_auth.password_reset_tokens
         WHERE user_id IN (SELECT fk_user FROM isahl_auth.auth_user_emails WHERE email = $1)
         "#,
+        email
     )
-    .bind(email)
-    .execute(pool)
-    .await
     .ok();
     // 邮箱行先行（auth_user_emails 入边 FK 无 ON DELETE CASCADE）：先取 id 再删
     let user_ids: Vec<i64> =
@@ -121,16 +120,18 @@ async fn cleanup_by_email(pool: &PgPool, email: &str) {
             .fetch_all(pool)
             .await
             .unwrap_or_default();
-    sqlx::query("DELETE FROM isahl_auth.auth_user_emails WHERE fk_user = ANY($1)")
-        .bind(&user_ids)
-        .execute(pool)
-        .await
-        .ok();
-    sqlx::query("DELETE FROM isahl_auth.auth_users WHERE id = ANY($1)")
-        .bind(&user_ids)
-        .execute(pool)
-        .await
-        .ok();
+    ::common::testing::cleanup_exec!(
+        pool,
+        "DELETE FROM isahl_auth.auth_user_emails WHERE fk_user = ANY($1)",
+        &user_ids
+    )
+    .ok();
+    ::common::testing::cleanup_exec!(
+        pool,
+        "DELETE FROM isahl_auth.auth_users WHERE id = ANY($1)",
+        &user_ids
+    )
+    .ok();
 }
 
 fn generate_token() -> String {

@@ -1,0 +1,86 @@
+{
+  "version": 1,
+  "scope": "db-touching-gates",
+  "note": "登记「触活真源的 check 脚本所消费的 committed 基线」的真源方向。判据见 scripts/check/check-baseline-truth-direction.ts。禁止组合：authority=live ∧ invariant=snapshot-equality（= 把活真源冻结成快照、反过来判活面「漂移」）；authority=live ∧ refresh=human（= 合法变更需人工刷基线）。",
+  "entries": {
+    "scripts/check/baselines/uid-row-code-space.baseline.json": {
+      "owner": "scripts/check/check-uid-row-code-space.ts",
+      "authority": "live",
+      "invariant": "debt-ratchet",
+      "refresh": "human",
+      "regen": "bun scripts/check/check-uid-row-code-space.ts --write-baseline",
+      "note": "uid 行 id 前缀 ≠ 表码的存量表（活库行数据）；修复需重编号与引用迁移，登记只减不增"
+    },
+    "scripts/check/baselines/block-json-baseline.json": {
+      "owner": "scripts/check/check-block-json.ts",
+      "authority": "source",
+      "invariant": "debt-ratchet",
+      "refresh": "code-change",
+      "regen": "bun scripts/check/check-block-json.ts --write-baseline",
+      "note": "block.json 形状/引用存量欠债；正本 = schema 与 block.json 源码"
+    },
+    "scripts/check/baselines/entity-coordinates-declared-baseline.json": {
+      "owner": "scripts/check/check-entity-coordinates-declared.ts",
+      "authority": "source",
+      "invariant": "debt-ratchet",
+      "refresh": "code-change",
+      "regen": "bun scripts/check/check-entity-coordinates-declared.ts --write-baseline",
+      "note": "service.json 实体缺 coordinates 的存量缺口（正本 = SERVICE_SPEC §3.1）"
+    },
+    "scripts/check/data/dk-projection-tables.tsv": {
+      "owner": "scripts/check/check-entity-coordinates-declared.ts",
+      "authority": "source",
+      "invariant": "projection-cache",
+      "refresh": "auto",
+      "regen": "bun scripts/generate-dk-tables.ts --out scripts/check/data/dk-projection-tables.tsv",
+      "note": "承载 dk 投影列的表清单：源码派生的提交式投影，生成器无条件重放"
+    },
+    "scripts/check/data/ontology-reference-registrations.tsv": {
+      "owner": "scripts/check/check-ontology-semantic-reference-divergence.ts",
+      "authority": "source",
+      "invariant": "debt-ratchet",
+      "refresh": "code-change",
+      "regen": "bun scripts/check/check-ontology-semantic-reference-divergence.ts --write-registrations",
+      "note": "本体语义引用登记表（人工审阅登记面）——判据 = 声明 vs 登记的差集只减不增；新增登记随代码变更补齐（不在本轮批注闭环改动面内，补登记以满足 R1-coverage）"
+    },
+    "scripts/check/data/external-skills.tsv": {
+      "owner": "scripts/check/check-agent-prompt-refs.ts",
+      "authority": "source",
+      "invariant": "rule-conformance",
+      "refresh": "human",
+      "regen": "手工维护（托管面/全局面技能增删时同步，见文件头注；无生成器）",
+      "note": "仓外技能登记册（版本控制权威，正本 = 本登记册自身）——判据 = prompt-optimization :: skill-refs-resolvable（必调技能列引用可解析）"
+    },
+    "scripts/check/baselines/ns-self-subject-pending.txt": {
+      "owner": "scripts/check/check-actor-identity-integrity.ts",
+      "authority": "source",
+      "invariant": "debt-ratchet",
+      "refresh": "human",
+      "note": "「本我（业务主体）」声明待办登记：活库断言 5 未达成的 ns 清单（由 ns owner 声明驱动，只减不增；达成后删除条目）"
+    },
+    "scripts/check/baselines/ns-seed-dml.baseline.tsv": {
+      "owner": "scripts/check/check-seed-layer-ownership.ts",
+      "authority": "source",
+      "invariant": "debt-ratchet",
+      "refresh": "code-change",
+      "regen": "bun scripts/check/check-seed-layer-ownership.ts --init",
+      "note": "ns 种子面模型级契约表 DML 存量（正本 = 各 ns 仓 seed 文件；随各 ns 收敛逐条删除，只减不增）"
+    },
+    "scripts/check/baselines/task-ledger-verified-evidence.baseline.tsv": {
+      "owner": "scripts/check/check-task-ledger.ts",
+      "authority": "source",
+      "invariant": "debt-ratchet",
+      "refresh": "human",
+      "regen": "bun scripts/check/check-task-ledger.ts --init",
+      "note": "账本 Verified 段无证据/deferral 证据存量条目（正本 = .planning/ledger/*.md 源文件与 skill 五行制；登记只减不增，补证据即收缩"
+    },
+    "scripts/check/baselines/prompt-refs-canon-restatement.baseline.txt": {
+      "owner": "scripts/check/check-agent-prompt-refs.ts",
+      "authority": "source",
+      "invariant": "debt-ratchet",
+      "refresh": "human",
+      "regen": "bun scripts/check/check-agent-prompt-refs.ts --init",
+      "note": "指针面对非门禁正本的 ≥40 字符逐字复述存量（正本 = openspec/specs 能力 spec；收敛为指针即收缩，只减不增）"
+    }
+  }
+}

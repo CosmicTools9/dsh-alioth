@@ -1,6 +1,6 @@
 # Framework/backend mise 配置
 # Rust workspace 共享库
-# 使用本机系统 Rust 1.98.0（通过 rustup）
+# 使用本机系统 Rust（rustup 管理，非 mise pin；版本 pin = 根 rust-toolchain.toml）
 
 [tasks]
 # cargo 目标目录统一经映射取值（scripts/lib/cargo-target-dirs.sh 的用途 check =
@@ -22,11 +22,11 @@ test = { description = "运行 workspace 所有测试", run = ["RUST_TEST_THREAD
 # 代码检查和格式化验证
 lint = { description = "运行 clippy 和格式化检查", run = [
   "env CARGO_TARGET_DIR=\"$(bash ../../scripts/cargo-target.sh check)\" cargo clippy --workspace -- -D warnings",
-  "cargo fmt --check",
+  "cargo fmt --all --check",
 ] }
 
-# 自动格式化
-fmt = { description = "自动格式化代码", run = ["cargo fmt"] }
+# 自动格式化（根虚拟 workspace 无单 package target，MUST --all）
+fmt = { description = "自动格式化代码", run = ["cargo fmt --all"] }
 
 # 清理 root workspace 的构建缓存（映射目录）。清空的是**整个** root workspace 缓存
 # （Framework/Gateway/SSO/OpenActivity 共用 <仓父目录>/.tmp/alioth-check）——只清单包用

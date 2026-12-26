@@ -55,11 +55,71 @@ pub struct CertDraft {
     pub confidence: Option<f64>,
 }
 
+/// 单页解压后上限（解压炸弹防护；PDF 属不可信输入面）。
+pub const MAX_PAGE_DECOMPRESSED_BYTES: usize = 32 * 1024 * 1024;
+
+/// PDF 字节 → 文本层（**单一实现**：`lopdf 0.46`，含 ToUnicode CMap 与解压上限）。
+///
+/// 同源消费：本院 [`extract_pdf_text`]/[`extract_pdf_text_full`] 与 Gateway 附件解析
+/// （`api/chat_sessions/attachment_parse.rs`）同经此函数。2026-11-13 前两处各自直连
+/// `pdf-extract 0.12`，后者钉 `lopdf 0.42` ⇒ 编译图出现两代 lopdf（连带 aes/cipher/digest 旧代）。
+pub fn extract_pdf_text_layer(bytes: &[u8]) -> Result<String, RecognitionError> {
+    let doc = lopdf::Document::load_mem(bytes)
+        .map_err(|e| RecognitionError::NoTextLayer(format!("PDF 解析失败（{e}）")))?;
+    let pages: Vec<u32> = doc.get_pages().keys().copied().collect();
+    if pages.is_empty() {
+        return Err(RecognitionError::NoTextLayer(
+            "PDF 无可读页（页树为空）".into(),
+        ));
+    }
+    doc.extract_text_with_limit(&pages, MAX_PAGE_DECOMPRESSED_BYTES)
+        .map_err(|e| RecognitionError::NoTextLayer(format!("PDF 文本层提取失败（{e}）")))
+}
+
+/// PDF 字节 → **逐页**文本层（页序 = 文档页序，含无文本层的扫描页）。
+///
+/// 与 [`extract_pdf_text_layer`] 同源（同一 `lopdf` 文档、同一解压上限）；逐页文本按页序拼接
+/// 即等于整篇结果。单页内容流解析/解压失败 ⇒ 该页 `Err(原因)`，**不影响其他页**
+/// （调用方按页做失败隔离）。无页树 ⇒ 整体 `NoTextLayer`。
+///
+/// 实现注：`extract_text_chunks*` 以**内容流**为粒度（单页可能多段），故逐页各取一次再拼接，
+/// 保证返回 1 条 = 1 页。
+pub fn extract_pdf_text_pages(
+    bytes: &[u8],
+) -> Result<Vec<Result<String, String>>, RecognitionError> {
+    let doc = lopdf::Document::load_mem(bytes)
+        .map_err(|e| RecognitionError::NoTextLayer(format!("PDF 解析失败（{e}）")))?;
+    let pages: Vec<u32> = doc.get_pages().keys().copied().collect();
+    if pages.is_empty() {
+        return Err(RecognitionError::NoTextLayer(
+            "PDF 无可读页（页树为空）".into(),
+        ));
+    }
+    let mut out = Vec::with_capacity(pages.len());
+    for page in pages {
+        let mut buf = String::new();
+        let mut failure: Option<String> = None;
+        for chunk in doc.extract_text_chunks_with_limit(&[page], MAX_PAGE_DECOMPRESSED_BYTES) {
+            match chunk {
+                Ok(text) => buf.push_str(&text),
+                Err(e) => {
+                    failure = Some(e.to_string());
+                    break;
+                }
+            }
+        }
+        out.push(match failure {
+            Some(e) => Err(e),
+            None => Ok(buf),
+        });
+    }
+    Ok(out)
+}
+
 /// 转换：提取 PDF 文本层；扫描件/无文本层 → [`RecognitionError::NoTextLayer`]；
 /// 超长截断（返回 `(文本, 是否截断)`）。
 pub fn extract_pdf_text(bytes: &[u8]) -> Result<(String, bool), RecognitionError> {
-    let raw = pdf_extract::extract_text_from_mem(bytes)
-        .map_err(|e| RecognitionError::NoTextLayer(format!("PDF 解析失败（{e}）")))?;
+    let raw = extract_pdf_text_layer(bytes)?;
     let text = raw.trim();
     if text.is_empty() {
         return Err(RecognitionError::NoTextLayer(
@@ -69,6 +129,71 @@ pub fn extract_pdf_text(bytes: &[u8]) -> Result<(String, bool), RecognitionError
     let truncated = text.chars().count() > MAX_TEXT_CHARS;
     let clipped: String = text.chars().take(MAX_TEXT_CHARS).collect();
     Ok((clipped, truncated))
+}
+
+/// 转换：提取 PDF 文本层**全文**（MUST NOT 截断；PRD 入库用）。
+/// 扫描件/无文本层 → [`RecognitionError::NoTextLayer`]。
+pub fn extract_pdf_text_full(bytes: &[u8]) -> Result<String, RecognitionError> {
+    let raw = extract_pdf_text_layer(bytes)?;
+    let text = raw.trim();
+    if text.is_empty() {
+        return Err(RecognitionError::NoTextLayer(
+            "扫描版 PDF 无文本层，无法自动识别；请使用文本版 PDF 或手工录入".into(),
+        ));
+    }
+    Ok(text.to_string())
+}
+
+/// 提取 DOCX 正文（`word/document.xml` 的 `w:t` 文本；`w:p` 段落换行）。
+///
+/// 标准库 zip + quick-xml（NO_REGEX_FOR_PARSING）；MUST NOT 截断。
+pub fn extract_docx_text(bytes: &[u8]) -> Result<String, RecognitionError> {
+    use std::io::Read;
+
+    let cursor = std::io::Cursor::new(bytes);
+    let mut archive = zip::ZipArchive::new(cursor)
+        .map_err(|e| RecognitionError::NoTextLayer(format!("DOCX 解析失败（{e}）")))?;
+    let mut xml = String::new();
+    archive
+        .by_name("word/document.xml")
+        .map_err(|_| RecognitionError::NoTextLayer("DOCX 缺少 word/document.xml".into()))?
+        .read_to_string(&mut xml)
+        .map_err(|e| RecognitionError::NoTextLayer(format!("DOCX 读取失败（{e}）")))?;
+
+    let mut reader = quick_xml::Reader::from_str(&xml);
+    let mut out = String::new();
+    let mut in_text = false;
+    loop {
+        match reader.read_event() {
+            Ok(quick_xml::events::Event::Start(e)) if e.name().as_ref() == "w:t" => {
+                in_text = true;
+            }
+            Ok(quick_xml::events::Event::End(e)) if e.name().as_ref() == "w:t" => {
+                in_text = false;
+            }
+            Ok(quick_xml::events::Event::End(e)) if e.name().as_ref() == "w:p" => {
+                out.push('\n');
+            }
+            Ok(quick_xml::events::Event::Empty(e)) if e.name().as_ref() == "w:p" => {
+                out.push('\n');
+            }
+            Ok(quick_xml::events::Event::Text(e)) if in_text => {
+                out.push_str(e.xml10_content().as_ref());
+            }
+            Ok(quick_xml::events::Event::Eof) => break,
+            Err(e) => {
+                return Err(RecognitionError::NoTextLayer(format!(
+                    "DOCX XML 解析失败（{e}）"
+                )))
+            }
+            _ => {}
+        }
+    }
+    let text = out.trim();
+    if text.is_empty() {
+        return Err(RecognitionError::NoTextLayer("DOCX 无可用文本".into()));
+    }
+    Ok(text.to_string())
 }
 
 const CERT_SYSTEM_PROMPT: &str = "你是企业资质证照制式识别引擎。将用户提供的证书文本整理为 JSON 输出，\
@@ -222,6 +347,34 @@ mod tests {
     #[test]
     fn extract_rejects_garbage_bytes() {
         let err = extract_pdf_text(b"not a pdf").unwrap_err();
+        assert!(matches!(err, RecognitionError::NoTextLayer(_)));
+    }
+
+    #[test]
+    fn extract_docx_reads_paragraph_text() {
+        use std::io::Write;
+        let mut cursor = std::io::Cursor::new(Vec::new());
+        {
+            let mut zip = zip::ZipWriter::new(&mut cursor);
+            zip.start_file(
+                "word/document.xml",
+                zip::write::SimpleFileOptions::default(),
+            )
+            .expect("start");
+            let xml = r#"<?xml version="1.0"?><w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body><w:p><w:r><w:t>门户支持下单</w:t></w:r></w:p><w:p><w:r><w:t>支持退货</w:t></w:r></w:p></w:body></w:document>"#;
+            zip.write_all(xml.as_bytes()).expect("write");
+            zip.finish().expect("finish");
+        }
+        let bytes = cursor.into_inner();
+        let text = extract_docx_text(&bytes).expect("docx");
+        assert!(text.contains("门户支持下单"));
+        assert!(text.contains("支持退货"));
+        assert!(text.contains('\n'), "段落应换行");
+    }
+
+    #[test]
+    fn extract_docx_rejects_non_zip() {
+        let err = extract_docx_text(b"not a docx").unwrap_err();
         assert!(matches!(err, RecognitionError::NoTextLayer(_)));
     }
 }

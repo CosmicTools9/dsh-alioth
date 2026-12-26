@@ -1,0 +1,76 @@
+{
+  "@context": {
+    "@version": 1.1,
+    "@vocab": "https://alioth.isahl.com/ontology/vocab#",
+    "alioth": "https://alioth.isahl.com/ontology/vocab#",
+    "skos": "http://www.w3.org/2004/02/skos/core#",
+    "rdfs": "http://www.w3.org/2000/01/rdf-schema#",
+    "xsd": "http://www.w3.org/2001/XMLSchema#",
+    "packetVersion": "alioth:packetVersion",
+    "modelVersion": "alioth:modelVersion",
+    "baseIri": "alioth:baseIri",
+    "packetId": "alioth:packetId",
+    "provenance": "alioth:provenance",
+    "snapshot": "alioth:snapshot",
+    "relationIndex": "alioth:relationIndex",
+    "semanticIndex": "alioth:semanticIndex",
+    "concepts": {
+      "@id": "alioth:concept",
+      "@container": "@set"
+    },
+    "relations": {
+      "@id": "alioth:relation",
+      "@container": "@set"
+    },
+    "table": "alioth:table",
+    "label": "skos:prefLabel",
+    "definition": "skos:definition",
+    "category": "alioth:category",
+    "parents": {
+      "@id": "rdfs:subClassOf",
+      "@type": "@id",
+      "@container": "@set"
+    },
+    "fields": {
+      "@id": "alioth:field",
+      "@container": "@set"
+    },
+    "name": "alioth:name",
+    "dataType": "alioth:dataType",
+    "nullable": {
+      "@id": "alioth:nullable",
+      "@type": "xsd:boolean"
+    },
+    "semantics": {
+      "@id": "alioth:semanticAnnotation",
+      "@container": "@set"
+    },
+    "term": "alioth:term",
+    "synonyms": {
+      "@id": "skos:altLabel",
+      "@container": "@set"
+    },
+    "enums": {
+      "@id": "alioth:enumValue",
+      "@container": "@set"
+    },
+    "code": "alioth:code",
+    "source": {
+      "@id": "alioth:source",
+      "@type": "@id"
+    },
+    "target": {
+      "@id": "alioth:target",
+      "@type": "@id"
+    },
+    "predicate": "alioth:predicate",
+    "mechanism": "alioth:mechanism",
+    "cardinality": "alioth:cardinality",
+    "role": "alioth:role",
+    "junction": "alioth:junction",
+    "localKey": "alioth:localKey",
+    "targetKey": "alioth:targetKey",
+    "junctionLeftKey": "alioth:junctionLeftKey",
+    "junctionRightKey": "alioth:junctionRightKey"
+  }
+}

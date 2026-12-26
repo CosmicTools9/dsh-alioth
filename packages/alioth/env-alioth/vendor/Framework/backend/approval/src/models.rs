@@ -4,6 +4,27 @@ use crud::reference::{Card, HasReferenceJoins, JoinKind, ReferenceJoin};
 use serde::{Deserialize, Serialize};
 use sqlx::FromRow;
 
+/// 「最新审批事件」存在性谓词 —— `fk_approve` 显示解析的**唯一正本**。
+///
+/// 语义：实例侧事件 `oe` 所指向的模板 op（`oe.ref_right` → `zc_id_even-approve` 行）
+/// MUST 仍被某个在册流程经 `zc_id_process_rr_operation` 绑定（`oe2.ref_left`），
+/// 未绑定的孤立事件不参与显示解析。
+///
+/// 别名契约：外层事件表别名固定 `oe`（调用点自行提供），内层固定 `oe2`/`rro2`。
+///
+/// 形态选择：`concat!` 只接受字面量（`const &str` 无法内联进编译期 SQL），故以 macro
+/// 单点暴露（与 `common::leaf_relname!` 同理）。调用点 MUST 引
+/// `crate::models::latest_event_exists!()`，禁止再内联一份同文本。
+macro_rules! latest_event_exists {
+    () => {
+        "EXISTS (SELECT 1 FROM isahl.zc_id_operation_rr_event oe2 \
+         JOIN isahl.zc_id_process_rr_operation rro2 \
+         ON rro2.ref_right = oe2.ref_left AND rro2.deleted_at IS NULL \
+         WHERE oe2.ref_right = oe.ref_right AND oe2.deleted_at IS NULL)"
+    };
+}
+pub(crate) use latest_event_exists;
+
 // ── ApprovalFlow ──────────────────────────────────────────────
 // 表: isahl."zc_id_proc-approve"（zc_id_process 审批族子类；create 落子类表，
 // 读路径经基表 zc_id_process 继承并集——与工艺路线共享流程系统）
@@ -83,6 +104,11 @@ impl AliothDbEntity for ApprovalFlow {
     const ENTITY_NAME: &'static str = "approval-flow";
     const SOFT_DELETE: bool = true;
     const HAS_AUDIT: bool = false;
+    /// 写径坐标静态声明（forbid-empty-coordinates fail-closed；与 `crate::dk::DkEntity::JcFtaNa`
+    /// 及仓储创建坐标一致）：系统管理场景 / 审批内容维度 / 审批方案功能（JC/FTA/↑_NA）。
+    const DK_SCENE: Option<&'static str> = Some("JC");
+    const DK_FACTOR: Option<&'static str> = Some("FTA");
+    const DK_FUNCTION: Option<&'static str> = Some("↑_NA");
 }
 
 // ── FlowNode ──────────────────────────────────────────────────
@@ -141,7 +167,7 @@ pub struct ApprovalInstance {
     /// 引用解析嵌入（事件 notice 经 rr_event 桥派生；fk_subject → auth_users 用户名）
     #[sqlx(default)]
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub _refs: Option<serde_json::Value>,
+    pub _refs: Option<crud::RefsJson>,
 }
 
 impl Identifiable for ApprovalInstance {
@@ -154,15 +180,15 @@ impl AliothDbEntity for ApprovalInstance {
     fn table_name() -> &'static str {
         "isahl.\"zc_id_oper-approve\""
     }
-    const SELECT_FIELDS: &'static str = "id, notice AS node_name, code, \
+    const SELECT_FIELDS: &'static str = concat!(
+        "id, notice AS node_name, code, \
          (SELECT oe.ref_right FROM isahl.zc_id_operation_rr_event oe \
-          WHERE oe.ref_left = e.id AND oe.deleted_at IS NULL \
-            AND EXISTS (SELECT 1 FROM isahl.zc_id_operation_rr_event oe2 \
-                        JOIN isahl.zc_id_process_rr_operation rro2 \
-                          ON rro2.ref_right = oe2.ref_left AND rro2.deleted_at IS NULL \
-                        WHERE oe2.ref_right = oe.ref_right AND oe2.deleted_at IS NULL) \
+          WHERE oe.ref_left = e.id AND oe.deleted_at IS NULL AND ",
+        latest_event_exists!(),
+        " \
           ORDER BY oe.created_at LIMIT 1) AS fk_approve, \
-         fk_subject, comments, created_at, updated_at, deleted_at";
+         fk_subject, comments, created_at, updated_at, deleted_at"
+    );
     const ENTITY_NAME: &'static str = "approval-instance";
     const SOFT_DELETE: bool = true;
     const HAS_AUDIT: bool = false;
@@ -194,7 +220,7 @@ pub struct ApprovalAction {
     /// qk_date → zc_id_scal-date 日标量）
     #[sqlx(default)]
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub _refs: Option<serde_json::Value>,
+    pub _refs: Option<crud::RefsJson>,
 }
 
 impl Identifiable for ApprovalAction {
@@ -377,7 +403,7 @@ pub struct DelegationRule {
     /// 引用解析嵌入（qk_period → zc_id_segm-date 的 date_st/date_ed）
     #[sqlx(default)]
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub _refs: Option<serde_json::Value>,
+    pub _refs: Option<crud::RefsJson>,
 }
 
 impl Identifiable for DelegationRule {

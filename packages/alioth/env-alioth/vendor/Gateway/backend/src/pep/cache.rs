@@ -22,7 +22,7 @@ pub const DEFAULT_PROBE_TTL: Duration = Duration::from_secs(2);
 /// 每周期单航班直查 `isahl_auth.ngac_policy_version`（pool 直查——HTTP 探针
 /// 端点 `GET /api/ngac/policy-version` 已随决策面收紧删除，零消费者不复存在）；
 /// 版本变化即清空本 worker 列缓存。探针失败返回 `Unavailable`——调用方 MUST
-/// 绕过缓存直调 PDP。standalone / NGAC_FAIL_OPEN（无 PDP 客户端）不探针。
+/// 绕过缓存直调 PDP。standalone / e2e-test-mode（无 PDP 客户端）不探针。
 pub struct VersionProbe {
     state: RwLock<ProbeState>,
     probe_ttl: Duration,

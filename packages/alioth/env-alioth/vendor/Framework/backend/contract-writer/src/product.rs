@@ -11,7 +11,17 @@ use trigger_registry::lifecycle::derive_form_type;
 
 use crate::models::{ContractProductInput, ProductPairInput, ProductRowInput};
 
-const SALES_INSERT: &str = r#"INSERT INTO "isahl"."zc_id_prod-freight_road-sales"
+/// 产品叶表族（编译期固化；族码由调用方白名单校验）
+fn product_insert_sql(family: &str, is_sales: bool) -> &'static str {
+    match (family, is_sales) {
+        ("rail", true) => SALES_INSERT_RAIL,
+        ("rail", false) => PURCHASE_INSERT_RAIL,
+        (_, true) => SALES_INSERT_ROAD,
+        (_, false) => PURCHASE_INSERT_ROAD,
+    }
+}
+
+const SALES_INSERT_ROAD: &str = r#"INSERT INTO "isahl"."zc_id_prod-freight_road-sales"
    (id, code, notice, comments, "fk_subj-demand", "fk_subj-provider",
     fk_line, "ck_vehicle-form", fk_previous, dk_scene, dk_factor, dk_function,
     qk_price, qk_w_lading, qk_period, "_f_", "_t_", created_by_id,
@@ -23,7 +33,31 @@ const SALES_INSERT: &str = r#"INSERT INTO "isahl"."zc_id_prod-freight_road-sales
            $12, $13, $14, $15, $16, $17, ARRAY[$17]::bigint[], ARRAY[$17]::bigint[])
    RETURNING id"#;
 
-const PURCHASE_INSERT: &str = r#"INSERT INTO "isahl"."zc_id_prod-freight_road-purchase"
+const SALES_INSERT_RAIL: &str = r#"INSERT INTO "isahl"."zc_id_prod-freight_rail-sales"
+   (id, code, notice, comments, "fk_subj-demand", "fk_subj-provider",
+    fk_line, "ck_vehicle-form", fk_previous, dk_scene, dk_factor, dk_function,
+    qk_price, qk_w_lading, qk_period, "_f_", "_t_", created_by_id,
+    ak_permit_user, ak_access_user)
+   VALUES (isahl.gen_next_zuid(), $1, $2, $3, $4, $5, $6, $7, $8,
+           (SELECT id FROM "isahl"."zc_id_scene" WHERE code = $9 LIMIT 1),
+           (SELECT id FROM "isahl"."zc_id_factor" WHERE code = $10 LIMIT 1),
+           (SELECT id FROM "isahl"."zc_id_function" WHERE code = $11 LIMIT 1),
+           $12, $13, $14, $15, $16, $17, ARRAY[$17]::bigint[], ARRAY[$17]::bigint[])
+   RETURNING id"#;
+
+const PURCHASE_INSERT_ROAD: &str = r#"INSERT INTO "isahl"."zc_id_prod-freight_road-purchase"
+   (id, code, notice, comments, "fk_subj-demand", "fk_subj-provider",
+    fk_line, "ck_vehicle-form", fk_previous, dk_scene, dk_factor, dk_function,
+    qk_price, qk_w_lading, qk_period, "_f_", "_t_", created_by_id,
+    ak_permit_user, ak_access_user)
+   VALUES (isahl.gen_next_zuid(), $1, $2, $3, $4, $5, $6, $7, $8,
+           (SELECT id FROM "isahl"."zc_id_scene" WHERE code = $9 LIMIT 1),
+           (SELECT id FROM "isahl"."zc_id_factor" WHERE code = $10 LIMIT 1),
+           (SELECT id FROM "isahl"."zc_id_function" WHERE code = $11 LIMIT 1),
+           $12, $13, $14, $15, $16, $17, ARRAY[$17]::bigint[], ARRAY[$17]::bigint[])
+   RETURNING id"#;
+
+const PURCHASE_INSERT_RAIL: &str = r#"INSERT INTO "isahl"."zc_id_prod-freight_rail-purchase"
    (id, code, notice, comments, "fk_subj-demand", "fk_subj-provider",
     fk_line, "ck_vehicle-form", fk_previous, dk_scene, dk_factor, dk_function,
     qk_price, qk_w_lading, qk_period, "_f_", "_t_", created_by_id,
@@ -40,24 +74,37 @@ const PURCHASE_INSERT: &str = r#"INSERT INTO "isahl"."zc_id_prod-freight_road-pu
 /// `code` 是 `resolve_contract_product_ids_tx`（删除级联）与 `sync_auto_product_code_tx`（改号同步）
 /// 的**身份键**——同叶表出现同码产品会让解析命中错行/多行，故与合约 code 同口径：应用层查重、
 /// 软删不计、DB 无唯一索引（模型中心通道）。
-async fn ensure_product_code_unique_tx(
+/// 占用探针（bool 形态）：同查重口径，供调用方在撞码前顺延判别（consignment-writer 兜底单号防撞）。
+pub async fn is_product_code_taken_tx(
     conn: &mut PgConnection,
     code: &str,
-) -> Result<(), AliothError> {
-    let taken: bool = sqlx::query_scalar(
+) -> Result<bool, AliothError> {
+    sqlx::query_scalar(
         r#"SELECT EXISTS (
              SELECT 1 FROM "isahl"."zc_id_prod-freight_road-sales"
               WHERE code = $1 AND deleted_at IS NULL
              UNION ALL
              SELECT 1 FROM "isahl"."zc_id_prod-freight_road-purchase"
               WHERE code = $1 AND deleted_at IS NULL
+             UNION ALL
+             SELECT 1 FROM "isahl"."zc_id_prod-freight_rail-sales"
+              WHERE code = $1 AND deleted_at IS NULL
+             UNION ALL
+             SELECT 1 FROM "isahl"."zc_id_prod-freight_rail-purchase"
+              WHERE code = $1 AND deleted_at IS NULL
            )"#,
     )
     .bind(code)
     .fetch_one(&mut *conn)
     .await
-    .map_err(AliothError::from_sqlx)?;
-    if taken {
+    .map_err(AliothError::from_sqlx)
+}
+
+async fn ensure_product_code_unique_tx(
+    conn: &mut PgConnection,
+    code: &str,
+) -> Result<(), AliothError> {
+    if is_product_code_taken_tx(conn, code).await? {
         return Err(AliothError::Validation {
             field: "code".into(),
             message: format!("PRODUCT_CODE_TAKEN: 产品编号 {code} 已存在"),
@@ -74,6 +121,17 @@ pub async fn insert_product_row_tx(
     conn: &mut PgConnection,
     input: &ProductRowInput<'_>,
 ) -> Result<i64, AliothError> {
+    insert_product_row_family_tx(conn, input, "road").await
+}
+
+/// 同 [`insert_product_row_tx`]，但按族落叶表（`road` / `rail`）。
+///
+/// 族只决定叶表名；列集合与形态派生完全一致。调用方 MUST 先白名单校验族码。
+pub async fn insert_product_row_family_tx(
+    conn: &mut PgConnection,
+    input: &ProductRowInput<'_>,
+    family: &str,
+) -> Result<i64, AliothError> {
     ensure_product_code_unique_tx(conn, input.code).await?;
     let (form, tier) = derive_form_type(input.fn_code).ok_or_else(|| AliothError::Validation {
         field: "fnCode".into(),
@@ -83,11 +141,7 @@ pub async fn insert_product_row_tx(
         ),
     })?;
 
-    let sql = if input.is_sales {
-        SALES_INSERT
-    } else {
-        PURCHASE_INSERT
-    };
+    let sql = product_insert_sql(family, input.is_sales);
     let id: i64 = sqlx::query_scalar(sql)
         .bind(input.code)
         .bind(input.notice)
@@ -180,7 +234,7 @@ pub async fn create_contract_transport_product_tx(
 
 const STOP_INSERT: &str = r#"INSERT INTO "isahl"."zc_id_prod-transport_rr_stop"
    (id, code, ref_left, ref_right, ck_category, created_by_id)
-   SELECT isahl.gen_next_uid(288), $1, $2, $3,
+   SELECT isahl.gen_next_uid(364), $1, $2, $3,
           (SELECT id FROM "isahl"."zc_id_cate-traffic" WHERE code = $4 LIMIT 1),
           $5
    ON CONFLICT DO NOTHING"#;
@@ -293,7 +347,18 @@ pub async fn insert_product_pair_tx(
     conn: &mut PgConnection,
     input: &ProductPairInput<'_>,
 ) -> Result<(i64, i64), AliothError> {
-    let main_id = insert_product_row_tx(
+    insert_product_pair_family_tx(conn, input, "road").await
+}
+
+/// 同 [`insert_product_pair_tx`]，按族落叶表（`road` / `rail`）。
+///
+/// 主/镜像两行同族（方向相反）；调用方 MUST 先白名单校验族码。
+pub async fn insert_product_pair_family_tx(
+    conn: &mut PgConnection,
+    input: &ProductPairInput<'_>,
+    family: &str,
+) -> Result<(i64, i64), AliothError> {
+    let main_id = insert_product_row_family_tx(
         conn,
         &ProductRowInput {
             is_sales: input.is_sales,
@@ -313,11 +378,12 @@ pub async fn insert_product_pair_tx(
             factor_code: input.factor_code,
             user_id: input.user_id,
         },
+        family,
     )
     .await?;
 
     let mirror_code = format!("{}-R", input.code);
-    let mirror_id = insert_product_row_tx(
+    let mirror_id = insert_product_row_family_tx(
         conn,
         &ProductRowInput {
             is_sales: !input.is_sales,
@@ -339,6 +405,7 @@ pub async fn insert_product_pair_tx(
             factor_code: input.factor_code,
             user_id: input.user_id,
         },
+        family,
     )
     .await?;
 
@@ -371,4 +438,140 @@ pub async fn resolve_contract_sales_product_tx(
     .await
     .map(|opt| opt.flatten())
     .map_err(AliothError::from_sqlx)
+}
+
+/// 产品↔项目桥的叶表角色（父 `zc_id_production_rr_project` 为继承父，直插违规）。
+///
+/// 桥行 MUST 落「产品在该项目上下文中的角色」对应叶表；写件只接受本枚举，
+/// 5 个叶表各持静态 INSERT 常量（可枚举集合 ⇒ 禁拼表名，叶表铁律 §8.5）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ProductProjectBridge {
+    /// 项目内容
+    Content,
+    /// 项目数据
+    Data,
+    /// 项目采购
+    Purchase,
+    /// 项目诉求
+    Request,
+    /// 项目需求
+    Demand,
+}
+
+impl ProductProjectBridge {
+    /// 幂等关联 SQL（同 (product, project) 活动行已存在则跳过）。
+    const fn link_sql(self) -> &'static str {
+        match self {
+            Self::Content => {
+                r#"INSERT INTO "isahl"."zc_id_prod-made_rr_project"
+                     (ref_left, ref_right, notice, created_by_id, updated_by_id)
+                   SELECT $1, $2, '项目关联', $3, $3
+                   WHERE NOT EXISTS (
+                     SELECT 1 FROM "isahl"."zc_id_prod-made_rr_project" x
+                     WHERE x.ref_left = $1 AND x.ref_right = $2 AND x.deleted_at IS NULL
+                   )"#
+            }
+            Self::Data => {
+                r#"INSERT INTO "isahl"."zc_id_prod-prj_data_rr_project"
+                     (ref_left, ref_right, notice, created_by_id, updated_by_id)
+                   SELECT $1, $2, '项目关联', $3, $3
+                   WHERE NOT EXISTS (
+                     SELECT 1 FROM "isahl"."zc_id_prod-prj_data_rr_project" x
+                     WHERE x.ref_left = $1 AND x.ref_right = $2 AND x.deleted_at IS NULL
+                   )"#
+            }
+            Self::Purchase => {
+                r#"INSERT INTO "isahl"."zc_id_prod-purchase_rr_project"
+                     (ref_left, ref_right, notice, created_by_id, updated_by_id)
+                   SELECT $1, $2, '项目关联', $3, $3
+                   WHERE NOT EXISTS (
+                     SELECT 1 FROM "isahl"."zc_id_prod-purchase_rr_project" x
+                     WHERE x.ref_left = $1 AND x.ref_right = $2 AND x.deleted_at IS NULL
+                   )"#
+            }
+            Self::Request => {
+                r#"INSERT INTO "isahl"."zc_id_prod-request_rr_project"
+                     (ref_left, ref_right, notice, created_by_id, updated_by_id)
+                   SELECT $1, $2, '项目关联', $3, $3
+                   WHERE NOT EXISTS (
+                     SELECT 1 FROM "isahl"."zc_id_prod-request_rr_project" x
+                     WHERE x.ref_left = $1 AND x.ref_right = $2 AND x.deleted_at IS NULL
+                   )"#
+            }
+            Self::Demand => {
+                r#"INSERT INTO "isahl"."zc_id_prod-sales_rr_project"
+                     (ref_left, ref_right, notice, created_by_id, updated_by_id)
+                   SELECT $1, $2, '项目关联', $3, $3
+                   WHERE NOT EXISTS (
+                     SELECT 1 FROM "isahl"."zc_id_prod-sales_rr_project" x
+                     WHERE x.ref_left = $1 AND x.ref_right = $2 AND x.deleted_at IS NULL
+                   )"#
+            }
+        }
+    }
+
+    const fn unlink_sql(self) -> &'static str {
+        match self {
+            Self::Content => {
+                r#"UPDATE "isahl"."zc_id_prod-made_rr_project"
+                   SET deleted_at = now(), updated_at = now()
+                   WHERE ref_left = $1 AND ref_right = $2 AND deleted_at IS NULL"#
+            }
+            Self::Data => {
+                r#"UPDATE "isahl"."zc_id_prod-prj_data_rr_project"
+                   SET deleted_at = now(), updated_at = now()
+                   WHERE ref_left = $1 AND ref_right = $2 AND deleted_at IS NULL"#
+            }
+            Self::Purchase => {
+                r#"UPDATE "isahl"."zc_id_prod-purchase_rr_project"
+                   SET deleted_at = now(), updated_at = now()
+                   WHERE ref_left = $1 AND ref_right = $2 AND deleted_at IS NULL"#
+            }
+            Self::Request => {
+                r#"UPDATE "isahl"."zc_id_prod-request_rr_project"
+                   SET deleted_at = now(), updated_at = now()
+                   WHERE ref_left = $1 AND ref_right = $2 AND deleted_at IS NULL"#
+            }
+            Self::Demand => {
+                r#"UPDATE "isahl"."zc_id_prod-sales_rr_project"
+                   SET deleted_at = now(), updated_at = now()
+                   WHERE ref_left = $1 AND ref_right = $2 AND deleted_at IS NULL"#
+            }
+        }
+    }
+}
+
+/// 产品↔项目桥（项目关联合同/委托的最小写径）。
+/// 幂等：同一 (production, project) 活动行已存在则跳过。
+pub async fn link_product_project_tx(
+    tx: &mut sqlx::PgConnection,
+    bridge: ProductProjectBridge,
+    production_id: i64,
+    project_id: i64,
+    user_id: i64,
+) -> Result<(), common::AliothError> {
+    sqlx::query(bridge.link_sql())
+        .bind(production_id)
+        .bind(project_id)
+        .bind(user_id)
+        .execute(tx)
+        .await
+        .map_err(common::AliothError::from_sqlx)?;
+    Ok(())
+}
+
+/// 解除产品↔项目桥（软删）。
+pub async fn unlink_product_project_tx(
+    tx: &mut sqlx::PgConnection,
+    bridge: ProductProjectBridge,
+    production_id: i64,
+    project_id: i64,
+) -> Result<(), common::AliothError> {
+    sqlx::query(bridge.unlink_sql())
+        .bind(production_id)
+        .bind(project_id)
+        .execute(tx)
+        .await
+        .map_err(common::AliothError::from_sqlx)?;
+    Ok(())
 }

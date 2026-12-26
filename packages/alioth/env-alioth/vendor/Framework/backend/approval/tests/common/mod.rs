@@ -189,6 +189,138 @@ pub async fn grant_user_access(
     Ok(())
 }
 
+/// **授权断言专用**：把 user 授权**限定到单一 `resource_type`**（`fk_resource = 0` 集合级），
+/// 且 **MUST NOT** 建立 `admin` user_attribute 映射 —— 与 `grant_user_access` 的「超管 + 通配（`*`）」
+/// 语义相反（后者使一切授权校验失去约束；实测 2026-10-16：44 处 `grant_user_access` fixture 全为装饰性）。
+///
+/// 用途：写「已授权 ⇒ 放行 / 未授权 ⇒ 拒」断言。未调用本函数、也未调用 `grant_user_access` 的用户
+/// 无任何 UA 映射 ⇒ 应被 `require_resource_access` 拒。
+#[allow(dead_code)] // 共享测试辅助：部分测试文件未使用（同本文件 serial_lock/test_code/grant_user_access 先例）
+pub async fn grant_scoped_access(
+    pool: &PgPool,
+    user_id: i64,
+    resource_type: &str,
+    actions: &[&str],
+) -> Result<(), sqlx::Error> {
+    // 0. 用户行（NGAC fk_user 外键）+ 非 admin 的 user_attribute
+    sqlx::query(
+        r#"INSERT INTO isahl_auth.auth_users
+           (id, username, user_type, is_active, created_at, updated_at,
+            failed_login_attempts, notification_preferences)
+           VALUES ($1, $2, 'standard', TRUE, NOW(), NOW(), 0, '{}'::jsonb)
+           ON CONFLICT DO NOTHING"#,
+    )
+    .bind(user_id)
+    .bind(format!("scoped-user-{}", user_id))
+    .execute(pool)
+    .await?;
+
+    let default_class: i64 = match sqlx::query_scalar(
+        "SELECT id FROM isahl_auth.ngac_policy_class WHERE o_name = 'default' LIMIT 1",
+    )
+    .fetch_optional(pool)
+    .await?
+    {
+        Some(id) => id,
+        None => {
+            sqlx::query_scalar(
+                r#"INSERT INTO isahl_auth.ngac_policy_class (o_name, description)
+                   VALUES ('default', '测试默认策略类') RETURNING id"#,
+            )
+            .fetch_one(pool)
+            .await?
+        }
+    };
+
+    let scoped_ua: i64 = match sqlx::query_scalar(
+        "SELECT id FROM isahl_auth.ngac_user_attribute WHERE o_name = 'scoped-test' AND deleted_at IS NULL LIMIT 1",
+    )
+    .fetch_optional(pool)
+    .await?
+    {
+        Some(id) => id,
+        None => sqlx::query_scalar(
+            r#"INSERT INTO isahl_auth.ngac_user_attribute (o_name, fk_policy_class)
+               VALUES ('scoped-test', $1) RETURNING id"#,
+        )
+        .bind(default_class)
+        .fetch_one(pool)
+        .await?,
+    };
+
+    sqlx::query(
+        r#"INSERT INTO isahl_auth.ngac_user_rr_attribute
+           (id, o_name, fk_user, fk_user_attribute, assigned_at, created_at)
+           VALUES (isahl.gen_next_zuid(), $1, $2, $3, NOW(), NOW())
+           ON CONFLICT DO NOTHING"#,
+    )
+    .bind(format!("scoped-grant-{}-{}", resource_type, user_id))
+    .bind(user_id)
+    .bind(scoped_ua)
+    .execute(pool)
+    .await?;
+
+    // access_right 按 action 补齐（与 `grant_user_access` 同法）
+    let missing_rights: Vec<String> = actions.iter().map(|s| s.to_string()).collect();
+    sqlx::query(
+        r#"INSERT INTO isahl_auth.ngac_access_right (o_name, description)
+           SELECT a.action, 'test seed'
+           FROM unnest($1::text[]) AS a(action)
+           WHERE NOT EXISTS (
+               SELECT 1 FROM isahl_auth.ngac_access_right r WHERE r.o_name = a.action
+           )"#,
+    )
+    .bind(&missing_rights)
+    .execute(pool)
+    .await?;
+
+    // **限定** object_attribute：resource_type = 指定类型（MUST NOT 用通配 `*`）
+    let obj_attr: i64 = match sqlx::query_scalar(
+        "SELECT id FROM isahl_auth.ngac_object_attribute WHERE resource_type = $1 AND fk_resource = 0 AND deleted_at IS NULL LIMIT 1",
+    )
+    .bind(resource_type)
+    .fetch_optional(pool)
+    .await?
+    {
+        Some(id) => id,
+        None => sqlx::query_scalar(
+            r#"INSERT INTO isahl_auth.ngac_object_attribute
+               (id, o_name, fk_policy_class, resource_type, fk_resource, created_at)
+               VALUES (isahl.gen_next_zuid(), $1, (SELECT id FROM isahl_auth.ngac_policy_class LIMIT 1), $2, 0, NOW())
+               RETURNING id"#,
+        )
+        .bind(format!("scoped-obj-{}-{}", resource_type, user_id))
+        .bind(resource_type)
+        .fetch_one(pool)
+        .await?,
+    };
+
+    let right_ids: Vec<i64> = sqlx::query_as::<_, (i64,)>(
+        "SELECT id FROM isahl_auth.ngac_access_right WHERE o_name = ANY($1)",
+    )
+    .bind(actions)
+    .fetch_all(pool)
+    .await?
+    .into_iter()
+    .map(|(id,)| id)
+    .collect();
+
+    sqlx::query(
+        r#"INSERT INTO isahl_auth.ngac_association
+           (id, fk_user_attribute, fk_object_attribute, fk_policy_class, ak_access_rights, created_at)
+           VALUES (isahl.gen_next_zuid(), $1, $2, (SELECT id FROM isahl_auth.ngac_policy_class LIMIT 1), $3, NOW())
+           ON CONFLICT (fk_user_attribute, fk_object_attribute, fk_policy_class)
+           DO UPDATE SET ak_access_rights = ARRAY(SELECT DISTINCT unnest(ngac_association.ak_access_rights || EXCLUDED.ak_access_rights))"#,
+    )
+    .bind(scoped_ua)
+    .bind(obj_attr)
+    .bind(&right_ids)
+    .execute(pool)
+    .await?;
+
+    Ok(())
+}
+
 /// 消息服务测试替身（fix-approval-action-chain P2-8）：记录投递，零外部副作用。
 #[allow(dead_code)] // 共享测试辅助：部分测试文件未使用
 pub mod noop_messaging {
@@ -391,7 +523,7 @@ pub async fn wire_approval_node(
     //    （解析按 code 语义匹配，重复行同义）。
     let mode_id: i64 = sqlx::query_scalar(
         r#"INSERT INTO isahl."zc_id_cate-proc_op" (id, notice, code, enable)
-           VALUES (isahl.gen_next_uid(360), $1, $2, true)
+           VALUES (isahl.gen_next_uid(49), $1, $2, true)
            RETURNING id"#,
     )
     .bind(format!("测试签署模式-{tag}"))
@@ -434,7 +566,7 @@ pub async fn wire_approval_node(
         .await?;
         sqlx::query(
             r#"INSERT INTO isahl.zc_id_operation_rr_approve (id, ref_left, ref_right)
-               VALUES (isahl.gen_next_uid(265), $1, $2)"#,
+               VALUES (isahl.gen_next_uid(327), $1, $2)"#,
         )
         .bind(op_id)
         .bind(pos_id)

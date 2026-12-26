@@ -60,16 +60,16 @@ pub async fn publish_flow(
     pool: web::Data<PgPool>,
     req: HttpRequest,
     path: web::Path<i64>,
+    catalog: Option<web::Data<crate::operation_contract::OperationCatalog>>,
 ) -> Result<HttpResponse, ApiError> {
     let flow_id = path.into_inner();
     let user_id = context::require_auth(&req)?;
 
     // 1. 读取流程 + 设计图 JSON（meta jsonb——migrate-flow-design-storage-to-meta-mermaid；
     //    结构源唯一，不回退解析 comments 惰性文本）
-    //    + 治理标记（add-model-seed-flow-guard，extend-managed-guard-to-ns-seeds 泛化）：
-    //    meta.managed 非空的种子流程拒绝发布——物化会覆盖种子图
-    let row = sqlx::query_as::<_, (String, Option<Value>, Option<String>)>(
-        r#"SELECT notice, meta, meta->>'managed' FROM isahl.zc_id_process
+    //    （预置流程同样可发布：meta.managed 只是来源标记，不构成写面限制——make-seed-flows-editable）
+    let row = sqlx::query_as::<_, (String, Option<Value>)>(
+        r#"SELECT notice, meta FROM isahl.zc_id_process
            WHERE id = $1 AND deleted_at IS NULL"#,
     )
     .bind(flow_id)
@@ -78,13 +78,7 @@ pub async fn publish_flow(
     .map_err(|e| ApiError::Database(e.to_string()))?
     .ok_or_else(|| ApiError::NotFound(format!("ApprovalFlow {} not found", flow_id)))?;
 
-    let (flow_name, meta_json, managed) = row;
-    if let Some(managed) = managed.as_deref() {
-        return Err(ApiError::Validation {
-            field: "managed".into(),
-            message: format!("种子流程（{managed}）不可发布——由种子通道持有"),
-        });
-    }
+    let (flow_name, meta_json) = row;
     // 2. 设计图（jsonb 直取，无序列化解析）
     let parsed = meta_json.ok_or_else(|| ApiError::Validation {
         field: "meta".into(),
@@ -107,6 +101,22 @@ pub async fn publish_flow(
         }
     };
     let report = crate::scan::scan_graph(nodes, edges, conn.as_deref_mut()).await;
+    let mut report = report;
+    report.errors.splice(
+        0..0,
+        crate::operation_contract::validate_operation_bindings(
+            nodes,
+            catalog.as_ref().map(|c| c.as_ref()),
+        ),
+    );
+    // 节点视图配置（formRef/pageRef）与操作契约同判据：悬空/非法描述符同样阻断发布。
+    let (_view_snapshot, view_findings) = crate::view_config::resolve_views(
+        pool.get_ref(),
+        nodes,
+        catalog.as_ref().map(|c| c.as_ref()),
+    )
+    .await;
+    report.errors.splice(0..0, view_findings);
     if !report.errors.is_empty() {
         let first = &report.errors[0];
         let total = report.errors.len();
@@ -125,7 +135,16 @@ pub async fn publish_flow(
     }
 
     // 3. 物化（版本恢复与发布共用同一物化路径）
-    let payload = materialize_graph(pool.get_ref(), flow_id, user_id, &flow_name, parsed).await?;
+    let payload = materialize_graph(
+        pool.get_ref(),
+        flow_id,
+        user_id,
+        &flow_name,
+        parsed,
+        catalog.as_ref().map(|c| c.as_ref()),
+        crate::operation_contract::SnapshotMode::Rebuild,
+    )
+    .await?;
     Ok(HttpResponse::Ok().json(ApiResponse::success(payload)))
 }
 
@@ -155,7 +174,7 @@ pub(crate) async fn update_flow_lifecycle_status_tx(
         None => {
             sqlx::query_scalar::<_, i64>(
                 r#"INSERT INTO isahl."zc_id_stus-process" (id, code, notice, flag)
-                   VALUES (isahl.gen_next_uid(105), $1, $2, $3::isahl.status_flag) RETURNING id"#,
+                   VALUES (isahl.gen_next_uid(145), $1, $2, $3::isahl.status_flag) RETURNING id"#,
             )
             .bind(status_code)
             .bind(status_notice)
@@ -195,15 +214,9 @@ pub(crate) async fn update_flow_lifecycle_status_tx(
             .map_err(|e| ApiError::Database(e.to_string()))?;
         }
         None => {
-            sqlx::query(
-                r#"INSERT INTO isahl."zc_id_lifecycle_r_primary-status" (id, ref_left, ref_right)
-                   VALUES (isahl.gen_next_uid(260), $1, $2)"#,
-            )
-            .bind(flow_id)
-            .bind(status_id)
-            .execute(&mut **tx)
-            .await
-            .map_err(|e| ApiError::Database(e.to_string()))?;
+            crud::audit_outbox::upsert_primary_status_tx(tx, flow_id, status_id, None)
+                .await
+                .map_err(|e| ApiError::Database(e.to_string()))?;
         }
     }
     // 审计为尽力而为：SAVEPOINT 隔离——失败回滚到保存点恢复事务，
@@ -264,7 +277,7 @@ pub(crate) async fn update_flow_lifecycle_status(
         None => {
             sqlx::query_scalar::<_, i64>(
                 r#"INSERT INTO isahl."zc_id_stus-process" (id, code, notice, flag)
-                   VALUES (isahl.gen_next_uid(105), $1, $2, $3::isahl.status_flag) RETURNING id"#,
+                   VALUES (isahl.gen_next_uid(145), $1, $2, $3::isahl.status_flag) RETURNING id"#,
             )
             .bind(status_code)
             .bind(status_notice)
@@ -304,15 +317,9 @@ pub(crate) async fn update_flow_lifecycle_status(
             .map_err(|e| ApiError::Database(e.to_string()))?;
         }
         None => {
-            sqlx::query(
-                r#"INSERT INTO isahl."zc_id_lifecycle_r_primary-status" (id, ref_left, ref_right)
-                   VALUES (isahl.gen_next_uid(260), $1, $2)"#,
-            )
-            .bind(flow_id)
-            .bind(status_id)
-            .execute(pool)
-            .await
-            .map_err(|e| ApiError::Database(e.to_string()))?;
+            crud::audit_outbox::upsert_primary_status(pool, flow_id, status_id, None)
+                .await
+                .map_err(|e| ApiError::Database(e.to_string()))?;
         }
     }
     if let Err(e) = crud::audit_outbox::audit_primary_status(
@@ -339,9 +346,27 @@ pub(crate) async fn materialize_graph(
     user_id: i64,
     flow_name: &str,
     parsed: Value,
+    catalog: Option<&crate::operation_contract::OperationCatalog>,
+    snapshot_mode: crate::operation_contract::SnapshotMode,
 ) -> Result<Value, ApiError> {
     let (nodes, edges_opt) = validate_graph(&parsed)?;
     let edges = edges_opt.unwrap_or(&[]);
+
+    // 节点视图配置快照（form/page）：与 `operationSnapshot` 并列写入图快照域。
+    // Rebuild = 从当前配置行重建；PreserveHistory = 历史条目优先、缺失引用补齐（非法 fail-loud）。
+    let (resolved_views, _view_findings) =
+        crate::view_config::resolve_views(pool, nodes, catalog).await;
+    let view_snapshot = match snapshot_mode {
+        crate::operation_contract::SnapshotMode::Rebuild => resolved_views,
+        crate::operation_contract::SnapshotMode::PreserveHistory => {
+            crate::view_config::merge_preserving_history(&parsed, &resolved_views).map_err(|e| {
+                ApiError::Validation {
+                    field: "viewSnapshot".into(),
+                    message: e,
+                }
+            })?
+        }
+    };
 
     // 图级节点键：优先非空 `id`，缺失/空串回退节点下标。键派生只有这一处——
     // 边推导与节点物化必须用同一规则，否则无 id 节点键不一致（"" 碰撞）导致
@@ -706,8 +731,8 @@ pub(crate) async fn materialize_graph(
         let sla_hours = node.get("sla").and_then(|v| v.as_i64());
         let sla_id: Option<i64> = match sla_hours {
             Some(h) => {
-                // SLA 小时数存 zc_id_scal-duration.mark（o_number 为触发器自动生成的业务编号，
-                // 不承载数值；与全仓 ScalarService/license 模式一致）。find-or-create 语义：
+                // SLA 小时数存 zc_id_scal-duration.mark（o_number 是维度/模型派生字段，
+                // 不承载数值；SLA 定位用 code，与全仓 ScalarService/license 模式一致）。find-or-create 语义：
                 // 按 mark 查 → 命中复用；未命中创建后返回新 id。
                 let mark = rust_decimal::Decimal::from(h);
                 if let Some(id) = sqlx::query_scalar(
@@ -818,6 +843,15 @@ pub(crate) async fn materialize_graph(
                     .as_object_mut()
                     .expect("timeline json object")
                     .insert("target".into(), serde_json::json!(target));
+            }
+        }
+        // delay 节点（run/resume 协议 2C）：delay_seconds 物化（运行时 run 相读取）
+        if node_type == "delay" {
+            if let Some(secs) = node.get("delaySeconds").and_then(|v: &Value| v.as_i64()) {
+                timeline
+                    .as_object_mut()
+                    .expect("timeline json object")
+                    .insert("delay_seconds".into(), serde_json::json!(secs));
             }
         }
         // 2026-09-02 A4：subflow wait=true（同步等待子流程终局；end 物化回调续链）
@@ -943,11 +977,15 @@ pub(crate) async fn materialize_graph(
                     let kind = item.get("kind").and_then(|v| v.as_str()).unwrap_or("");
                     let id = item.get("id").and_then(|v| v.as_str()).unwrap_or("");
                     let weight = item.get("weight").and_then(|v| v.as_i64()).unwrap_or(1);
-                    if !matches!(kind, "role" | "employee" | "engineer") || id.is_empty() {
+                    // kind="ccb"：项目 CCB 委员会票源——成员随实体项目运行期解析
+                    //（advance::vote_ccb），发布期不物化用户，id 留空。
+                    if !matches!(kind, "role" | "employee" | "engineer" | "ccb")
+                        || (kind != "ccb" && id.is_empty())
+                    {
                         return Err(ApiError::Validation {
                             field: "nodes".into(),
                             message: format!(
-                                "node[{}] '{}' (vote) voteSources 项非法——kind 须 role/employee（engineer 兼容）且 id 非空",
+                                "node[{}] '{}' (vote) voteSources 项非法——kind 须 role/employee（engineer 兼容）/ccb（项目委员会）且 id 非空（ccb 除外）",
                                 idx, label
                             ),
                         });
@@ -958,7 +996,9 @@ pub(crate) async fn materialize_graph(
                             message: format!("node[{}] '{}' (vote) 源权重须 ≥1", idx, label),
                         });
                     }
-                    let users: Vec<i64> = if kind != "role" {
+                    let users: Vec<i64> = if kind == "ccb" {
+                        Vec::new()
+                    } else if kind != "role" {
                         sqlx::query_scalar(
                             r#"SELECT u.id FROM isahl_auth.auth_users u
                                WHERE u.is_active = TRUE AND (u.id IN (SELECT e.fk_user FROM isahl."zc_id_subj-employee" e WHERE e.deleted_at IS NULL AND (e.id::text = $1 OR e.notice = $1 OR e.code = $1)) OR u.username = $1 OR u.display_name = $1)
@@ -1253,13 +1293,24 @@ pub(crate) async fn materialize_graph(
             // event/task start 与 end 载体无 rr_event 桥，但 code=graph_id 与
             // rro.code 一致，可关联恢复）
             if !graph_snapshot_done {
+                let mut graph_snapshot = crate::operation_contract::snapshot_graph_with_mode(
+                    &parsed,
+                    catalog,
+                    snapshot_mode,
+                )
+                .map_err(|e| ApiError::Validation {
+                    field: "graph".into(),
+                    message: e,
+                })?;
+                graph_snapshot =
+                    crate::view_config::attach_view_snapshot(&graph_snapshot, &view_snapshot);
                 sqlx::query(
                     r#"UPDATE isahl."zc_id_even-approve"
                        SET timeline = timeline || $2::jsonb
                        WHERE id = $1 AND deleted_at IS NULL"#,
                 )
                 .bind(tid)
-                .bind(serde_json::json!({ "graph": parsed }))
+                .bind(serde_json::json!({ "graph": graph_snapshot }))
                 .execute(&mut *tx)
                 .await
                 .map_err(|e| ApiError::Database(format!("snapshot graph[{}]: {}", idx, e)))?;
@@ -1325,11 +1376,29 @@ pub(crate) async fn materialize_graph(
             // vote 复用 oper-approve 实例链路（我的审批待办可见；投票人经 rr_approve 桥）
             "approval" | "approve" | "oper-approve" | "vote" => {
                 // 备选阈值随范例行物化（2026-09-03）：operation.meta 为运行时读取载体
-                // （resolve_node_assign 备选积压判定）；无配置 → NULL（缺省 10）
-                let op_meta: Option<serde_json::Value> = node
-                    .get("backupThreshold")
-                    .and_then(|v| v.as_i64())
-                    .map(|n| serde_json::json!({ "backupThreshold": n }));
+                // （resolve_node_assign 备选积压判定）；无配置 → NULL（缺省 10）。
+                // vote + voteSources[kind=ccb] ⇒ 物化 voteSourcesCcb 标记（运行期委员会票源）。
+                let is_ccb_vote = node_type == "vote"
+                    && node
+                        .get("voteSources")
+                        .and_then(|v: &Value| v.as_array())
+                        .map(|a| {
+                            a.iter()
+                                .any(|s| s.get("kind").and_then(|k| k.as_str()) == Some("ccb"))
+                        })
+                        .unwrap_or(false);
+                let mut op_meta_map = serde_json::Map::new();
+                if let Some(n) = node.get("backupThreshold").and_then(|v: &Value| v.as_i64()) {
+                    op_meta_map.insert("backupThreshold".into(), serde_json::json!(n));
+                }
+                if is_ccb_vote {
+                    op_meta_map.insert("voteSourcesCcb".into(), serde_json::Value::Bool(true));
+                }
+                let op_meta: Option<serde_json::Value> = if op_meta_map.is_empty() {
+                    None
+                } else {
+                    Some(serde_json::Value::Object(op_meta_map))
+                };
                 // 坐标静态绑定（§6.12；code→ZUID 解析，禁硬编码 ZUID）
                 let (dk_scene, dk_factor, dk_function) =
                     crate::dk::resolve_ontology_coords_conn(&mut tx, crate::dk::DkEntity::JeFtaEz)
@@ -1358,7 +1427,10 @@ pub(crate) async fn materialize_graph(
                         .await
                         .map_err(|e| ApiError::Database(e.to_string()))?;
                 sqlx::query_scalar(
-                    r#"INSERT INTO isahl."zc_id_oper-action"
+                    // 动作节点叶表并入 oper-approve（模型已收拢裸 oper-action/oper-check——本地
+                    // dev/test/Backup 均无该表；语义区分由 ck_cate-proc_op 承载，advance 分类
+                    // 首分支优先取 cate 码 ⇒ 节点型不受影响）
+                    r#"INSERT INTO isahl."zc_id_oper-approve"
                            (notice, code, created_by_id, _f_, _t_, dk_scene, dk_factor, dk_function)
                            VALUES ($1, $2, $3, '实现', '范例', $4, $5, $6) RETURNING id"#,
                 )
@@ -1380,7 +1452,9 @@ pub(crate) async fn materialize_graph(
                         .await
                         .map_err(|e| ApiError::Database(e.to_string()))?;
                 sqlx::query_scalar(
-                    r#"INSERT INTO isahl."zc_id_oper-check"
+                    // 评审动作叶表并入 oper-approve（模型已收拢裸 oper-check——同上；评审语义
+                    // 经 cate 码 or_sign/and_sign/review 区分，签署模式分类不变）
+                    r#"INSERT INTO isahl."zc_id_oper-approve"
                        (notice, code, created_by_id, _f_, _t_, dk_scene, dk_factor, dk_function)
                        VALUES ($1, $2, $3, '实现', '范例', $4, $5, $6) RETURNING id"#,
                 )
@@ -1617,16 +1691,13 @@ pub(crate) async fn materialize_graph(
                 .execute(&mut *tx)
                 .await
                 .map_err(|e| ApiError::Database(format!("node rr_standard[{}]: {}", idx, e)))?;
-                sqlx::query(
-                    r#"INSERT INTO isahl.zc_id_standard_r_formula (ref_left, ref_right, created_by_id)
-                       VALUES ($1, $2, $3)"#,
+                // 公式叶类型判定 + 同标准同类型唯一生效（change fix-formula-binding-single-active）：
+                // 桥行经唯一写件落库，读侧（advance.rs）只解析 is_active 行。
+                common::formula_binding::bind_formula_active_tx(
+                    &mut tx, std_inst, formula_id, user_id,
                 )
-                .bind(std_inst)
-                .bind(formula_id)
-                .bind(user_id)
-                .execute(&mut *tx)
                 .await
-                .map_err(|e| ApiError::Database(format!("std r_formula[{}]: {}", idx, e)))?;
+                .map_err(|e| ApiError::Database(format!("node std r_formula[{}]: {}", idx, e)))?;
             } else if legacy_expr.is_none() {
                 return Err(ApiError::Validation {
                     field: "nodes".into(),
@@ -1755,7 +1826,7 @@ pub(crate) async fn materialize_graph(
         sqlx::query(
             r#"INSERT INTO isahl.zc_id_process_rr_operation
                (id, code, ref_left, ref_right, comments, created_by_id)
-               VALUES (isahl.gen_next_uid(791), $1, $2, $3, $4, $5)"#,
+               VALUES (isahl.gen_next_uid(494), $1, $2, $3, $4, $5)"#,
         )
         // code = 图内节点编号（graph_id；§4.4 code 语义——不再承载节点类型）
         .bind(&graph_id)
@@ -2382,24 +2453,20 @@ pub(crate) fn validate_graph(parsed: &Value) -> Result<(&[Value], Option<&[Value
     // （oper-approve/approve=历史词汇，gate/loop=自动节点词汇）。
     // subflow 2026-09-01 放行：运行时按 target 触发被引用流程实例
     // （advance.rs subflow 特判），发布时校验 target 存在且已发布。
-    const ALLOWED_NODE_TYPES: &[&str] = &[
-        "start",
-        "end",
-        "approve",
-        "approval",
-        "oper-approve",
-        "review",
-        "action",
-        "vote",
-        "decision",
-        "condition",
-        "cc",
-        "parallel",
-        "branch",
-        "gate",
-        "loop",
-        "subflow",
-    ];
+    // run/resume 协议收编：白名单单源 = crate::resume::PUBLISHED_NODE_TYPES，
+    // 成员 MUST 已在 node_execution_kind 注册表声明执行类型（即推/挂起）——
+    // 未声明类型 MUST NOT 进入白名单（Requirement: suspend-node-two-phase-protocol）。
+    const ALLOWED_NODE_TYPES: &[&str] = crate::resume::PUBLISHED_NODE_TYPES;
+    for t in ALLOWED_NODE_TYPES {
+        if crate::resume::node_execution_kind(t).is_none() {
+            return Err(ApiError::Validation {
+                field: "nodes".into(),
+                message: format!(
+                    "节点类型 '{t}' 在白名单中但未声明执行类型（run/resume 注册表缺失）"
+                ),
+            });
+        }
+    }
     for (idx, node) in nodes.iter().enumerate() {
         let node_type = node
             .get("type")
@@ -2573,6 +2640,31 @@ pub(crate) fn validate_graph(parsed: &Value) -> Result<(&[Value], Option<&[Value
                             });
                         }
                     }
+                }
+            }
+
+            "delay" => {
+                // delay 节点 configSchema 校验（run/resume 协议 2C；首个机器可校验
+                // configSchema 落地——结构/必填/枚举边界 fail-closed）：
+                // delaySeconds 必填整数且 ∈ [1, 86400]（≤1 天）。
+                let secs = node.get("delaySeconds").and_then(|v| v.as_i64());
+                let Some(secs) = secs else {
+                    return Err(ApiError::Validation {
+                        field: "nodes".into(),
+                        message: format!(
+                            "node[{}] '{}' (delay) 缺 delaySeconds 配置——延时节点须显式配置延时秒数",
+                            idx, label
+                        ),
+                    });
+                };
+                if !(1..=86400).contains(&secs) {
+                    return Err(ApiError::Validation {
+                        field: "nodes".into(),
+                        message: format!(
+                            "node[{}] '{}' (delay) delaySeconds={} 越界——须为 1..=86400（秒）",
+                            idx, label, secs
+                        ),
+                    });
                 }
             }
 
@@ -2864,12 +2956,10 @@ pub async fn unpublish_flow(
     let flow_id = path.into_inner();
     let user_id = context::require_auth(&req)?;
 
-    // 守卫：种子流程不可下线（add-model-seed-flow-guard → extend-managed-guard-to-ns-seeds
-    // 泛化为 managed 非空）；及仅已发布（主状态桥 published）流程可停用——单查双取，零额外往返
-    let (managed, published): (Option<String>, bool) = sqlx::query_as(
-        r#"SELECT (SELECT meta->>'managed' FROM isahl.zc_id_process
-                    WHERE id = $1 AND deleted_at IS NULL),
-                  EXISTS(
+    // 仅已发布（主状态桥 published）流程可停用；预置流程同样可下线
+    //（meta.managed 只是来源标记——make-seed-flows-editable）
+    let published: bool = sqlx::query_scalar(
+        r#"SELECT EXISTS(
                     SELECT 1 FROM isahl."zc_id_lifecycle_r_primary-status" ls
                     JOIN isahl."zc_id_stus-process" s ON s.id = ls.ref_right
                     WHERE ls.ref_left = $1 AND ls.deleted_at IS NULL AND s.code = 'published'
@@ -2879,12 +2969,6 @@ pub async fn unpublish_flow(
     .fetch_one(&**pool)
     .await
     .map_err(|e| ApiError::Database(e.to_string()))?;
-    if let Some(managed) = managed.as_deref() {
-        return Err(ApiError::Validation {
-            field: "managed".into(),
-            message: format!("种子流程（{managed}）不可下线——由种子通道持有"),
-        });
-    }
     if !published {
         return Err(ApiError::NotFound(format!(
             "ApprovalFlow {} not found or not published",

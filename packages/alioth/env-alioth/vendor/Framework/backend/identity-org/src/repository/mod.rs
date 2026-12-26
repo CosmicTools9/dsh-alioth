@@ -19,12 +19,17 @@ pub mod invoice_detail;
 pub mod license;
 pub mod natural_person;
 mod ontology_binding;
+
+pub use ontology_binding::resolve as resolve_entity;
+/// 裸 SQL 写径的坐标/类列辅助（对外暴露函数，不暴露模块名以免与 `ontology_binding` crate 混淆）
+pub use ontology_binding::{backfill_entity, form_layer};
 pub mod payment;
 pub mod pricing_agreement;
 pub mod seal;
 pub mod settlement_bank;
 pub mod settlement_cash;
 pub mod settlement_channel;
+pub mod subject_binding;
 #[cfg(test)]
 mod tests;
 pub mod trade_order;
@@ -50,6 +55,7 @@ pub use seal::*;
 pub use settlement_bank::*;
 pub use settlement_cash::*;
 pub use settlement_channel::*;
+pub use subject_binding::*;
 pub use trade_order::*;
 pub use traffic_line::*;
 pub use transit_route::*;

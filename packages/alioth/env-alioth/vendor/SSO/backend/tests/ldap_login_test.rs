@@ -66,11 +66,12 @@ async fn seed_config(pool: &PgPool, url: &str, enabled: bool) {
 }
 
 async fn purge_configs(pool: &PgPool, name: &str) {
-    sqlx::query("DELETE FROM isahl_auth.ldap_configs WHERE name = $1")
-        .bind(name)
-        .execute(pool)
-        .await
-        .ok();
+    ::common::testing::cleanup_exec!(
+        pool,
+        "DELETE FROM isahl_auth.ldap_configs WHERE name = $1",
+        name
+    )
+    .ok();
 }
 
 macro_rules! init_app {

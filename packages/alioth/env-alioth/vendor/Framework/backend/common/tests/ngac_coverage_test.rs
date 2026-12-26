@@ -36,22 +36,25 @@ async fn cleanup(pool: &PgPool) {
         .await
         .unwrap();
         for id in ids {
-            sqlx::query("DELETE FROM isahl_auth.ngac_association WHERE fk_object_attribute = $1")
-                .bind(id)
-                .execute(pool)
-                .await
-                .unwrap();
-            sqlx::query("DELETE FROM isahl_auth.ngac_object_attribute WHERE id = $1")
-                .bind(id)
-                .execute(pool)
-                .await
-                .unwrap();
-        }
-        sqlx::query("DELETE FROM isahl_auth.ngac_ownership_policy WHERE resource_type = $1")
-            .bind(rt)
-            .execute(pool)
-            .await
+            ::common::testing::cleanup_exec!(
+                pool,
+                "DELETE FROM isahl_auth.ngac_association WHERE fk_object_attribute = $1",
+                id
+            )
             .unwrap();
+            ::common::testing::cleanup_exec!(
+                pool,
+                "DELETE FROM isahl_auth.ngac_object_attribute WHERE id = $1",
+                id
+            )
+            .unwrap();
+        }
+        ::common::testing::cleanup_exec!(
+            pool,
+            "DELETE FROM isahl_auth.ngac_ownership_policy WHERE resource_type = $1",
+            rt
+        )
+        .unwrap();
     }
 }
 

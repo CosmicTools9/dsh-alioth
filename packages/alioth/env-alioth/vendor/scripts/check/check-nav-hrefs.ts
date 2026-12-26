@@ -40,19 +40,11 @@ import { parseModule } from "meriyah";
 // 避免依赖 TypeScript compiler API 与聚合 parser 桶文件的重模块图。
 
 import { defineCheck } from "./lib/check-interface";
+import { ExitSignal, createScaffold } from "./lib/check-scaffold";
 
 const META_CHANNEL = "__meta";
 
-class ExitSignal {
-  constructor(readonly rc: number) {}
-}
-let SINK: { out: (l: string) => void; err: (l: string) => void } = {
-  out: (l) => process.stdout.write(`${l}\n`),
-  err: (l) => process.stderr.write(`${l}\n`),
-};
-const exit: (rc: number) => never = (rc) => {
-  throw new ExitSignal(rc);
-};
+const { SINK, exit } = createScaffold();
 
 const __dirname = resolve(fileURLToPath(import.meta.url), "..");
 const REPO_ROOT = resolve(__dirname, "../..");
@@ -425,8 +417,9 @@ export function navHrefsState(
 ): NavHrefsOutcome {
   const out: string[] = [];
   const err: string[] = [];
-  const saved = SINK;
-  SINK = { out: (l) => out.push(l), err: (l) => err.push(l) };
+  const saved = { out: SINK.out, err: SINK.err };
+  SINK.out = (l) => out.push(l);
+  SINK.err = (l) => err.push(l);
   try {
     // ── main ──────────────────────────────────────────────────────────────
     const STRICT = strictMode;
@@ -463,7 +456,8 @@ export function navHrefsState(
     if (!(e instanceof ExitSignal)) throw e;
     return { out, err, rc: e.rc };
   } finally {
-    SINK = saved;
+    SINK.out = saved.out;
+    SINK.err = saved.err;
   }
   return { out, err, rc: 0 };
 }

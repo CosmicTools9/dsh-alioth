@@ -478,48 +478,31 @@ pub async fn transfer_approval(
             }));
         }
     };
-    // 坐标三元组（§6.12 声明即必须）：值经 ontology_binding 解析 code→ZUID，禁硬编码 ZUID
-    let (dk_scene, dk_factor, dk_function) =
-        match ontology_binding::resolve_conn(&mut tx, ("JC", "FTA", "↓_NC")).await {
-            Ok(v) => v,
-            Err(e) => {
-                common::telemetry::warn!("approvals/transfer: 坐标解析失败: {e}");
-                let _ = tx.rollback().await;
-                return HttpResponse::InternalServerError().json(serde_json::json!({
-                    "success": false, "message": "转办失败"
-                }));
-            }
-        };
-    let updated = sqlx::query(
-        r#"UPDATE isahl."zc_id_oper-approve"
-           SET fk_operator = $1, updated_at = NOW()
-           WHERE id = $2 AND deleted_at IS NULL"#,
+    // 转办写路径（Framework 单一实现）：更新操作者 + 意见留痕
+    match approval::transfer::transfer_approval_tx(
+        &mut tx,
+        approval_id,
+        body.target_id,
+        uid,
+        body.opinion.as_deref().unwrap_or(""),
     )
-    .bind(body.target_id)
-    .bind(approval_id)
-    .execute(&mut *tx)
     .await
-    .map(|r| r.rows_affected())
-    .unwrap_or(0);
-    if updated == 0 {
-        let _ = tx.rollback().await;
-        return HttpResponse::NotFound().json(serde_json::json!({
-            "success": false, "message": "审批实例不存在"
-        }));
+    {
+        Ok(true) => {}
+        Ok(false) => {
+            let _ = tx.rollback().await;
+            return HttpResponse::NotFound().json(serde_json::json!({
+                "success": false, "message": "审批实例不存在"
+            }));
+        }
+        Err(e) => {
+            common::telemetry::warn!("approvals/transfer: 转办写路径失败: {e}");
+            let _ = tx.rollback().await;
+            return HttpResponse::InternalServerError().json(serde_json::json!({
+                "success": false, "message": "转办失败"
+            }));
+        }
     }
-    let _ = sqlx::query(
-        r#"INSERT INTO isahl."zc_id_deta-opinion"
-           (notice, opinion, fk_list, fk_biller, created_at, dk_scene, dk_factor, dk_function)
-           VALUES ('审批转交', $1, $2, $3, NOW(), $4, $5, $6)"#,
-    )
-    .bind(body.opinion.as_deref().unwrap_or(""))
-    .bind(approval_id)
-    .bind(uid)
-    .bind(dk_scene)
-    .bind(dk_factor)
-    .bind(dk_function)
-    .execute(&mut *tx)
-    .await;
     if let Err(e) = tx.commit().await {
         common::telemetry::warn!("approvals/transfer: 事务提交失败: {e}");
         return HttpResponse::InternalServerError().json(serde_json::json!({

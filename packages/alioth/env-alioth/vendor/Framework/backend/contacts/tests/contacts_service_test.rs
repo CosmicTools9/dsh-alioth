@@ -16,9 +16,7 @@ static FIXTURE_LOCK: LazyLock<tokio::sync::Mutex<()>> =
     LazyLock::new(|| tokio::sync::Mutex::new(()));
 
 async fn connect() -> PgPool {
-    let url =
-        std::env::var("DATABASE_URL").unwrap_or_else(|_| common::testing::test_database_url());
-    PgPool::connect(&url).await.expect("connect test DB")
+    common::testing::connect_test_db().await
 }
 
 /// 插入 fixture 联系人数据并返回其 ID
@@ -156,26 +154,24 @@ async fn insert_fixture(pool: &PgPool) -> i64 {
 
 /// 清理 fixture
 async fn cleanup_fixture(pool: &PgPool) {
-    sqlx::query("DELETE FROM isahl.\"zc_id_contacts_rr_infos\" WHERE ref_left = -1")
-        .execute(pool)
-        .await
+    ::common::testing::cleanup_exec!(
+        pool,
+        "DELETE FROM isahl.\"zc_id_contacts_rr_infos\" WHERE ref_left = -1"
+    )
+    .ok();
+    ::common::testing::cleanup_exec!(
+        pool,
+        "DELETE FROM isahl.\"zc_id_info-email\" WHERE id IN (-10, -11)"
+    )
+    .ok();
+    ::common::testing::cleanup_exec!(
+        pool,
+        "DELETE FROM isahl.\"zc_id_info-telephone\" WHERE id IN (-20, -21)"
+    )
+    .ok();
+    ::common::testing::cleanup_exec!(pool, "DELETE FROM isahl.\"zc_id_info-im\" WHERE id = -30")
         .ok();
-    sqlx::query("DELETE FROM isahl.\"zc_id_info-email\" WHERE id IN (-10, -11)")
-        .execute(pool)
-        .await
-        .ok();
-    sqlx::query("DELETE FROM isahl.\"zc_id_info-telephone\" WHERE id IN (-20, -21)")
-        .execute(pool)
-        .await
-        .ok();
-    sqlx::query("DELETE FROM isahl.\"zc_id_info-im\" WHERE id = -30")
-        .execute(pool)
-        .await
-        .ok();
-    sqlx::query("DELETE FROM isahl.zc_id_contacts WHERE id = -1")
-        .execute(pool)
-        .await
-        .ok();
+    ::common::testing::cleanup_exec!(pool, "DELETE FROM isahl.zc_id_contacts WHERE id = -1").ok();
 }
 
 #[tokio::test]

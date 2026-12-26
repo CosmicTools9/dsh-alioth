@@ -60,6 +60,24 @@ pub async fn request_reset(
     .await;
 
     for user_id in user_ids {
+        // REQ-62: at most 3 reset requests per account in 24 hours.
+        let recent: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM isahl_auth.password_reset_tokens              WHERE user_id=$1 AND created_at > NOW() - INTERVAL '24 hours'",
+        )
+        .bind(user_id)
+        .fetch_one(pool.get_ref())
+        .await
+        .unwrap_or(0);
+        if recent >= 3 {
+            log::warn!(
+                "Password reset: account {} exceeded 3 requests in 24h",
+                user_id
+            );
+            let _ = audit_reset(pool.get_ref(), user_id, "request", false).await;
+            return HttpResponse::TooManyRequests().json(serde_json::json!({
+                "error": "重置请求过于频繁，请联系管理员"
+            }));
+        }
         // 生成随机 token
         let token: String = rand::rng()
             .sample_iter(&rand::distr::Alphanumeric)
@@ -77,8 +95,8 @@ pub async fn request_reset(
         .execute(pool.get_ref())
         .await;
 
-        // 存入新 token（10 分钟有效）
-        let expires_at = Utc::now() + TimeDelta::minutes(10);
+        // 存入新 token（30 分钟有效）
+        let expires_at = Utc::now() + TimeDelta::minutes(30);
         let _ = sqlx::query(
             "INSERT INTO isahl_auth.password_reset_tokens (user_id, token_hash, expires_at) VALUES ($1, $2, $3)",
         )
@@ -88,13 +106,8 @@ pub async fn request_reset(
         .execute(pool.get_ref())
         .await;
 
-        // R2: Always log the token (admins can find it in server logs during debugging),
-        // never return it in the response body — avoids leaking reset tokens in production.
-        log::info!(
-            "Password reset token generated for user {}: {}",
-            user_id,
-            token
-        );
+        log::info!("Password reset token generated for user {}", user_id);
+        let _ = audit_reset(pool.get_ref(), user_id, "request", true).await;
 
         // 发送重置邮件（收件地址 = 请求 email；该 email 可能对应多个账号，各账号独立 token）
         let subject = "密码重置";
@@ -104,7 +117,7 @@ pub async fn request_reset(
             token
         );
         let body_text = format!(
-            "您的密码重置链接（10分钟内有效）：\n\n{}\n\n如果非您本人操作，请忽略此邮件。",
+            "您的密码重置链接（30分钟内有效）：\n\n{}\n\n如果非您本人操作，请忽略此邮件。",
             reset_link
         );
         if let Err(e) = email_service.send(email, subject, &body_text).await {
@@ -119,6 +132,30 @@ pub async fn request_reset(
     }))
 }
 
+async fn audit_reset(
+    pool: &PgPool,
+    user_id: i64,
+    operation: &str,
+    allowed: bool,
+) -> Result<(), sqlx::Error> {
+    let event = crate::epp::AccessEvent::new(
+        user_id,
+        Some(format!("user:{user_id}")),
+        "password_reset".to_string(),
+        operation.to_string(),
+        if allowed {
+            crate::ngac::pdp::Decision::NotApplicable
+        } else {
+            crate::ngac::pdp::Decision::Deny
+        },
+    );
+    crate::epp::EventHandler::new(pool.clone())
+        .record_access_event(event)
+        .await
+        .map(|_| ())
+        .map_err(|e| sqlx::Error::Protocol(e.to_string()))
+}
+
 /// POST /auth/reset-password/confirm
 /// 接收 token + new_password，验证后重置密码并撤销所有 session
 pub async fn confirm_reset(
@@ -128,12 +165,13 @@ pub async fn confirm_reset(
 ) -> HttpResponse {
     let token_hash = hex::encode(Sha256::digest(body.token.as_bytes()));
 
-    // 查找有效 token
+    // 原子占用一次性 token：并发 confirm 只有一个能拿到行。
     let token_row: Option<(i64, i64)> = sqlx::query_as(
         r#"
-        SELECT id, user_id FROM isahl_auth.password_reset_tokens
+        UPDATE isahl_auth.password_reset_tokens
+        SET used_at = NOW()
         WHERE token_hash = $1 AND used_at IS NULL AND expires_at > NOW()
-        ORDER BY created_at DESC LIMIT 1
+        RETURNING id, user_id
         "#,
     )
     .bind(&token_hash)
@@ -141,7 +179,7 @@ pub async fn confirm_reset(
     .await
     .unwrap_or(None);
 
-    let Some((token_id, user_id)) = token_row else {
+    let Some((_token_id, user_id)) = token_row else {
         return HttpResponse::BadRequest().json(AuthError {
             error: "Invalid or expired reset token".to_string(),
         });
@@ -159,29 +197,52 @@ pub async fn confirm_reset(
             }
         };
 
-    // 更新密码
-    let _ = sqlx::query(
+    // 更新密码（失败必须可见，不吞错）
+    if let Err(e) = sqlx::query(
         "UPDATE isahl_auth.auth_users SET password_hash = $1, updated_at = NOW() WHERE id = $2",
     )
     .bind(&password_hash)
     .bind(user_id)
     .execute(pool.get_ref())
-    .await;
+    .await
+    {
+        log::error!(
+            "Password reset: failed to update password for user {}: {}",
+            user_id,
+            e
+        );
+        return HttpResponse::InternalServerError().json(AuthError {
+            error: "Password reset failed".to_string(),
+        });
+    }
 
-    // 标记 token 已使用
-    let _ =
-        sqlx::query("UPDATE isahl_auth.password_reset_tokens SET used_at = NOW() WHERE id = $1")
-            .bind(token_id)
-            .execute(pool.get_ref())
-            .await;
+    let _ = audit_reset(pool.get_ref(), user_id, "confirm", true).await;
 
-    // 撤销该用户所有 session（强制重新登录）
-    let _ = sqlx::query(
-        "UPDATE isahl_auth.sso_sessions SET status = 'revoked', updated_at = NOW() WHERE user_id = $1 AND status = 'active'"
-    )
-    .bind(user_id)
-    .execute(pool.get_ref())
-    .await;
+    // 撤销该用户全部 refresh token 与活跃会话（强制重新登录；吊销失败必须可见）
+    if let Err(e) = crate::auth::revoke_all_user_refresh_tokens(pool.get_ref(), user_id).await {
+        log::error!(
+            "Password reset: failed to revoke refresh tokens for user {}: {}",
+            user_id,
+            e
+        );
+        return HttpResponse::InternalServerError().json(AuthError {
+            error: "Password reset failed".to_string(),
+        });
+    }
+    let session_manager = crate::auth::session::SessionManager::new(pool.get_ref().clone());
+    if let Err(e) = session_manager
+        .revoke_all_user_sessions(user_id, None, Some(user_id), "password_reset")
+        .await
+    {
+        log::error!(
+            "Password reset: failed to revoke sessions for user {}: {}",
+            user_id,
+            e
+        );
+        return HttpResponse::InternalServerError().json(AuthError {
+            error: "Password reset failed".to_string(),
+        });
+    }
 
     // R9: Clear httpOnly cookies so the user's browser doesn't retain stale JWTs
     let response = HttpResponse::Ok().json(serde_json::json!({

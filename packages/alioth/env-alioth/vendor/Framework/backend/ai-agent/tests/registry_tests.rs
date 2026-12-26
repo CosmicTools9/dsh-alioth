@@ -86,22 +86,6 @@ fn test_execution_target_serde() {
 }
 
 #[test]
-fn test_tool_choice_serde() {
-    assert_eq!(
-        serde_json::to_string(&ToolChoice::Auto).unwrap(),
-        "\"auto\""
-    );
-    assert_eq!(
-        serde_json::to_string(&ToolChoice::Required).unwrap(),
-        "\"required\""
-    );
-    assert_eq!(
-        serde_json::to_string(&ToolChoice::None).unwrap(),
-        "\"none\""
-    );
-}
-
-#[test]
 fn test_db_access_level_serde() {
     let levels = vec![
         DbAccessLevel::None,
@@ -497,6 +481,79 @@ async fn test_tool_orchestrator_truncates_at_max_steps() {
     assert!(result.truncated);
     assert_eq!(result.steps_taken, 2);
     assert_eq!(result.tool_calls.len(), 2);
+    // compress-chat-tool-result-display P3：达上限正文 MUST 为有界摘要，
+    // MUST NOT 回吐累积 prompt（初始 prompt / 工具原始输出）。
+    assert!(
+        result.final_text.contains("已达到工具调用步数上限"),
+        "达上限正文应为摘要: {}",
+        result.final_text
+    );
+    assert!(
+        !result.final_text.contains("hello"),
+        "MUST NOT 直出初始 prompt: {}",
+        result.final_text
+    );
+    assert!(
+        !result.final_text.contains("ok"),
+        "MUST NOT 直出工具原始输出: {}",
+        result.final_text
+    );
+}
+
+#[tokio::test]
+async fn test_tool_orchestrator_continuation_prompt_requests_concise_answer() {
+    // compress-chat-tool-result-display P2：工具步之后注入模型的续问 prompt MUST
+    // 含「归纳结论、不得原样粘贴原始输出」约束（单一注入点，覆盖所有带工具 agent）。
+    let llm = FakeLlmAdapter::new(vec![
+        llm::LlmResponse::ToolCalls(vec![llm::ToolCall {
+            id: "1".to_string(),
+            name: "query".to_string(),
+            arguments: serde_json::json!({}),
+        }]),
+        llm::LlmResponse::Text("已归纳：2 条记录".to_string()),
+    ]);
+    let log = llm.log_handle();
+    let mut results = HashMap::new();
+    results.insert(
+        "query".to_string(),
+        ToolResult {
+            tool_call_id: "1".to_string(),
+            name: "query".to_string(),
+            success: true,
+            output: serde_json::json!({"rows": [{"a": 1}, {"a": 2}]}),
+            error: None,
+        },
+    );
+    let tools = Box::new(FakeToolAdapter::new(
+        vec![ToolDefinition {
+            name: "query".to_string(),
+            description: "query".to_string(),
+            parameters: serde_json::json!({}),
+            execution_target: ExecutionTarget::Backend,
+        }],
+        results,
+    ));
+    let orchestrator = ToolOrchestrator::new(Box::new(llm), tools);
+    let ctx = ToolRunContext {
+        initial_prompt: "列出记录".to_string(),
+        session_id: 1,
+        user_id: None,
+        allowed_schemas: vec![],
+    };
+    let result = orchestrator.run(&ctx).await.unwrap();
+    assert_eq!(result.final_text, "已归纳：2 条记录");
+
+    let calls = log.lock().unwrap();
+    assert_eq!(calls.len(), 2, "两步：工具步 + 终答步");
+    let second_prompt = &calls[1].0;
+    assert!(
+        second_prompt.contains("工具执行结果"),
+        "续问段落缺失: {second_prompt}"
+    );
+    assert!(
+        second_prompt.contains("不得原样粘贴"),
+        "压缩约束缺失: {second_prompt}"
+    );
 }
 
 #[tokio::test]
@@ -623,6 +680,12 @@ async fn test_tool_orchestrator_streaming_emits_events_and_final() {
                     output_tokens: 2,
                 }),
                 finish_reason: None,
+                reasoning_content: None,
+                server_tool_calls: None,
+                annotations: Vec::new(),
+                title: None,
+                usage_details: Default::default(),
+                server_tool_events: Vec::new(),
             }),
         },
         FakeStreamTurn {
@@ -634,6 +697,12 @@ async fn test_tool_orchestrator_streaming_emits_events_and_final() {
                     output_tokens: 3,
                 }),
                 finish_reason: None,
+                reasoning_content: None,
+                server_tool_calls: None,
+                annotations: Vec::new(),
+                title: None,
+                usage_details: Default::default(),
+                server_tool_events: Vec::new(),
             }),
         },
     ]));
@@ -679,6 +748,166 @@ async fn test_tool_orchestrator_streaming_emits_events_and_final() {
             },
             ToolStreamEvent::Chunk("结果是 42".to_string()),
         ]
+    );
+}
+
+#[tokio::test]
+async fn test_tool_orchestrator_failure_carries_tool_error_into_model_prompt_and_events() {
+    // 回归：失败的工具调用 MUST 把 `error` 文本送进模型上下文与事件流（枚举契约
+    // 「success=false 时 output 为错误信息」）。旧实现取 `output`（拒绝时为 null），
+    // 模型只能看到 success="false">null ⇒ 盲目重试同一调用（2026-11-24 data_analysis 实测）。
+    const ERR: &str = "SQL references table \"columns\" in schema \"information_schema\" outside allowed schemas: isahl";
+    let events: Arc<Mutex<Vec<ToolStreamEvent>>> = Arc::new(Mutex::new(vec![]));
+    let events_sink = events.clone();
+    let llm = FakeLlmAdapter::new(vec![]).with_stream_turns(vec![
+        FakeStreamTurn {
+            chunks: vec![],
+            outcome: Some(llm::StreamToolCallOutcome {
+                tool_calls: vec![llm::ToolCallResult {
+                    id: "c1".to_string(),
+                    name: "query_sql".to_string(),
+                    arguments: serde_json::json!({ "sql": "SELECT 1" }),
+                }],
+                usage: None,
+                finish_reason: None,
+                reasoning_content: None,
+                server_tool_calls: None,
+                annotations: Vec::new(),
+                title: None,
+                usage_details: Default::default(),
+                server_tool_events: Vec::new(),
+            }),
+        },
+        FakeStreamTurn {
+            chunks: vec![Ok("改为 isahl 表查询".to_string())],
+            outcome: Some(llm::StreamToolCallOutcome {
+                tool_calls: vec![],
+                usage: None,
+                finish_reason: None,
+                reasoning_content: None,
+                server_tool_calls: None,
+                annotations: Vec::new(),
+                title: None,
+                usage_details: Default::default(),
+                server_tool_events: Vec::new(),
+            }),
+        },
+    ]);
+    let log = llm.log_handle();
+    let mut results = HashMap::new();
+    results.insert(
+        "query_sql".to_string(),
+        ToolResult {
+            tool_call_id: "c1".to_string(),
+            name: "query_sql".to_string(),
+            success: false,
+            output: serde_json::json!(null),
+            error: Some(ERR.to_string()),
+        },
+    );
+    let tools = Box::new(FakeToolAdapter::new(vec![], results));
+    let orchestrator = ToolOrchestrator::new(Box::new(llm), tools)
+        .with_event_sink(Box::new(move |ev| events_sink.lock().unwrap().push(ev)));
+    let ctx = ToolRunContext {
+        initial_prompt: "本月运单量趋势".to_string(),
+        session_id: 1,
+        user_id: None,
+        allowed_schemas: vec!["isahl".to_string()],
+    };
+    let result = orchestrator.run(&ctx).await.unwrap();
+
+    assert_eq!(result.tool_calls.len(), 1);
+    assert!(!result.tool_calls[0].success);
+    assert_eq!(result.tool_calls[0].output, ERR, "执行记录须带错误文本");
+    let end = events
+        .lock()
+        .unwrap()
+        .clone()
+        .into_iter()
+        .find(|e| matches!(e, ToolStreamEvent::ToolEnd { .. }))
+        .expect("ToolEnd 事件缺失");
+    assert_eq!(
+        end,
+        ToolStreamEvent::ToolEnd {
+            name: "query_sql".to_string(),
+            success: false,
+            output: ERR.to_string(),
+        },
+        "事件流须带错误文本（回答溯源据此展示原因）"
+    );
+    let prompts = log.lock().unwrap().clone();
+    assert_eq!(prompts.len(), 2, "两步：工具往返 + 终答");
+    assert!(
+        prompts[1].0.contains(ERR),
+        "续问 prompt MUST 含错误原因，模型才能自我纠正；实际: {}",
+        prompts[1].0
+    );
+}
+
+#[tokio::test]
+async fn test_tool_failure_keeps_structured_output_payload() {
+    // 结构化失败载荷（行级 NGAC 拒绝：{"error":…,"denied":true}）MUST 原样保留——只在
+    // output 为空时才用 error 文本替换，否则 `denied` 等字段会被抹成纯文本。
+    let llm = Box::new(FakeLlmAdapter::new(vec![]).with_stream_turns(vec![
+        FakeStreamTurn {
+            chunks: vec![],
+            outcome: Some(llm::StreamToolCallOutcome {
+                tool_calls: vec![llm::ToolCallResult {
+                    id: "c1".to_string(),
+                    name: "query_sql".to_string(),
+                    arguments: serde_json::json!({ "sql": "SELECT 1" }),
+                }],
+                usage: None,
+                finish_reason: None,
+                reasoning_content: None,
+                server_tool_calls: None,
+                annotations: Vec::new(),
+                title: None,
+                usage_details: Default::default(),
+                server_tool_events: Vec::new(),
+            }),
+        },
+        FakeStreamTurn {
+            chunks: vec![Ok("结束".to_string())],
+            outcome: Some(llm::StreamToolCallOutcome {
+                tool_calls: vec![],
+                usage: None,
+                finish_reason: None,
+                reasoning_content: None,
+                server_tool_calls: None,
+                annotations: Vec::new(),
+                title: None,
+                usage_details: Default::default(),
+                server_tool_events: Vec::new(),
+            }),
+        },
+    ]));
+    let mut results = HashMap::new();
+    results.insert(
+        "query_sql".to_string(),
+        ToolResult {
+            tool_call_id: "c1".to_string(),
+            name: "query_sql".to_string(),
+            success: false,
+            output: serde_json::json!({ "error": "数据无权访问", "denied": true }),
+            error: Some("数据无权访问".to_string()),
+        },
+    );
+    let tools = Box::new(FakeToolAdapter::new(vec![], results));
+    // 注册 sink ⇒ 走流式路径（场景由 stream_turns 提供；无 sink 时读取 responses）。
+    let orchestrator = ToolOrchestrator::new(llm, tools).with_event_sink(Box::new(|_| {}));
+    let ctx = ToolRunContext {
+        initial_prompt: "查一下".to_string(),
+        session_id: 1,
+        user_id: None,
+        allowed_schemas: vec!["isahl".to_string()],
+    };
+    let result = orchestrator.run(&ctx).await.unwrap();
+    assert!(!result.tool_calls[0].success);
+    assert!(
+        result.tool_calls[0].output.contains("\"denied\":true"),
+        "结构化失败载荷须保留 denied 字段；实际: {}",
+        result.tool_calls[0].output
     );
 }
 

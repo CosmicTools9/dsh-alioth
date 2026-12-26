@@ -62,14 +62,14 @@ AI设计里最容易掉进去的陷阱。这是一份「不做什么」的清单
 
 ### 字体陷阱
 
-**Alioth 管理后台模块例外**：`alioth-design` 技能产出的标准 CRUD 后台模块原型，必须遵循 `docs/specs/GATEWAY_DESIGN_TOKENS.md` §1.2 与 `docs/specs/HTML_DESIGN_SPEC.md` §1.2 字体体系，使用 **Inter（Display/Body）+ JetBrains Mono（Mono）+ 系统 CJK 栈**（2026-06-14 升级自 Plus Jakarta Sans + ui-monospace），全部走本地 woff2，不得引用 Google Fonts。
+**Alioth 管理后台模块例外**：`alioth-design` 技能产出的标准 CRUD 后台模块原型，必须遵循 `docs/specs/DESIGN_TOKENS.md` §1 字体系统与 `docs/specs/HTML_DESIGN_SPEC.md` §2.3 字号规范（GATEWAY_DESIGN_TOKENS v2.0.0 起字体已移出该文件），使用 **Inter（Display/Body）+ JetBrains Mono（Mono）+ 系统 CJK 栈**（2026-06-14 升级自 Plus Jakarta Sans + ui-monospace），全部走本地 woff2，不得引用 Google Fonts。
 
 **其他场景（品牌页、落地页、营销物料）**：
 
 - ❌ 避免这些烂大街字体：Inter、Roboto、Arial / Helvetica、纯 system font stack、Fraunces、Space Grotesk
 - ✅ 用有特点的 display + body 配对（衬线+无衬线、Mono+Sans、Heavy+Light 等）
 
-字体资源：Google Fonts 冷门选项（Instrument Serif、Cormorant、Bricolage Grotesque、JetBrains Mono）、开源字体站、Adobe Fonts。**不要凭空发明字体名**。
+字体资源：Google Fonts 冷门选项（Instrument Serif、Cormorant、Bricolage Grotesque、JetBrains Mono）、开源字体站、Adobe Fonts——仅作**选型**参考，落地 MUST 本地自托管 woff2，禁境外 CDN（`BRAND_IDENTITY_SPEC.md` §5.2 / `MODULE_SPEC.md` §10.0.1 / 门禁 `check-prototype-offline`）。**不要凭空发明字体名**。
 
 ### 色彩陷阱
 
@@ -162,7 +162,7 @@ Asymmetric、不同大小的cards、有的带image有的只有文字、有的跨
 
 - 正文最小 **14px**（老年人友好用16px）
 - 移动端正文 **16px**（避免iOS自动缩放）
-- Hit target（可点击元素）最小 **44×44px**
+- Hit target（可点击元素）：桌面指针面 ≥ **24×24px**（WCAG 2.5.8 AA 下限），触屏 ≥ **44×44px**（AAA；2026-10-02 裁决，正本 `DESIGN_ACCESSIBILITY_SPEC.md` §8.1）
 - 行高 1.5-1.7（中文1.7-1.8）
 
 ### 对比度
@@ -227,7 +227,7 @@ p {
   scrollbar-color: #666 transparent;
 }
 
-/* 玻璃拟态（克制使用） */
+/* 玻璃拟态——⚠️ alioth-design 反 slop 硬禁用（SKILL 质量门与 design-quality-gate），此处仅作 CSS 能力示例，原型产物禁用 */
 .glass {
   backdrop-filter: blur(20px) saturate(150%);
   background: color-mix(in oklch, white 70%, transparent);

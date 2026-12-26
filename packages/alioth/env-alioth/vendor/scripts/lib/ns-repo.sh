@@ -64,7 +64,10 @@ if [ "${BASH_SOURCE[0]}" = "$0" ]; then
     if [ "$2" = "$3" ]; then echo "  ok: $1"; else echo "  FAIL: $1（期望 '$2' 实际 '$3'）"; _fail=1; fi
   }
   echo "ns 仓根定位："
-  for ns in Alioth Cosmic-Tools WZ AVIC-CAASEC SE; do
+  # 登记集单源 = scripts/lib/ns-name.sh（ns_names_all），禁止字面清单（判据：check-ns-topology 断言⑥）
+  # shellcheck source=ns-name.sh
+  source "${PROJECT_ROOT}/scripts/lib/ns-name.sh"
+  for ns in $(ns_names_all); do
     _assert "$ns 根名 = Alioth-NS-$ns" "Alioth-NS-$ns" "$(basename "$(ns_repo_root "$ns" 2>/dev/null)")"
   done
   _assert "WZ 声明面路径尾段" "Alioth-NS-WZ/.alioth/platform.conf" \

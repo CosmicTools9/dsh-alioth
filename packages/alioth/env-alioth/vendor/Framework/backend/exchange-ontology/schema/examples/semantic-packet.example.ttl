@@ -1,0 +1,55 @@
+@base <https://alioth.isahl.com/ontology/model/v10.1.21/> .
+@prefix alioth: <https://alioth.isahl.com/ontology/vocab#> .
+@prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
+@prefix skos: <http://www.w3.org/2004/02/skos/core#> .
+@prefix xsd: <http://www.w3.org/2001/XMLSchema#> .
+
+<packet> a alioth:SemanticPacket ;
+    alioth:packetVersion "1.0.0" ;
+    alioth:modelVersion "v10.1.21" ;
+    alioth:baseIri "https://alioth.isahl.com/ontology/model/v10.1.21/" ;
+    alioth:provenance [
+        alioth:snapshot "Framework/backend/runtime-contract/exchange-model-snapshot.json" ;
+        alioth:relationIndex "Framework/backend/crud/relation-index.tsv" ;
+        alioth:semanticIndex "Framework/backend/crud/semantic-index.tsv"
+    ] ;
+    alioth:concept <concept/zc_id_prod>, <concept/zc_id_cate>, <concept/zc_id_lifecycle> ;
+    alioth:relation <relation/category> .
+
+<concept/zc_id_prod> a alioth:Concept ;
+    alioth:table "zc_id_prod" ;
+    skos:prefLabel "产品" ;
+    skos:definition "可被交易、生产、库存引用的产品主数据" ;
+    rdfs:subClassOf <concept/zc_id_lifecycle> ;
+    alioth:field [
+        a alioth:Field ;
+        alioth:name "prod_name" ;
+        alioth:dataType "text" ;
+        alioth:nullable true ;
+        alioth:semanticAnnotation [
+            a alioth:SemanticAnnotation ;
+            alioth:term "产品名称" ;
+            skos:definition "对外展示的产品名称" ;
+            skos:altLabel "品名"
+        ]
+    ] .
+
+<concept/zc_id_cate> a alioth:Concept ;
+    alioth:table "zc_id_cate" ;
+    skos:prefLabel "分类" ;
+    skos:definition "对产品、单位等业务对象进行分组的类目" .
+
+<concept/zc_id_lifecycle> a alioth:Concept ;
+    alioth:table "zc_id_lifecycle" ;
+    skos:prefLabel "生命周期实体" .
+
+<relation/category> a alioth:Relation ;
+    alioth:name "category" ;
+    alioth:source <concept/zc_id_prod> ;
+    alioth:target <concept/zc_id_cate> ;
+    alioth:predicate "category" ;
+    alioth:mechanism "fk" ;
+    alioth:cardinality "m2o" ;
+    alioth:role "structural" ;
+    alioth:localKey "fk_cate" ;
+    alioth:targetKey "id" .

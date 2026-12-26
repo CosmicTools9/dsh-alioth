@@ -13,15 +13,7 @@ use identity_org::handlers::cooperation_evaluations::{
 use sqlx::PgPool;
 
 async fn test_pool() -> PgPool {
-    let url = std::env::var("DATABASE_URL")
-        .unwrap_or_else(|_| "postgres://isahl@localhost:5432/aliothstudio_test".to_string());
-    let pool = PgPool::connect(&url).await.expect("connect test db");
-    let db: String = sqlx::query_scalar("SELECT current_database()")
-        .fetch_one(&pool)
-        .await
-        .expect("current_database");
-    assert!(db.contains("_test"), "REFUSED: non-test db {db}");
-    pool
+    common::testing::connect_test_db().await
 }
 
 fn suffix() -> String {
@@ -400,7 +392,7 @@ async fn certificate_mounting_requires_approved_and_owned_certs() {
     sqlx::query(
         r#"INSERT INTO isahl."zc_id_lifecycle_r_primary-status"
            (id, ref_left, ref_right, status_date, code, created_by_id, updated_by_id)
-           VALUES (isahl.gen_next_uid(260), $1, $2, NOW(), 'cert-state-approved', 1, 1)"#,
+           VALUES (isahl.gen_next_uid(317), $1, $2, NOW(), 'cert-state-approved', 1, 1)"#,
     )
     .bind(approved_cert)
     .bind(approved_status)

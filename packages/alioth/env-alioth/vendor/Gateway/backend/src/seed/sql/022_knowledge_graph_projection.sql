@@ -68,7 +68,6 @@ $bootstrap$;
 -- ═══ 3) Label 全集（纯 SQL 手工；形态对齐官方 pg_dump 实证）═══
 DO $labels$
 DECLARE
-    lname text;
     goid oid := 'isahl_knowledge'::regnamespace::oid;
 BEGIN
     IF NOT EXISTS(SELECT 1 FROM pg_catalog.pg_extension WHERE extname = 'age') THEN
@@ -131,43 +130,136 @@ BEGIN
         ag_catalog._graphid((ag_catalog._label_id('isahl_knowledge'::name, '_ag_label_edge'::name))::integer,
                              nextval('isahl_knowledge._ag_label_edge_id_seq'::regclass));
 
-    -- 业务 labels：Node（顶点）+ 六边
-    FOREACH lname IN ARRAY ARRAY['Node'] LOOP
-        EXECUTE format('CREATE TABLE IF NOT EXISTS isahl_knowledge.%I () INHERITS (isahl_knowledge._ag_label_vertex)', lname);
-        EXECUTE format('CREATE SEQUENCE IF NOT EXISTS isahl_knowledge.%I START WITH 1 INCREMENT BY 1 NO MINVALUE MAXVALUE 281474976710655 CACHE 1', lname || '_id_seq');
-        EXECUTE format('ALTER SEQUENCE isahl_knowledge.%I OWNED BY isahl_knowledge.%I.id', lname || '_id_seq', lname);
-        IF NOT EXISTS (SELECT 1 FROM pg_constraint c JOIN pg_class t ON t.oid = c.conrelid
-                        JOIN pg_namespace n ON n.oid = t.relnamespace
-                       WHERE n.nspname = 'isahl_knowledge' AND t.relname = lname
-                         AND c.conname = lname || '_pkey') THEN
-            EXECUTE format('ALTER TABLE isahl_knowledge.%I ADD CONSTRAINT %I PRIMARY KEY (id)', lname, lname || '_pkey');
-        END IF;
-        IF NOT EXISTS (SELECT 1 FROM ag_catalog.ag_label WHERE graph = goid AND name = lname) THEN
-            INSERT INTO ag_catalog.ag_label (name, graph, id, kind, relation, seq_name)
-            VALUES (lname, goid, nextval('isahl_knowledge._label_id_seq'), 'v'::ag_catalog.label_kind,
-                    format('isahl_knowledge.%I', lname)::regclass, lname || '_id_seq');
-        END IF;
-        EXECUTE format('ALTER TABLE isahl_knowledge.%I ALTER COLUMN id SET DEFAULT ag_catalog._graphid((ag_catalog._label_id(''isahl_knowledge''::name, %L::name))::integer, nextval(%L::regclass))',
-                        lname, lname, format('isahl_knowledge.%I', lname || '_id_seq'));
-    END LOOP;
-    FOREACH lname IN ARRAY ARRAY['PARENT', 'PREVIOUS', 'BRIDGE_LAW', 'BRIDGE_REFERENCE', 'BRIDGE_FORMULA', 'REL'] LOOP
-        EXECUTE format('CREATE TABLE IF NOT EXISTS isahl_knowledge.%I () INHERITS (isahl_knowledge._ag_label_edge)', lname);
-        EXECUTE format('CREATE SEQUENCE IF NOT EXISTS isahl_knowledge.%I START WITH 1 INCREMENT BY 1 NO MINVALUE MAXVALUE 281474976710655 CACHE 1', lname || '_id_seq');
-        EXECUTE format('ALTER SEQUENCE isahl_knowledge.%I OWNED BY isahl_knowledge.%I.id', lname || '_id_seq', lname);
-        IF NOT EXISTS (SELECT 1 FROM pg_constraint c JOIN pg_class t ON t.oid = c.conrelid
-                        JOIN pg_namespace n ON n.oid = t.relnamespace
-                       WHERE n.nspname = 'isahl_knowledge' AND t.relname = lname
-                         AND c.conname = lname || '_pkey') THEN
-            EXECUTE format('ALTER TABLE isahl_knowledge.%I ADD CONSTRAINT %I PRIMARY KEY (id)', lname, lname || '_pkey');
-        END IF;
-        IF NOT EXISTS (SELECT 1 FROM ag_catalog.ag_label WHERE graph = goid AND name = lname) THEN
-            INSERT INTO ag_catalog.ag_label (name, graph, id, kind, relation, seq_name)
-            VALUES (lname, goid, nextval('isahl_knowledge._label_id_seq'), 'e'::ag_catalog.label_kind,
-                    format('isahl_knowledge.%I', lname)::regclass, lname || '_id_seq');
-        END IF;
-        EXECUTE format('ALTER TABLE isahl_knowledge.%I ALTER COLUMN id SET DEFAULT ag_catalog._graphid((ag_catalog._label_id(''isahl_knowledge''::name, %L::name))::integer, nextval(%L::regclass))',
-                        lname, lname, format('isahl_knowledge.%I', lname || '_id_seq'));
-    END LOOP;
+    -- 业务 labels：Node（顶点）+ 六边。**静态化展开**（2026-11-10）：原 FOREACH +
+    -- EXECUTE format(...) 循环对静态判定器不可解析（isahl-ddl-boundary fail-closed）
+    -- ⇒ 修改本文件即被门禁拦截。label 集为固定七元（Node + 六边），展开为静态 DDL；
+    -- 新增 label = 在此追加同名五件套（表/序列/OWNED/PK/注册/默认值）。
+    -- Node（顶点 label；静态化展开——2026-11-10 unroll，见块首注）
+    CREATE TABLE IF NOT EXISTS isahl_knowledge."Node" () INHERITS (isahl_knowledge._ag_label_vertex);
+    CREATE SEQUENCE IF NOT EXISTS isahl_knowledge."Node_id_seq" START WITH 1 INCREMENT BY 1 NO MINVALUE MAXVALUE 281474976710655 CACHE 1;
+    ALTER SEQUENCE isahl_knowledge."Node_id_seq" OWNED BY isahl_knowledge."Node".id;
+    IF NOT EXISTS (SELECT 1 FROM pg_constraint c JOIN pg_class t ON t.oid = c.conrelid
+                    JOIN pg_namespace n ON n.oid = t.relnamespace
+                   WHERE n.nspname = 'isahl_knowledge' AND t.relname = 'Node'
+                     AND c.conname = 'Node_pkey') THEN
+        ALTER TABLE isahl_knowledge."Node" ADD CONSTRAINT "Node_pkey" PRIMARY KEY (id);
+    END IF;
+    IF NOT EXISTS (SELECT 1 FROM ag_catalog.ag_label WHERE graph = goid AND name = 'Node') THEN
+        INSERT INTO ag_catalog.ag_label (name, graph, id, kind, relation, seq_name)
+        VALUES ('Node', goid, nextval('isahl_knowledge._label_id_seq'), 'v'::ag_catalog.label_kind,
+                'isahl_knowledge."Node"'::regclass, 'Node_id_seq');
+    END IF;
+    ALTER TABLE isahl_knowledge."Node" ALTER COLUMN id SET DEFAULT
+        ag_catalog._graphid((ag_catalog._label_id('isahl_knowledge'::name, 'Node'::name))::integer,
+                             nextval('isahl_knowledge."Node_id_seq"'::regclass));
+    -- PARENT（边 label；静态化展开）
+    CREATE TABLE IF NOT EXISTS isahl_knowledge."PARENT" () INHERITS (isahl_knowledge._ag_label_edge);
+    CREATE SEQUENCE IF NOT EXISTS isahl_knowledge."PARENT_id_seq" START WITH 1 INCREMENT BY 1 NO MINVALUE MAXVALUE 281474976710655 CACHE 1;
+    ALTER SEQUENCE isahl_knowledge."PARENT_id_seq" OWNED BY isahl_knowledge."PARENT".id;
+    IF NOT EXISTS (SELECT 1 FROM pg_constraint c JOIN pg_class t ON t.oid = c.conrelid
+                    JOIN pg_namespace n ON n.oid = t.relnamespace
+                   WHERE n.nspname = 'isahl_knowledge' AND t.relname = 'PARENT'
+                     AND c.conname = 'PARENT_pkey') THEN
+        ALTER TABLE isahl_knowledge."PARENT" ADD CONSTRAINT "PARENT_pkey" PRIMARY KEY (id);
+    END IF;
+    IF NOT EXISTS (SELECT 1 FROM ag_catalog.ag_label WHERE graph = goid AND name = 'PARENT') THEN
+        INSERT INTO ag_catalog.ag_label (name, graph, id, kind, relation, seq_name)
+        VALUES ('PARENT', goid, nextval('isahl_knowledge._label_id_seq'), 'e'::ag_catalog.label_kind,
+                'isahl_knowledge."PARENT"'::regclass, 'PARENT_id_seq');
+    END IF;
+    ALTER TABLE isahl_knowledge."PARENT" ALTER COLUMN id SET DEFAULT
+        ag_catalog._graphid((ag_catalog._label_id('isahl_knowledge'::name, 'PARENT'::name))::integer,
+                             nextval('isahl_knowledge."PARENT_id_seq"'::regclass));
+    -- PREVIOUS（边 label；静态化展开）
+    CREATE TABLE IF NOT EXISTS isahl_knowledge."PREVIOUS" () INHERITS (isahl_knowledge._ag_label_edge);
+    CREATE SEQUENCE IF NOT EXISTS isahl_knowledge."PREVIOUS_id_seq" START WITH 1 INCREMENT BY 1 NO MINVALUE MAXVALUE 281474976710655 CACHE 1;
+    ALTER SEQUENCE isahl_knowledge."PREVIOUS_id_seq" OWNED BY isahl_knowledge."PREVIOUS".id;
+    IF NOT EXISTS (SELECT 1 FROM pg_constraint c JOIN pg_class t ON t.oid = c.conrelid
+                    JOIN pg_namespace n ON n.oid = t.relnamespace
+                   WHERE n.nspname = 'isahl_knowledge' AND t.relname = 'PREVIOUS'
+                     AND c.conname = 'PREVIOUS_pkey') THEN
+        ALTER TABLE isahl_knowledge."PREVIOUS" ADD CONSTRAINT "PREVIOUS_pkey" PRIMARY KEY (id);
+    END IF;
+    IF NOT EXISTS (SELECT 1 FROM ag_catalog.ag_label WHERE graph = goid AND name = 'PREVIOUS') THEN
+        INSERT INTO ag_catalog.ag_label (name, graph, id, kind, relation, seq_name)
+        VALUES ('PREVIOUS', goid, nextval('isahl_knowledge._label_id_seq'), 'e'::ag_catalog.label_kind,
+                'isahl_knowledge."PREVIOUS"'::regclass, 'PREVIOUS_id_seq');
+    END IF;
+    ALTER TABLE isahl_knowledge."PREVIOUS" ALTER COLUMN id SET DEFAULT
+        ag_catalog._graphid((ag_catalog._label_id('isahl_knowledge'::name, 'PREVIOUS'::name))::integer,
+                             nextval('isahl_knowledge."PREVIOUS_id_seq"'::regclass));
+    -- BRIDGE_LAW（边 label；静态化展开）
+    CREATE TABLE IF NOT EXISTS isahl_knowledge."BRIDGE_LAW" () INHERITS (isahl_knowledge._ag_label_edge);
+    CREATE SEQUENCE IF NOT EXISTS isahl_knowledge."BRIDGE_LAW_id_seq" START WITH 1 INCREMENT BY 1 NO MINVALUE MAXVALUE 281474976710655 CACHE 1;
+    ALTER SEQUENCE isahl_knowledge."BRIDGE_LAW_id_seq" OWNED BY isahl_knowledge."BRIDGE_LAW".id;
+    IF NOT EXISTS (SELECT 1 FROM pg_constraint c JOIN pg_class t ON t.oid = c.conrelid
+                    JOIN pg_namespace n ON n.oid = t.relnamespace
+                   WHERE n.nspname = 'isahl_knowledge' AND t.relname = 'BRIDGE_LAW'
+                     AND c.conname = 'BRIDGE_LAW_pkey') THEN
+        ALTER TABLE isahl_knowledge."BRIDGE_LAW" ADD CONSTRAINT "BRIDGE_LAW_pkey" PRIMARY KEY (id);
+    END IF;
+    IF NOT EXISTS (SELECT 1 FROM ag_catalog.ag_label WHERE graph = goid AND name = 'BRIDGE_LAW') THEN
+        INSERT INTO ag_catalog.ag_label (name, graph, id, kind, relation, seq_name)
+        VALUES ('BRIDGE_LAW', goid, nextval('isahl_knowledge._label_id_seq'), 'e'::ag_catalog.label_kind,
+                'isahl_knowledge."BRIDGE_LAW"'::regclass, 'BRIDGE_LAW_id_seq');
+    END IF;
+    ALTER TABLE isahl_knowledge."BRIDGE_LAW" ALTER COLUMN id SET DEFAULT
+        ag_catalog._graphid((ag_catalog._label_id('isahl_knowledge'::name, 'BRIDGE_LAW'::name))::integer,
+                             nextval('isahl_knowledge."BRIDGE_LAW_id_seq"'::regclass));
+    -- BRIDGE_REFERENCE（边 label；静态化展开）
+    CREATE TABLE IF NOT EXISTS isahl_knowledge."BRIDGE_REFERENCE" () INHERITS (isahl_knowledge._ag_label_edge);
+    CREATE SEQUENCE IF NOT EXISTS isahl_knowledge."BRIDGE_REFERENCE_id_seq" START WITH 1 INCREMENT BY 1 NO MINVALUE MAXVALUE 281474976710655 CACHE 1;
+    ALTER SEQUENCE isahl_knowledge."BRIDGE_REFERENCE_id_seq" OWNED BY isahl_knowledge."BRIDGE_REFERENCE".id;
+    IF NOT EXISTS (SELECT 1 FROM pg_constraint c JOIN pg_class t ON t.oid = c.conrelid
+                    JOIN pg_namespace n ON n.oid = t.relnamespace
+                   WHERE n.nspname = 'isahl_knowledge' AND t.relname = 'BRIDGE_REFERENCE'
+                     AND c.conname = 'BRIDGE_REFERENCE_pkey') THEN
+        ALTER TABLE isahl_knowledge."BRIDGE_REFERENCE" ADD CONSTRAINT "BRIDGE_REFERENCE_pkey" PRIMARY KEY (id);
+    END IF;
+    IF NOT EXISTS (SELECT 1 FROM ag_catalog.ag_label WHERE graph = goid AND name = 'BRIDGE_REFERENCE') THEN
+        INSERT INTO ag_catalog.ag_label (name, graph, id, kind, relation, seq_name)
+        VALUES ('BRIDGE_REFERENCE', goid, nextval('isahl_knowledge._label_id_seq'), 'e'::ag_catalog.label_kind,
+                'isahl_knowledge."BRIDGE_REFERENCE"'::regclass, 'BRIDGE_REFERENCE_id_seq');
+    END IF;
+    ALTER TABLE isahl_knowledge."BRIDGE_REFERENCE" ALTER COLUMN id SET DEFAULT
+        ag_catalog._graphid((ag_catalog._label_id('isahl_knowledge'::name, 'BRIDGE_REFERENCE'::name))::integer,
+                             nextval('isahl_knowledge."BRIDGE_REFERENCE_id_seq"'::regclass));
+    -- BRIDGE_FORMULA（边 label；静态化展开）
+    CREATE TABLE IF NOT EXISTS isahl_knowledge."BRIDGE_FORMULA" () INHERITS (isahl_knowledge._ag_label_edge);
+    CREATE SEQUENCE IF NOT EXISTS isahl_knowledge."BRIDGE_FORMULA_id_seq" START WITH 1 INCREMENT BY 1 NO MINVALUE MAXVALUE 281474976710655 CACHE 1;
+    ALTER SEQUENCE isahl_knowledge."BRIDGE_FORMULA_id_seq" OWNED BY isahl_knowledge."BRIDGE_FORMULA".id;
+    IF NOT EXISTS (SELECT 1 FROM pg_constraint c JOIN pg_class t ON t.oid = c.conrelid
+                    JOIN pg_namespace n ON n.oid = t.relnamespace
+                   WHERE n.nspname = 'isahl_knowledge' AND t.relname = 'BRIDGE_FORMULA'
+                     AND c.conname = 'BRIDGE_FORMULA_pkey') THEN
+        ALTER TABLE isahl_knowledge."BRIDGE_FORMULA" ADD CONSTRAINT "BRIDGE_FORMULA_pkey" PRIMARY KEY (id);
+    END IF;
+    IF NOT EXISTS (SELECT 1 FROM ag_catalog.ag_label WHERE graph = goid AND name = 'BRIDGE_FORMULA') THEN
+        INSERT INTO ag_catalog.ag_label (name, graph, id, kind, relation, seq_name)
+        VALUES ('BRIDGE_FORMULA', goid, nextval('isahl_knowledge._label_id_seq'), 'e'::ag_catalog.label_kind,
+                'isahl_knowledge."BRIDGE_FORMULA"'::regclass, 'BRIDGE_FORMULA_id_seq');
+    END IF;
+    ALTER TABLE isahl_knowledge."BRIDGE_FORMULA" ALTER COLUMN id SET DEFAULT
+        ag_catalog._graphid((ag_catalog._label_id('isahl_knowledge'::name, 'BRIDGE_FORMULA'::name))::integer,
+                             nextval('isahl_knowledge."BRIDGE_FORMULA_id_seq"'::regclass));
+    -- REL（边 label；静态化展开）
+    CREATE TABLE IF NOT EXISTS isahl_knowledge."REL" () INHERITS (isahl_knowledge._ag_label_edge);
+    CREATE SEQUENCE IF NOT EXISTS isahl_knowledge."REL_id_seq" START WITH 1 INCREMENT BY 1 NO MINVALUE MAXVALUE 281474976710655 CACHE 1;
+    ALTER SEQUENCE isahl_knowledge."REL_id_seq" OWNED BY isahl_knowledge."REL".id;
+    IF NOT EXISTS (SELECT 1 FROM pg_constraint c JOIN pg_class t ON t.oid = c.conrelid
+                    JOIN pg_namespace n ON n.oid = t.relnamespace
+                   WHERE n.nspname = 'isahl_knowledge' AND t.relname = 'REL'
+                     AND c.conname = 'REL_pkey') THEN
+        ALTER TABLE isahl_knowledge."REL" ADD CONSTRAINT "REL_pkey" PRIMARY KEY (id);
+    END IF;
+    IF NOT EXISTS (SELECT 1 FROM ag_catalog.ag_label WHERE graph = goid AND name = 'REL') THEN
+        INSERT INTO ag_catalog.ag_label (name, graph, id, kind, relation, seq_name)
+        VALUES ('REL', goid, nextval('isahl_knowledge._label_id_seq'), 'e'::ag_catalog.label_kind,
+                'isahl_knowledge."REL"'::regclass, 'REL_id_seq');
+    END IF;
+    ALTER TABLE isahl_knowledge."REL" ALTER COLUMN id SET DEFAULT
+        ag_catalog._graphid((ag_catalog._label_id('isahl_knowledge'::name, 'REL'::name))::integer,
+                             nextval('isahl_knowledge."REL_id_seq"'::regclass));
 END
 $labels$;
 
@@ -186,6 +278,8 @@ DECLARE
     lbl_bf integer;
     lbl_rel integer;
     max_rnk bigint;
+    -- DTZ 知识条目域（工程派生域）的节点 rank 起点
+    node_start bigint;
 BEGIN
     IF NOT isahl_knowledge.age_graph_ready() THEN
         RAISE NOTICE 'AGE 不可用或知识图未注册，跳过重建';
@@ -233,7 +327,7 @@ BEGIN
       UNION ALL
   SELECT t.id, 'zc_id_stan-fin-ifrs-article'::text AS origin, t.code, t.notice AS name FROM ONLY isahl."zc_id_stan-fin-ifrs-article" t WHERE t.deleted_at IS NULL
       UNION ALL
-  SELECT t.id, 'zc_id_law-civil-code'::text AS origin, t.code, t.notice AS name FROM ONLY isahl."zc_id_law-civil-code" t WHERE t.deleted_at IS NULL
+  SELECT t.id, 'zc_id_law-civil-code'::text AS origin, t.code, t.notice AS name FROM isahl."zc_id_law-civil-article" t WHERE t.deleted_at IS NULL AND t.fk_parent IS NULL
       UNION ALL
   SELECT t.id, 'zc_id_law-civil-book'::text AS origin, t.code, t.notice AS name FROM ONLY isahl."zc_id_law-civil-book" t WHERE t.deleted_at IS NULL
       UNION ALL
@@ -241,7 +335,7 @@ BEGIN
       UNION ALL
   SELECT t.id, 'zc_id_law-civil-section'::text AS origin, t.code, t.notice AS name FROM ONLY isahl."zc_id_law-civil-section" t WHERE t.deleted_at IS NULL
       UNION ALL
-  SELECT t.id, 'zc_id_law-civil-article'::text AS origin, t.code, t.notice AS name FROM ONLY isahl."zc_id_law-civil-article" t WHERE t.deleted_at IS NULL
+  SELECT t.id, 'zc_id_law-civil-article'::text AS origin, t.code, t.notice AS name FROM ONLY isahl."zc_id_law-civil-article" t WHERE t.deleted_at IS NULL AND t.fk_parent IS NOT NULL
       UNION ALL
   SELECT t.id, 'zc_id_law-common-statute'::text AS origin, t.code, t.notice AS name FROM ONLY isahl."zc_id_law-common-statute" t WHERE t.deleted_at IS NULL
       UNION ALL
@@ -257,13 +351,17 @@ BEGIN
       UNION ALL
   SELECT DISTINCT r.ref_left AS id, 'zc_id_contract'::text AS origin, NULL::text AS code, NULL::text AS name FROM isahl."zc_id_contract_rr_law" r WHERE r.deleted_at IS NULL
     )
+    -- DISTINCT 收敛（2026-11-10）：源表可能出现同 (origin,id) 多行（种子幂等守卫为
+    -- NOT EXISTS 型，跨 replay 竞态可双插；test 库实测各标准体系（cas / ifrs / gaap）的 article 叶同码双行）
+    -- —— map 双 rnk × JOIN 侧双行 = 同 graphid 双插 ⇒ Node_pkey 冲突、022 整批回滚、
+    -- AGE 图注册不恢复（自愈死锁）。此处按 (origin,id) 去重，使投影对源行重复免疫。
     SELECT origin, id,
            ag_catalog._graphid(lbl_node, row_number() OVER (ORDER BY origin, id)) AS graphid,
            row_number() OVER (ORDER BY origin, id) AS rnk
-      FROM src;
+      FROM (SELECT DISTINCT origin, id FROM src) d;
 
     INSERT INTO isahl_knowledge."Node" (id, properties)
-    SELECT m.graphid,
+    SELECT DISTINCT ON (m.graphid) m.graphid,
            jsonb_build_object('id', m.id, 'origin', m.origin,
                               'code', s.code, 'name', s.name)::text::ag_catalog.agtype
       FROM k_node_map m
@@ -292,7 +390,7 @@ BEGIN
         UNION ALL
   SELECT t.id, 'zc_id_stan-fin-ifrs-article'::text AS origin, t.code, t.notice AS name FROM ONLY isahl."zc_id_stan-fin-ifrs-article" t WHERE t.deleted_at IS NULL
         UNION ALL
-  SELECT t.id, 'zc_id_law-civil-code'::text AS origin, t.code, t.notice AS name FROM ONLY isahl."zc_id_law-civil-code" t WHERE t.deleted_at IS NULL
+  SELECT t.id, 'zc_id_law-civil-code'::text AS origin, t.code, t.notice AS name FROM isahl."zc_id_law-civil-article" t WHERE t.deleted_at IS NULL AND t.fk_parent IS NULL
         UNION ALL
   SELECT t.id, 'zc_id_law-civil-book'::text AS origin, t.code, t.notice AS name FROM ONLY isahl."zc_id_law-civil-book" t WHERE t.deleted_at IS NULL
         UNION ALL
@@ -300,7 +398,7 @@ BEGIN
         UNION ALL
   SELECT t.id, 'zc_id_law-civil-section'::text AS origin, t.code, t.notice AS name FROM ONLY isahl."zc_id_law-civil-section" t WHERE t.deleted_at IS NULL
         UNION ALL
-  SELECT t.id, 'zc_id_law-civil-article'::text AS origin, t.code, t.notice AS name FROM ONLY isahl."zc_id_law-civil-article" t WHERE t.deleted_at IS NULL
+  SELECT t.id, 'zc_id_law-civil-article'::text AS origin, t.code, t.notice AS name FROM ONLY isahl."zc_id_law-civil-article" t WHERE t.deleted_at IS NULL AND t.fk_parent IS NOT NULL
         UNION ALL
   SELECT t.id, 'zc_id_law-common-statute'::text AS origin, t.code, t.notice AS name FROM ONLY isahl."zc_id_law-common-statute" t WHERE t.deleted_at IS NULL
         UNION ALL
@@ -315,7 +413,8 @@ BEGIN
   SELECT t.id, 'zc_id_law-common-holding'::text AS origin, t.code, t.notice AS name FROM ONLY isahl."zc_id_law-common-holding" t WHERE t.deleted_at IS NULL
         UNION ALL
   SELECT DISTINCT r.ref_left AS id, 'zc_id_contract'::text AS origin, NULL::text AS code, NULL::text AS name FROM isahl."zc_id_contract_rr_law" r WHERE r.deleted_at IS NULL
-      ) s ON s.origin = m.origin AND s.id = m.id;
+      ) s ON s.origin = m.origin AND s.id = m.id
+     ORDER BY m.graphid, s.origin, s.id, s.code NULLS LAST, s.name NULLS LAST;
 
     SELECT COALESCE(max(rnk), 1) INTO max_rnk FROM k_node_map;
     PERFORM setval('isahl_knowledge."Node_id_seq"'::regclass, max_rnk);
@@ -443,6 +542,87 @@ BEGIN
       JOIN k_node_map l ON l.origin = 'zc_id_contract' AND l.id = b.l
       JOIN k_node_map r ON r.id = b.rr;
 
+    -- ── DTZ 知识条目域（工程派生域；change migrate-dtz-ontology-to-data-plane）──
+    -- 定位：本图为纯重建制投影；DTZ 语料（ipsa_knowledge.*）的条目与关系作为**额外域**投影，
+    -- 与 isahl 域同轮重建、不直写业务面。Node = 最新代且参与关系的知识条目；
+    -- SAME_SUBJECT → REL、PERIOD_PREVIOUS → PREVIOUS（属性带 kind/evidence，供问政读路径与对账）。
+    -- 缺 DTZ 语料表的库整段跳过（fresh / 非 IPSA 库合法）。
+    IF to_regclass('ipsa_knowledge.knowledge_relation') IS NOT NULL
+       AND to_regclass('ipsa_knowledge_etl.import_chunk') IS NOT NULL THEN
+        DROP TABLE IF EXISTS pg_temp.dtz_node_map;
+        DROP TABLE IF EXISTS pg_temp.dtz_edge_map;
+
+        SELECT coalesce(max((id::text::bigint) & 281474976710655), 0)
+          INTO node_start FROM isahl_knowledge."Node";
+
+        CREATE TEMP TABLE dtz_node_map ON COMMIT DROP AS
+        WITH latest AS (
+            SELECT DISTINCT ON (c.rel_path) c.rel_path, c.task_id
+              FROM ipsa_knowledge_etl.import_chunk c
+              JOIN ipsa_knowledge_etl.import_task t ON t.task_id = c.task_id
+             ORDER BY c.rel_path, t.created_at DESC, c.task_id DESC
+        ), part AS (
+            SELECT DISTINCT e.id
+              FROM ipsa_knowledge.knowledge_entry e
+              JOIN latest l ON l.rel_path = e.rel_path AND l.task_id = e.task_id
+             WHERE EXISTS (SELECT 1 FROM ipsa_knowledge.knowledge_relation r
+                            WHERE (r.source_entry_id = e.id OR r.target_entry_id = e.id)
+                              AND r.kind IN ('SAME_SUBJECT','PERIOD_PREVIOUS'))
+        ), subj AS (
+            SELECT DISTINCT ON (f.entry_id) f.entry_id,
+                   CASE WHEN f.name LIKE '门店编码%' THEN 'store'
+                        WHEN f.name = '品目代码' THEN 'item'
+                        ELSE 'product' END AS family,
+                   btrim(f.value) AS code
+              FROM ipsa_knowledge.knowledge_field f
+             WHERE (f.name LIKE '门店编码%' OR f.name IN ('品目代码','商品编号'))
+               AND length(btrim(f.value)) >= 3
+             ORDER BY f.entry_id, f.ordinal
+        ), ranked AS (
+            SELECT p.id, s.family, s.code,
+                   row_number() OVER (ORDER BY p.id) AS rn
+              FROM part p LEFT JOIN subj s ON s.entry_id = p.id
+        )
+        SELECT r.id, r.family, r.code,
+               ag_catalog._graphid(lbl_node, (node_start + r.rn)::bigint) AS graphid
+          FROM ranked r;
+        CREATE INDEX ON pg_temp.dtz_node_map (id);
+
+        INSERT INTO isahl_knowledge."Node" (id, properties)
+        SELECT m.graphid,
+               jsonb_build_object('id', m.id, 'origin', 'dtz_knowledge_entry',
+                                  'family', coalesce(m.family, ''),
+                                  'code', coalesce(m.code, ''),
+                                  'name', coalesce(m.code, ''))::text::ag_catalog.agtype
+          FROM pg_temp.dtz_node_map m;
+
+        CREATE TEMP TABLE dtz_edge_map ON COMMIT DROP AS
+        SELECT r.source_entry_id AS s, r.target_entry_id AS t, r.kind, r.evidence
+          FROM ipsa_knowledge.knowledge_relation r
+         WHERE r.kind IN ('SAME_SUBJECT','PERIOD_PREVIOUS');
+
+        INSERT INTO isahl_knowledge."REL" (start_id, end_id, properties)
+        SELECT a.graphid, b.graphid,
+               jsonb_build_object('origin', 'dtz_knowledge_relation', 'kind', m.kind,
+                                  'evidence', m.evidence)::text::ag_catalog.agtype
+          FROM pg_temp.dtz_edge_map m
+          JOIN pg_temp.dtz_node_map a ON a.id = m.s
+          JOIN pg_temp.dtz_node_map b ON b.id = m.t
+         WHERE m.kind = 'SAME_SUBJECT';
+
+        INSERT INTO isahl_knowledge."PREVIOUS" (start_id, end_id, properties)
+        SELECT a.graphid, b.graphid,
+               jsonb_build_object('origin', 'dtz_knowledge_relation', 'kind', m.kind,
+                                  'evidence', m.evidence)::text::ag_catalog.agtype
+          FROM pg_temp.dtz_edge_map m
+          JOIN pg_temp.dtz_node_map a ON a.id = m.s
+          JOIN pg_temp.dtz_node_map b ON b.id = m.t
+         WHERE m.kind = 'PERIOD_PREVIOUS';
+
+        DROP TABLE IF EXISTS pg_temp.dtz_edge_map;
+        DROP TABLE IF EXISTS pg_temp.dtz_node_map;
+    END IF;
+
     DROP TABLE IF EXISTS pg_temp.k_node_map;
 END $fn$;
 
@@ -515,7 +695,7 @@ BEGIN
            (SELECT count(*) FROM isahl_knowledge."Node" WHERE ag_catalog.agtype_to_json(properties)->>'origin' = 'zc_id_stan-fin-ifrs-article') AS graph
     UNION ALL
     SELECT 'zc_id_law-civil-code' AS entity,
-           (SELECT count(*) FROM ONLY isahl."zc_id_law-civil-code" WHERE deleted_at IS NULL) AS tbl,
+           (SELECT count(*) FROM isahl."zc_id_law-civil-article" WHERE deleted_at IS NULL AND fk_parent IS NULL) AS tbl,
            (SELECT count(*) FROM isahl_knowledge."Node" WHERE ag_catalog.agtype_to_json(properties)->>'origin' = 'zc_id_law-civil-code') AS graph
     UNION ALL
     SELECT 'zc_id_law-civil-book' AS entity,
@@ -531,7 +711,7 @@ BEGIN
            (SELECT count(*) FROM isahl_knowledge."Node" WHERE ag_catalog.agtype_to_json(properties)->>'origin' = 'zc_id_law-civil-section') AS graph
     UNION ALL
     SELECT 'zc_id_law-civil-article' AS entity,
-           (SELECT count(*) FROM ONLY isahl."zc_id_law-civil-article" WHERE deleted_at IS NULL) AS tbl,
+           (SELECT count(*) FROM isahl."zc_id_law-civil-article" WHERE deleted_at IS NULL AND fk_parent IS NOT NULL) AS tbl,
            (SELECT count(*) FROM isahl_knowledge."Node" WHERE ag_catalog.agtype_to_json(properties)->>'origin' = 'zc_id_law-civil-article') AS graph
     UNION ALL
     SELECT 'zc_id_law-common-statute' AS entity,
@@ -616,7 +796,7 @@ BEGIN
            (SELECT count(*) FROM isahl_knowledge."Node" WHERE ag_catalog.agtype_to_json(properties)->>'origin' = 'zc_id_stan-fin-ifrs-article') AS graph
     UNION ALL
     SELECT 'zc_id_law-civil-code' AS entity,
-           (SELECT count(*) FROM ONLY isahl."zc_id_law-civil-code" WHERE deleted_at IS NULL) AS tbl,
+           (SELECT count(*) FROM isahl."zc_id_law-civil-article" WHERE deleted_at IS NULL AND fk_parent IS NULL) AS tbl,
            (SELECT count(*) FROM isahl_knowledge."Node" WHERE ag_catalog.agtype_to_json(properties)->>'origin' = 'zc_id_law-civil-code') AS graph
     UNION ALL
     SELECT 'zc_id_law-civil-book' AS entity,
@@ -632,7 +812,7 @@ BEGIN
            (SELECT count(*) FROM isahl_knowledge."Node" WHERE ag_catalog.agtype_to_json(properties)->>'origin' = 'zc_id_law-civil-section') AS graph
     UNION ALL
     SELECT 'zc_id_law-civil-article' AS entity,
-           (SELECT count(*) FROM ONLY isahl."zc_id_law-civil-article" WHERE deleted_at IS NULL) AS tbl,
+           (SELECT count(*) FROM isahl."zc_id_law-civil-article" WHERE deleted_at IS NULL AND fk_parent IS NOT NULL) AS tbl,
            (SELECT count(*) FROM isahl_knowledge."Node" WHERE ag_catalog.agtype_to_json(properties)->>'origin' = 'zc_id_law-civil-article') AS graph
     UNION ALL
     SELECT 'zc_id_law-common-statute' AS entity,
@@ -669,13 +849,13 @@ BEGIN
                WHERE ag_catalog.agtype_to_json(n.properties)::jsonb->>'id' = b.ref_left::text)
                AND EXISTS (SELECT 1 FROM isahl_knowledge."Node" n2
                WHERE ag_catalog.agtype_to_json(n2.properties)::jsonb->>'id' = b.ref_right::text)),
-           (SELECT count(*) FROM isahl_knowledge."REL")::bigint,
+           (SELECT count(*) FROM isahl_knowledge."REL" e WHERE ag_catalog.agtype_to_json(e.properties)->>'origin' IS DISTINCT FROM 'dtz_knowledge_relation')::bigint,
            (SELECT count(*) FROM isahl."zc_id_contract_rr_law" b
              WHERE b.deleted_at IS NULL AND EXISTS (SELECT 1 FROM isahl_knowledge."Node" n
                WHERE ag_catalog.agtype_to_json(n.properties)::jsonb->>'id' = b.ref_left::text)
                AND EXISTS (SELECT 1 FROM isahl_knowledge."Node" n2
                WHERE ag_catalog.agtype_to_json(n2.properties)::jsonb->>'id' = b.ref_right::text))
-         - (SELECT count(*) FROM isahl_knowledge."REL")
+         - (SELECT count(*) FROM isahl_knowledge."REL" e WHERE ag_catalog.agtype_to_json(e.properties)->>'origin' IS DISTINCT FROM 'dtz_knowledge_relation')
     UNION ALL
     SELECT 'bridge_law',
            (SELECT count(*) FROM isahl."zc_id_standard_rr_law" b WHERE b.deleted_at IS NULL

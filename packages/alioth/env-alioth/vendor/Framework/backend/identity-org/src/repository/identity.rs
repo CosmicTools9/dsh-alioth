@@ -6,12 +6,13 @@
 
 use async_trait::async_trait;
 use common::data::{ListQuery, PaginatedResponse};
+use common::sql_dispatch::{fragment_join2, DynamicSql, Ident, SqlPart};
 use common::AliothError as ApiError;
 use crud::query_builder::QueryBuilder;
 use crud::repository::AliothRepository;
 use crud::GenericRepository;
 use crud::SubtableRouter;
-use sqlx::{AssertSqlSafe, PgPool};
+use sqlx::PgPool;
 
 use crate::models::{CreateIdentityRequest, Identity, UpdateIdentityRequest};
 macro_rules! subject_leaf_repository {
@@ -53,11 +54,12 @@ macro_rules! subject_leaf_repository {
             async fn create(&self, req: $create, user_id: i64) -> Result<$entity, ApiError> {
                 let (dk_scene, dk_factor, dk_function) =
                     ontology_binding::resolve(&self.pool, $coord).await?;
+                let (form, layer) = ontology_binding::form_layer($coord)?;
                 sqlx::query_as::<_, $entity>(
                     concat!(
                         "INSERT INTO ", $table,
-                        " (code, notice, o_number, comments, created_by_id, dk_scene, dk_factor, dk_function)",
-                        " VALUES ($1, $2, $3, $4, $5, $6, $7, $8)",
+                        " (code, notice, o_number, comments, created_by_id, dk_scene, dk_factor, dk_function, _f_, _t_)",
+                        " VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)",
                         " RETURNING id, code, notice, o_number, comments, created_at, updated_at, deleted_at"
                     ),
                 )
@@ -69,6 +71,8 @@ macro_rules! subject_leaf_repository {
                 .bind(dk_scene)
                 .bind(dk_factor)
                 .bind(dk_function)
+                .bind(form)
+                .bind(layer)
                 .fetch_one(&self.pool)
                 .await
                 .map_err(ApiError::from)
@@ -80,40 +84,52 @@ macro_rules! subject_leaf_repository {
                 req: $update,
                 user_id: i64,
             ) -> Result<Option<$entity>, ApiError> {
-                let mut sets = Vec::new();
-                let mut idx: usize = 0;
+                ontology_binding::backfill_entity(
+                    &self.pool,
+                    concat!("UPDATE ", $table, " SET dk_scene = COALESCE(dk_scene, $2), dk_factor = COALESCE(dk_factor, $3), dk_function = COALESCE(dk_function, $4), _f_ = COALESCE(_f_, $5), _t_ = COALESCE(_t_, $6), updated_at = NOW() WHERE id = $1 AND deleted_at IS NULL"),
+                    id,
+                    $coord,
+                )
+                .await?;
+                let mut set_cols: Vec<&'static str> = Vec::new();
                 if req.code.is_some() {
-                    idx += 1;
-                    sets.push(format!("code = ${}", idx));
+                    set_cols.push("code");
                 }
                 if req.notice.is_some() {
-                    idx += 1;
-                    sets.push(format!("notice = ${}", idx));
+                    set_cols.push("notice");
                 }
                 if req.o_number.is_some() {
-                    idx += 1;
-                    sets.push(format!("o_number = ${}", idx));
+                    set_cols.push("o_number");
                 }
                 if req.comments.is_some() {
-                    idx += 1;
-                    sets.push(format!("comments = ${}", idx));
+                    set_cols.push("comments");
                 }
-                if sets.is_empty() {
+                if set_cols.is_empty() {
                     return self.get(id).await;
                 }
-                sets.push("updated_at = NOW()".into());
-                idx += 1;
-                sets.push(format!("updated_by_id = ${}", idx));
-                let id_param = idx + 1;
-                let sql = format!(
+                let set_pairs = set_cols
+                    .iter()
+                    .enumerate()
+                    .map(|(i, col)| Ident::parse(*col).map(|ident| (ident, (i + 1) as i64)))
+                    .collect::<Result<Vec<_>, _>>()
+                    .map_err(|e| ApiError::Internal(e.to_string()))?;
+                let sets = fragment_join2("{} = ${}", ", ", &set_pairs)
+                    .map_err(|e| ApiError::Internal(e.to_string()))?;
+                let updated_by_param = set_cols.len() as i64 + 1;
+                let id_param = updated_by_param + 1;
+                let sql = DynamicSql::build(
                     concat!(
-                        "UPDATE ", $table, " SET {} WHERE id = ${} AND deleted_at IS NULL",
+                        "UPDATE ", $table, " SET {}, updated_at = NOW(), updated_by_id = ${} WHERE id = ${} AND deleted_at IS NULL",
                         " RETURNING id, code, notice, o_number, comments, created_at, updated_at, deleted_at"
                     ),
-                    sets.join(", "),
-                    id_param
-                );
-                let mut q = sqlx::query_as::<_, $entity>(AssertSqlSafe(sql.as_str()));
+                    &[
+                        SqlPart::Fragment(sets),
+                        SqlPart::Number(updated_by_param),
+                        SqlPart::Number(id_param),
+                    ],
+                )
+                .map_err(|e| ApiError::Internal(e.to_string()))?;
+                let mut q = sqlx::query_as::<_, $entity>(sql.sql_safe());
                 if let Some(ref v) = req.code {
                     q = q.bind(v);
                 }
@@ -238,21 +254,54 @@ impl AliothRepository<Identity, CreateIdentityRequest, UpdateIdentityRequest, Ap
 
     async fn create(&self, req: CreateIdentityRequest, user_id: i64) -> Result<Identity, ApiError> {
         let table = req.resolve_subtable(Some(&req.subject_type))?;
-        let (dk_scene, dk_factor, dk_function) =
-            ontology_binding::resolve(&self.pool, "Identity").await?;
-        let sql = format!(
-            r#"INSERT INTO {} (notice, code, created_by_id, dk_scene, dk_factor, dk_function)
-               VALUES ($1, $2, $3, $4, $5, $6)
+        // 坐标/类列按**叶表实体**绑定（非单一 Identity 三元组；无声明叶表绑 NULL）。
+        let leaf_entity = crate::models::subject_leaf_spec(req.subject_type.as_str())
+            .and_then(|leaf| leaf.entity);
+        let (dk_scene, dk_factor, dk_function, form, layer): (
+            Option<i64>,
+            Option<i64>,
+            Option<i64>,
+            Option<&'static str>,
+            Option<&'static str>,
+        ) = match leaf_entity {
+            Some(entity) => {
+                let (scene, factor, function) =
+                    ontology_binding::resolve(&self.pool, entity).await?;
+                let (form, layer) = ontology_binding::form_layer(entity)?;
+                (Some(scene), Some(factor), function, Some(form), Some(layer))
+            }
+            None => (None, None, None, None, None),
+        };
+        // `resolve_subtable` 返回**已引号化**的限定名（`"isahl"."zc_id_subj-group"`，leaf! 形态）；
+        // Ident 槽 MUST 喂裸标识符——整串直进 `Ident::parse` 会被 quoted() 再包一层 ⇒ 关系名
+        // 字面带引号点号 ⇒「关系不存在」（2026-10-13 sql_dispatch 迁移引入，10-26 实测复现）。
+        let parts: Vec<&str> = table.split("\".\"").map(|p| p.trim_matches('"')).collect();
+        let (schema, rel) = match parts.as_slice() {
+            [s, r] => (*s, *r),
+            [r] => ("isahl", *r),
+            _ => return Err(ApiError::Internal(format!("非法表名形态：{table}"))),
+        };
+        let sql = DynamicSql::build(
+            r#"INSERT INTO {}.{} (notice, code, created_by_id, dk_scene, dk_factor, dk_function, _f_, _t_)
+               VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
                RETURNING id, notice AS name, code, notice, created_at, updated_at, deleted_at"#,
-            table
-        );
-        sqlx::query_as::<_, Identity>(AssertSqlSafe(sql.as_str()))
+            &[
+                SqlPart::Ident(
+                    Ident::parse(schema).map_err(|e| ApiError::Internal(e.to_string()))?,
+                ),
+                SqlPart::Ident(Ident::parse(rel).map_err(|e| ApiError::Internal(e.to_string()))?),
+            ],
+        )
+        .map_err(|e| ApiError::Internal(e.to_string()))?;
+        sqlx::query_as::<_, Identity>(sql.sql_safe())
             .bind(&req.name)
             .bind(&req.code)
             .bind(user_id)
             .bind(dk_scene)
             .bind(dk_factor)
             .bind(dk_function)
+            .bind(form)
+            .bind(layer)
             .fetch_one(&self.pool)
             .await
             .map_err(ApiError::from)
@@ -263,27 +312,46 @@ impl AliothRepository<Identity, CreateIdentityRequest, UpdateIdentityRequest, Ap
         req: UpdateIdentityRequest,
         user_id: i64,
     ) -> Result<Option<Identity>, ApiError> {
-        let mut sets = Vec::new();
-        let mut idx: usize = 0;
+        // 回填按行所属**叶表实体**取坐标/类列：父表 UPDATE 覆盖继承叶行；
+        // 无声明叶表（bank-central / hierarchy）跳过，不编造坐标。
+        let leaf_entity = {
+            let table: Option<String> = sqlx::query_scalar(
+                "SELECT tableoid::regclass::text FROM isahl.zc_id_subjects WHERE id = $1 AND deleted_at IS NULL",
+            )
+            .bind(id)
+            .fetch_optional(&self.pool)
+            .await
+            .map_err(ApiError::from)?;
+            table.and_then(|t| {
+                let bare = t.rsplit('.').next().unwrap_or(&t).trim_matches('"');
+                crate::models::subject_leaf_spec(bare).and_then(|leaf| leaf.entity)
+            })
+        };
+        if let Some(entity) = leaf_entity {
+            ontology_binding::backfill_entity(
+                &self.pool,
+                r#"UPDATE isahl.zc_id_subjects SET dk_scene = COALESCE(dk_scene, $2), dk_factor = COALESCE(dk_factor, $3), dk_function = COALESCE(dk_function, $4), _f_ = COALESCE(_f_, $5), _t_ = COALESCE(_t_, $6), updated_at = NOW() WHERE id = $1 AND deleted_at IS NULL"#,
+                id,
+                entity,
+            )
+            .await?;
+        }
+        let mut set_cols: Vec<&'static str> = Vec::new();
 
         if req.name.is_some() {
-            idx += 1;
-            sets.push(format!("notice = ${}", idx));
+            set_cols.push("notice");
         }
         if req.code.is_some() {
-            idx += 1;
-            sets.push(format!("code = ${}", idx));
+            set_cols.push("code");
         }
         if req.notice.is_some() {
-            idx += 1;
-            sets.push(format!("notice = ${}", idx));
+            set_cols.push("notice");
         }
         if req.comments.is_some() {
-            idx += 1;
-            sets.push(format!("comments = ${}", idx));
+            set_cols.push("comments");
         }
 
-        if sets.is_empty() {
+        if set_cols.is_empty() {
             // 仅 MDM 编码更新的场景（无主体列变更）：确认主体存在后写侧表
             if req.mdm_code.is_some() || req.mdm_codes.is_some() {
                 if self.get(id).await?.is_none() {
@@ -294,19 +362,29 @@ impl AliothRepository<Identity, CreateIdentityRequest, UpdateIdentityRequest, Ap
             return self.get(id).await;
         }
 
-        sets.push("updated_at = NOW()".into());
-        idx += 1;
-        sets.push(format!("updated_by_id = ${}", idx));
-        let id_param = idx + 1;
+        let set_pairs = set_cols
+            .iter()
+            .enumerate()
+            .map(|(i, col)| Ident::parse(col).map(|ident| (ident, (i + 1) as i64)))
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|e| ApiError::Internal(e.to_string()))?;
+        let sets = fragment_join2("{} = ${}", ", ", &set_pairs)
+            .map_err(|e| ApiError::Internal(e.to_string()))?;
+        let updated_by_param = set_cols.len() as i64 + 1;
+        let id_param = updated_by_param + 1;
 
-        let sql = format!(
-            r#"UPDATE isahl.zc_id_subjects SET {} WHERE id = ${} AND deleted_at IS NULL
+        let sql = DynamicSql::build(
+            r#"UPDATE isahl.zc_id_subjects SET {}, updated_at = NOW(), updated_by_id = ${} WHERE id = ${} AND deleted_at IS NULL
                RETURNING id, notice AS name, code, notice, created_at, updated_at, deleted_at"#,
-            sets.join(", "),
-            id_param
-        );
+            &[
+                SqlPart::Fragment(sets),
+                SqlPart::Number(updated_by_param),
+                SqlPart::Number(id_param),
+            ],
+        )
+        .map_err(|e| ApiError::Internal(e.to_string()))?;
 
-        let mut q = sqlx::query_as::<_, Identity>(AssertSqlSafe(sql.as_str()));
+        let mut q = sqlx::query_as::<_, Identity>(sql.sql_safe());
         if let Some(ref v) = req.name {
             q = q.bind(v);
         }

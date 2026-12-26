@@ -10,10 +10,12 @@
 //! 检索/排序/分页/转义单源 = `common::scoped_search`（本文件只剩注册表 + 适配映射）；
 //! 关键词匹配 notice/comments，`level` 过滤经注册表声明的 `_t_` 分级列。
 
-use actix_web::{web, HttpResponse};
+use actix_web::{web, HttpRequest, HttpResponse};
 use common::scoped_search::{search_scoped, ScopeTable, ScopedRequest};
 use serde::{Deserialize, Serialize};
 use sqlx::PgPool;
+
+use crate::api::knowledge::org_visibility;
 
 #[derive(Debug, Deserialize)]
 pub struct StandardSearchReq {
@@ -101,6 +103,7 @@ const SCOPES: &[ScopeTable] = &[
 
 pub async fn standard_search(
     pool: web::Data<PgPool>,
+    http_req: HttpRequest,
     req: web::Json<StandardSearchReq>,
 ) -> Result<HttpResponse, actix_web::Error> {
     if req.keywords.is_empty() {
@@ -110,6 +113,8 @@ pub async fn standard_search(
     }
     let max_results = req.max_results.unwrap_or(5).clamp(1, 20) as i64;
     let scopes = req.scopes.as_deref().unwrap_or(&[]);
+    // 组织域（operation / quality scope）行级可见 fail-closed；公共标准域不受限
+    let visibility = org_visibility(pool.get_ref(), &http_req).await;
     let page = search_scoped(
         pool.get_ref(),
         SCOPES,
@@ -119,6 +124,11 @@ pub async fn standard_search(
             level: req.level.as_deref(),
             limit: max_results,
             offset: 0,
+            visibility: if visibility.is_empty() {
+                None
+            } else {
+                Some(&visibility)
+            },
         },
     )
     .await

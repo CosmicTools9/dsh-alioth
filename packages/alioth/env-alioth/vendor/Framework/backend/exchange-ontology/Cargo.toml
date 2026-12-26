@@ -1,0 +1,28 @@
+[package]
+name = "exchange-ontology"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+description = "Alioth 交换本体只读访问层 — 静态 Framework 产物的索引、检索与关系判定"
+
+[lib]
+name = "exchange_ontology"
+
+[features]
+default = []
+# 为无仓库源码树的部署面（Gateway/EmpAgent）内嵌三件静态产物；模型更新需重编译。
+embedded = []
+
+[dependencies]
+base64 = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+runtime-contract = { path = "../runtime-contract" }
+
+[lints]
+workspace = true
+
+[[bin]]
+name = "exchange-ontology"
+path = "src/bin/exchange-ontology.rs"

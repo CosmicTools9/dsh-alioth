@@ -1,0 +1,5 @@
+{
+  "private": true,
+  "type": "module",
+  "description": "scripts/lib = ESM-only 工具面（全 .ts / .mjs，无 .js/.cjs）。此目录级标记供 Node/Vite 原生加载器判定模块制式：缺省时本目录 .ts 被按 CJS 处理 ⇒ Vite `configLoader: 'native'` 判为 ESM-in-CJS（`MODULE_TYPELESS_PACKAGE_JSON`），每次构建刷 compat 警告。平台根 package.json MUST 保持 CJS（scripts/{meta,gateway}/frontend-server.js 为 require 实现）⇒ 标记落在本目录而非根。"
+}

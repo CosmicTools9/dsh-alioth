@@ -19,6 +19,11 @@ pub struct WriteContext {
 /// 创建委托输入（业务字段；不承载主体/组织——见 WriteContext）
 #[derive(Debug, Clone)]
 pub struct CreateConsignmentInput {
+    /// 产品族 / 运输方式：`road`（缺省）或 `rail`。
+    ///
+    /// 决定委托叶表（`orde-land` / `orde-railway`）、产品叶表（`prod-freight_{road,rail}-*`）
+    /// 与镜像订单叶表。调用方 MUST 先白名单校验；未知值按 `road` 处理前应在边界拒绝。
+    pub family: String,
     pub traffic_line_id: i64,
     /// 起运地：zc_id_place id（按 id 直取，无效则 rr_stop 桥空，fail-visible）
     pub origin: String,
@@ -60,6 +65,36 @@ pub struct CreateConsignmentInput {
     pub sub_consignment: bool,
 }
 
+/// 授权执行主体匹配结果（add-wz-framework-party-matching）：
+/// 委托经框架协议/批次合同的 `PARTY-EXEC` 授权行放行时，记录授权来源供价格快照与
+/// 「执行订单」读模型回写（`sourceType=batch|framework`）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PartyAuthorization {
+    /// 授权行 id（`zc_id_contract_rr_party`）
+    pub authorization_id: i64,
+    /// 授权行所属合同（批次合同或框架协议）
+    pub source_contract_id: i64,
+    /// 授权来源类别
+    pub kind: PartyAuthorizationKind,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PartyAuthorizationKind {
+    /// 批次合同自有授权名单（批次收窄，优先于框架）
+    Batch,
+    /// 框架协议授权名单（批次无自有名单时回退）
+    Framework,
+}
+
+impl PartyAuthorizationKind {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::Batch => "batch",
+            Self::Framework => "framework",
+        }
+    }
+}
+
 /// 创建委托输出（id 裸 i64；调用方自行 serde_zuid 字符串化）
 #[derive(Debug, Clone)]
 pub struct CreateConsignmentOutput {
@@ -70,4 +105,6 @@ pub struct CreateConsignmentOutput {
     /// （`sub_consignment=true`，同一批货量大委托下单时已扣，不重复扣）
     pub inventory_id: i64,
     pub code: String,
+    /// 授权执行主体匹配结果；签约方直通 / 无合同 = None。
+    pub party_authorization: Option<PartyAuthorization>,
 }

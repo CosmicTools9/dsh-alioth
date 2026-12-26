@@ -34,8 +34,8 @@ pub enum PasswordError {
 /// Hash a password using standard argon2id.
 /// The returned string starts with "$argon2id$".
 pub fn hash_password(password: &str) -> Result<String, PasswordError> {
-    let argon2 = Argon2::default();
-    argon2
+    // argon2 0.6（password-hash 0.6）由 `hash_password` 内部生成随机盐。
+    Argon2::default()
         .hash_password(password.as_bytes())
         .map_err(|_| PasswordError::HashError)?
         .to_string()
@@ -189,11 +189,7 @@ mod tests {
     #[test]
     fn test_legacy_plain_argon2_migration() {
         let password = "old_plain_pass";
-        let argon2 = Argon2::default();
-        let old_hash = argon2
-            .hash_password(password.as_bytes())
-            .unwrap()
-            .to_string();
+        let old_hash = hash_password(password).unwrap();
         // Argon2::default().hash_password() 已经生成标准 $argon2id$ 格式，不需要迁移
         assert!(
             !needs_migration(&old_hash),

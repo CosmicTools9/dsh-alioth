@@ -27,6 +27,12 @@ pub enum BoundValue {
     OptText(Option<String>),
     /// JSON/JSONB 列 — 原样绑定（sqlx 直接编码为 jsonb）
     JsonValue(Value),
+    /// bigint[] / int[] 列 — 原生数组绑定
+    OptIntArray(Option<Vec<i64>>),
+    /// double precision[] / numeric[] 列
+    OptFloatArray(Option<Vec<f64>>),
+    /// text[] / varchar[] 列
+    OptTextArray(Option<Vec<String>>),
 }
 
 fn parse_bool_str(s: &str) -> Option<bool> {
@@ -151,6 +157,44 @@ pub fn coerce(v: &Value, data_type: Option<&str>) -> BoundValue {
     }
 }
 
+/// 列元数据版强转（ARRAY 列按 `udt` 元素类型转原生 Vec；其余沿用 `coerce`）。
+pub fn coerce_meta(v: &Value, meta: Option<&crate::column_types::ColumnMeta>) -> BoundValue {
+    let Some(m) = meta else {
+        return coerce(v, None);
+    };
+    if m.data_type() != "ARRAY" {
+        return coerce(v, Some(m.data_type()));
+    }
+    match m.udt() {
+        Some("_int8" | "_int4" | "_int2" | "_oid") => {
+            BoundValue::OptIntArray(v.as_array().and_then(|a| {
+                a.iter()
+                    .map(|x| {
+                        x.as_i64()
+                            .or_else(|| x.as_str().and_then(|s| s.parse().ok()))
+                    })
+                    .collect()
+            }))
+        }
+        Some("_float8" | "_float4" | "_numeric") => {
+            BoundValue::OptFloatArray(v.as_array().and_then(|a| {
+                a.iter()
+                    .map(|x| {
+                        x.as_f64()
+                            .or_else(|| x.as_str().and_then(|s| s.parse().ok()))
+                    })
+                    .collect()
+            }))
+        }
+        Some("_text" | "_varchar" | "_bpchar") => BoundValue::OptTextArray(
+            v.as_array()
+                .and_then(|a| a.iter().map(|x| x.as_str().map(String::from)).collect()),
+        ),
+        // 未知数组元素类型：保持 JSON 原样，让 PG 报可见类型错误（schema-soft 不吞形状）
+        _ => BoundValue::JsonValue(v.clone()),
+    }
+}
+
 /// 对 `QueryAs`（返回单列 id）应用绑定
 pub fn apply_query_as<'q>(
     q: sqlx::query::QueryAs<'q, Postgres, (i64,), PgArguments>,
@@ -162,6 +206,9 @@ pub fn apply_query_as<'q>(
         BoundValue::OptBool(v) => q.bind(v),
         BoundValue::OptText(v) => q.bind(v),
         BoundValue::JsonValue(v) => q.bind(v),
+        BoundValue::OptIntArray(v) => q.bind(v),
+        BoundValue::OptFloatArray(v) => q.bind(v),
+        BoundValue::OptTextArray(v) => q.bind(v),
     }
 }
 
@@ -176,6 +223,9 @@ pub fn apply_query<'q>(
         BoundValue::OptBool(v) => q.bind(v),
         BoundValue::OptText(v) => q.bind(v),
         BoundValue::JsonValue(v) => q.bind(v),
+        BoundValue::OptIntArray(v) => q.bind(v),
+        BoundValue::OptFloatArray(v) => q.bind(v),
+        BoundValue::OptTextArray(v) => q.bind(v),
     }
 }
 
@@ -183,6 +233,28 @@ pub fn apply_query<'q>(
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn coerce_array_by_udt() {
+        let m = crate::column_types::ColumnMeta {
+            data_type: "ARRAY".into(),
+            udt: Some("_int8".into()),
+        };
+        match coerce_meta(&json!([1, "2", 3]), Some(&m)) {
+            BoundValue::OptIntArray(Some(v)) => assert_eq!(v, vec![1, 2, 3]),
+            _ => panic!("bigint[] 应转 OptIntArray"),
+        }
+        let t = crate::column_types::ColumnMeta {
+            data_type: "ARRAY".into(),
+            udt: Some("_text".into()),
+        };
+        match coerce_meta(&json!(["a", "b"]), Some(&t)) {
+            BoundValue::OptTextArray(Some(v)) => {
+                assert_eq!(v, vec!["a".to_string(), "b".to_string()])
+            }
+            _ => panic!("text[] 应转 OptTextArray"),
+        }
+    }
 
     #[test]
     fn coerce_bigint_from_number_and_string() {

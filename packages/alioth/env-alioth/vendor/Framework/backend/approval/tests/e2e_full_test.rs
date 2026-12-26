@@ -78,7 +78,7 @@ async fn insert_flow_node(pool: &PgPool, label: &str, _fk_flow: i64) -> i64 {
     .unwrap();
     sqlx::query(
         r#"INSERT INTO isahl.zc_id_operation_rr_event (id, ref_left, ref_right, created_by_id)
-           VALUES (isahl.gen_next_uid(267), $1, $2, 1)"#,
+           VALUES (isahl.gen_next_uid(329), $1, $2, 1)"#,
     )
     .bind(op)
     .bind(template)
@@ -181,7 +181,7 @@ async fn insert_approval_instance(
     .unwrap();
     sqlx::query(
         r#"INSERT INTO isahl.zc_id_operation_rr_event (id, ref_left, ref_right, created_by_id)
-           VALUES (isahl.gen_next_uid(267), $1, $2, 1)"#,
+           VALUES (isahl.gen_next_uid(329), $1, $2, 1)"#,
     )
     .bind(instance_id)
     .bind(event_id)
@@ -241,7 +241,7 @@ async fn flow_node_create_linked_to_flow() {
     sqlx::query(
         r#"INSERT INTO isahl.zc_id_process_rr_operation
            (id, code, ref_left, ref_right, comments, created_by_id)
-           VALUES (isahl.gen_next_uid(791), 'approve', $1, $2, $3, 1)"#,
+           VALUES (isahl.gen_next_uid(494), 'approve', $1, $2, $3, 1)"#,
     )
     .bind(flow_id)
     .bind(node_id)
@@ -320,7 +320,7 @@ async fn delegation_rule_dates_roundtrip() {
     // 时间窗经 qk_period → zc_id_segm-date 标量引用承载（不写平铺列）
     let period_id = sqlx::query_scalar::<_, i64>(
         r#"INSERT INTO isahl."zc_id_segm-date" (id, date_st, date_ed, notice, created_by_id)
-           VALUES (isahl.gen_next_uid(437), $1::timestamptz, $2::timestamptz, $3, 1)
+           VALUES (isahl.gen_next_uid(578), $1::timestamptz, $2::timestamptz, $3, 1)
            RETURNING id"#,
     )
     .bind(date_st)
@@ -445,7 +445,7 @@ async fn approval_action_crud() {
     .unwrap();
     sqlx::query(
         r#"INSERT INTO isahl.zc_id_operation_rr_event (id, ref_left, ref_right, created_by_id)
-           VALUES (isahl.gen_next_uid(267), $1, $2, 1)"#,
+           VALUES (isahl.gen_next_uid(329), $1, $2, 1)"#,
     )
     .bind(instance_id)
     .bind(event_id)
@@ -646,7 +646,7 @@ async fn approval_instance_comments_roundtrip() {
     .unwrap();
     sqlx::query(
         r#"INSERT INTO isahl.zc_id_operation_rr_event (id, ref_left, ref_right, created_by_id)
-           VALUES (isahl.gen_next_uid(267), $1, $2, 1)"#,
+           VALUES (isahl.gen_next_uid(329), $1, $2, 1)"#,
     )
     .bind(instance_id)
     .bind(approve_event_id)
@@ -697,7 +697,7 @@ async fn test_advance_flow() {
     sqlx::query(
         r#"INSERT INTO isahl.zc_id_process_rr_operation
        (id, code, ref_left, ref_right, comments, "next-ops", created_by_id)
-       VALUES (isahl.gen_next_uid(791), 'oper-approve', $1, $2, '节点A',
+       VALUES (isahl.gen_next_uid(494), 'oper-approve', $1, $2, '节点A',
                jsonb_build_array($3::bigint), 1)"#,
     )
     .bind(flow_id)
@@ -710,7 +710,7 @@ async fn test_advance_flow() {
     sqlx::query(
         r#"INSERT INTO isahl.zc_id_process_rr_operation
        (id, code, ref_left, ref_right, comments, created_by_id)
-       VALUES (isahl.gen_next_uid(791), 'oper-approve', $1, $2, '节点B', 1)"#,
+       VALUES (isahl.gen_next_uid(494), 'oper-approve', $1, $2, '节点B', 1)"#,
     )
     .bind(flow_id)
     .bind(n2)
@@ -747,7 +747,7 @@ async fn test_advance_flow() {
     .unwrap();
     sqlx::query(
         r#"INSERT INTO isahl.zc_id_operation_rr_event (id, ref_left, ref_right, created_by_id)
-           VALUES (isahl.gen_next_uid(267), $1, $2, 1)"#,
+           VALUES (isahl.gen_next_uid(329), $1, $2, 1)"#,
     )
     .bind(instance_id)
     .bind(n1_template)
@@ -817,7 +817,7 @@ async fn advance_flow_with_designer_approval_vocabulary() {
     sqlx::query(
         r#"INSERT INTO isahl.zc_id_process_rr_operation
            (id, code, ref_left, ref_right, comments, "next-ops", created_by_id)
-           VALUES (isahl.gen_next_uid(791), 'approval', $1, $2, '节点A',
+           VALUES (isahl.gen_next_uid(494), 'approval', $1, $2, '节点A',
                    jsonb_build_array($3::bigint), 1)"#,
     )
     .bind(flow_id)
@@ -829,7 +829,7 @@ async fn advance_flow_with_designer_approval_vocabulary() {
     sqlx::query(
         r#"INSERT INTO isahl.zc_id_process_rr_operation
            (id, code, ref_left, ref_right, comments, created_by_id)
-           VALUES (isahl.gen_next_uid(791), 'approval', $1, $2, '节点B', 1)"#,
+           VALUES (isahl.gen_next_uid(494), 'approval', $1, $2, '节点B', 1)"#,
     )
     .bind(flow_id)
     .bind(n2)
@@ -864,7 +864,7 @@ async fn advance_flow_with_designer_approval_vocabulary() {
     .unwrap();
     sqlx::query(
         r#"INSERT INTO isahl.zc_id_operation_rr_event (id, ref_left, ref_right, created_by_id)
-           VALUES (isahl.gen_next_uid(267), $1, $2, 1)"#,
+           VALUES (isahl.gen_next_uid(329), $1, $2, 1)"#,
     )
     .bind(instance_id)
     .bind(n1_template)

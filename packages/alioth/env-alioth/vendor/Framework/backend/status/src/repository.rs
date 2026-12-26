@@ -4,15 +4,31 @@
 
 use async_trait::async_trait;
 use common::data::{ListQuery, PaginatedResponse};
+use common::sql_dispatch::{fragments_join, DynamicSql, SqlFragment, SqlPart, StaticSql};
 use common::AliothError as ApiError;
 use crud::{make_repository, AliothRepository, GenericRepository};
-use sqlx::{AssertSqlSafe, PgPool};
+use sqlx::PgPool;
 
 use crate::models::{
     CreateAccidentRequest, CreateDamageRequest, CreateEventRequest, CreateStatusRequest,
     DamageReport, EventAccident, EventTracking, Status, UpdateAccidentRequest, UpdateDamageRequest,
     UpdateEventRequest, UpdateStatusRequest,
 };
+
+/// 编译期常量 SQL → 受控片段（`SqlFragment` 无直接常量构造口，经单槽 `StaticSql` 包裹）。
+fn static_fragment(text: &'static str) -> SqlFragment {
+    SqlFragment::of(
+        &DynamicSql::build("{}", &[SqlPart::Static(StaticSql::new(text))])
+            .expect("单槽静态片段构造恒不失败"),
+    )
+}
+
+/// `SET` 列赋值项（`"col" = $N` 类）——列名为编译期字面量，位序由设施渲染。
+fn set_fragment(template: &'static str, n: i64) -> Result<SqlFragment, ApiError> {
+    Ok(SqlFragment::of(
+        &DynamicSql::build(template, &[SqlPart::Number(n)]).map_err(ApiError::from)?,
+    ))
+}
 
 #[derive(Clone)]
 pub struct StatusRepository {
@@ -96,49 +112,54 @@ impl AliothRepository<Status, CreateStatusRequest, UpdateStatusRequest, ApiError
         user_id: i64,
     ) -> Result<Option<Status>, ApiError> {
         let p = self.generic.pool();
-        let mut sets: Vec<String> = Vec::new();
-        let mut idx: usize = 0;
+        let mut set_parts: Vec<SqlFragment> = Vec::new();
+        let mut idx: i64 = 0;
 
         if req.notice.is_some() {
             idx += 1;
-            sets.push(format!("notice = ${}", idx));
+            set_parts.push(set_fragment("notice = ${}", idx)?);
         }
         if req.code.is_some() {
             idx += 1;
-            sets.push(format!("code = ${}", idx));
+            set_parts.push(set_fragment("code = ${}", idx)?);
         }
         if req.flag.is_some() {
             idx += 1;
-            sets.push(format!("flag = ${}::status_flag", idx));
+            set_parts.push(set_fragment("flag = ${}::status_flag", idx)?);
         }
         if req.enable.is_some() {
             idx += 1;
-            sets.push(format!("enable = ${}", idx));
+            set_parts.push(set_fragment("enable = ${}", idx)?);
         }
         if req.comments.is_some() {
             idx += 1;
-            sets.push(format!("comments = ${}", idx));
+            set_parts.push(set_fragment("comments = ${}", idx)?);
         }
 
-        if sets.is_empty() {
+        if set_parts.is_empty() {
             return self.generic.get(id).await;
         }
 
-        sets.push("updated_at = NOW()".into());
+        set_parts.push(static_fragment("updated_at = NOW()"));
         idx += 1;
-        sets.push(format!("updated_by_id = ${}", idx));
+        set_parts.push(set_fragment("updated_by_id = ${}", idx)?);
         let id_param = idx + 1;
 
-        let sql = format!(
+        let sql = DynamicSql::build(
             r#"UPDATE "isahl"."zc_id_stus-project"
                SET {}
                WHERE id = ${} AND deleted_at IS NULL
                RETURNING id, notice, code, flag::text, enable, comments, created_at, updated_at, deleted_at"#,
-            sets.join(", "),
-            id_param
-        );
+            &[
+                SqlPart::Fragment(
+                    fragments_join(", ", &set_parts).map_err(ApiError::from)?,
+                ),
+                SqlPart::Number(id_param),
+            ],
+        )
+        .map_err(ApiError::from)?;
 
-        let mut q = sqlx::query_as::<_, Status>(AssertSqlSafe(sql.as_str()));
+        let mut q = sqlx::query_as::<_, Status>(sql.sql_safe());
         if let Some(ref v) = req.notice {
             q = q.bind(v);
         }

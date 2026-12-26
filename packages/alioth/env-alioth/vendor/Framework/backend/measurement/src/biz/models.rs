@@ -9,10 +9,30 @@
 //! MUST NOT 使用 `gen_next_zuid()`（[NEVER] 仅限 isahl_auth/isahl_audit/zc_id_lifecycle）。
 
 use chrono::{DateTime, Utc};
+use common::error::AliothError;
 use crud::entity::{AliothDbEntity, Identifiable};
 use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
 use sqlx::FromRow;
+
+/// 精度（`precision_`）合法域上限。
+///
+/// `zc_id_scal-*` 的 `mark` 与 `zc_id_rate-*` 的 `multiply` 为 `numeric(20,10)` ⇒ 小数位 0..=10；
+/// 单位默认精度与刻度单行精度共用本域（超界写入会被 PG 截断/拒绝，MUST 前置 400）。
+pub const PRECISION_MAX: i64 = 10;
+
+/// 校验精度值域（`None` = 不设置，放行）。
+/// 精度语义正本：`openspec/specs/measurement-precision/spec.md`（backend 值域/单位兜底）。
+pub fn validate_precision(precision: Option<i64>) -> Result<(), AliothError> {
+    match precision {
+        Some(p) if (0..=PRECISION_MAX).contains(&p) => Ok(()),
+        Some(p) => Err(AliothError::Validation {
+            field: "precision_".to_string(),
+            message: format!("精度 MUST 在 0..={PRECISION_MAX}（实得 {p}）"),
+        }),
+        None => Ok(()),
+    }
+}
 
 // ── 计量单位 MeasurementUnit ──────────────────────────────────────────────────
 
@@ -27,6 +47,9 @@ pub struct MeasurementUnit {
     pub system: Option<String>,
     pub dimension: Option<String>,
     pub base: Option<bool>,
+    /// 单位默认精度（`precision_`）——单位被使用时计量的默认小数位；
+    /// 刻度行 `zc_id_scale.precision_` 缺省时以本值兜底（单行计量精度见该列）
+    pub precision_: Option<i64>,
     pub t_color_: Option<String>,
     pub created_at: DateTime<Utc>,
     pub updated_at: Option<DateTime<Utc>>,
@@ -46,7 +69,7 @@ impl AliothDbEntity for MeasurementUnit {
     const SELECT_FIELDS: &'static str = "id, notice AS name, code, symbol, \
          CASE WHEN e.tableoid = 'isahl.zc_id_unit'::regclass THEN NULL \
               ELSE replace((SELECT relname FROM pg_class WHERE oid = e.tableoid), 'zc_id_unit-', '') END AS dimension, \
-         system::text AS system, base, t_color_, created_at, updated_at, deleted_at";
+         system::text AS system, base, precision_, t_color_, created_at, updated_at, deleted_at";
     const ENTITY_NAME: &'static str = "measurement_unit";
     const SOFT_DELETE: bool = true;
     const HAS_AUDIT: bool = false;
@@ -60,6 +83,8 @@ pub struct CreateMeasurementUnitRequest {
     pub system: Option<String>,
     pub dimension_key: Option<String>,
     pub base: Option<bool>,
+    /// 单位默认精度（0..=10，`numeric(20,10)` 刻度上限）
+    pub precision_: Option<i64>,
     /// 展示色（t_color_ 列，DB 业务字段）；ns 壳可先行补色（dimension_color 属展示策略，留壳）
     pub t_color_: Option<String>,
 }
@@ -71,6 +96,8 @@ pub struct UpdateMeasurementUnitRequest {
     pub symbol: Option<String>,
     pub system: Option<String>,
     pub base: Option<bool>,
+    /// 单位默认精度（0..=10）
+    pub precision_: Option<i64>,
 }
 
 // ── 汇率 ExchangeRate ────────────────────────────────────────────────────────
@@ -282,4 +309,30 @@ pub struct UpdateUnitConversionRateRequest {
     #[serde(with = "common::serde_zuid::opt", default)]
     pub precision_: Option<i64>,
     pub intrinsic: Option<bool>,
+}
+
+#[cfg(test)]
+mod precision_tests {
+    use super::{validate_precision, PRECISION_MAX};
+
+    #[test]
+    fn unset_precision_passes() {
+        assert!(validate_precision(None).is_ok());
+    }
+
+    #[test]
+    fn precision_within_numeric_scale_passes() {
+        for p in 0..=PRECISION_MAX {
+            assert!(
+                validate_precision(Some(p)).is_ok(),
+                "precision {p} 应在值域内"
+            );
+        }
+    }
+
+    #[test]
+    fn precision_outside_numeric_scale_is_rejected() {
+        assert!(validate_precision(Some(-1)).is_err());
+        assert!(validate_precision(Some(PRECISION_MAX + 1)).is_err());
+    }
 }

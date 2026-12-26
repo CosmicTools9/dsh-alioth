@@ -140,6 +140,20 @@ ns_ports_known() {
   ns_port "$1" be >/dev/null 2>&1
 }
 
+# ns_port_internal <ns> —— BE 内部派生口（add-dev-connection-proxy 单一实现）。
+# 规则：be 槽位 + 10000（BE 带 9001-9099 ⇒ 派生带 19001-19099，与全部既有带
+#（FE 41717-41799 / SSO 9002-9100 / OA 8001-8099、31717-31799 / 预留 41716）不重叠，
+# 且低于 macOS/Linux 默认临时口区 ≥32768；per-ns be 槽位互异 ⇒ 派生口互异）。
+# 连接代理启用时 Gateway BE 实际绑定此口（仅 127.0.0.1），公口槽位由代理持有。
+# 门禁面：check-runtime-conf.ts 的 GATEWAY_BANDS 含派生带 ⇒ 容器面端口键与之互斥。
+ns_port_internal() {
+  local be port
+  be="$(ns_port "$1" be)" || return 1
+  port=$(( be + 10000 ))
+  [ "$port" -le 65535 ] || { echo "[ports] $1: 内部派生口 ${port} 越界（be=${be}）" >&2; return 1; }
+  echo "$port"
+}
+
 # ns_ports_list —— 枚举已声明行（"ns fe be sso"）；声明面均不可读返回 0 且无输出。
 # 行序正本 = 平台派生缓存 Deploy/ports.conf（freshness 门禁保其与声明面一致）；
 # 值正本 = ns 声明面（缓存漂移由门禁检出）。缓存缺失 → rc=1（fail-loud；行序无 fallback）。
@@ -242,9 +256,11 @@ ns_registry_file() {
   fi
 }
 
-# ns_registry_write <ns> <be_pid> <fe_pid> <sso_pid> [db_name] —— 原子写（tmp + mv）
+# ns_registry_write <ns> <be_pid> <fe_pid> <sso_pid> [db_name] [proxy_pid] —— 原子写（tmp + mv）
+# proxy_pid（add-dev-connection-proxy）：非空才写 GATEWAY_PROXY_PID 行——非代理形态
+#（NS_NO_CONN_PROXY=1 / legacy / 包面）注册表保持旧键集，读取侧零兼容负担。
 ns_registry_write() {
-  local ns="$1" be="$2" fe="$3" sso="$4" db="${5:-}"
+  local ns="$1" be="$2" fe="$3" sso="$4" db="${5:-}" proxy="${6:-}"
   local f tmp
   f="$(ns_registry_file "$ns")"
   mkdir -p "$(dirname "$f")" || return 1
@@ -257,6 +273,7 @@ ns_registry_write() {
     printf 'SSO_PID=%s\n' "$sso"
     printf 'GATEWAY_BE_PID=%s\n' "$be"
     printf 'GATEWAY_FE_PID=%s\n' "$fe"
+    if [ -n "$proxy" ]; then printf 'GATEWAY_PROXY_PID=%s\n' "$proxy"; fi
   } > "$tmp" || { rm -f "$tmp"; return 1; }
   mv -f "$tmp" "$f"
 }
@@ -330,11 +347,48 @@ ns_pid_looks_first_party() {
   return 1
 }
 
+# ns_pid_is_ns_binary <ns> <pid> —— 0=可执行文件落在本 ns 的 Deploy/{ns}/bin/
+# 判据 = cmdline 含 "<PROJECT_ROOT>/Deploy/<ns>/bin/"。该路径**按 ns 唯一**（每个 ns 一个
+# Deploy 目录），故无需 owner/注册表即可定归属——这正是孤儿 BE 唯一还活着的身份面：
+# supervisor 退出时注册表条目被回收、owner 记录被清除，进程却仍占着槽位端口。
+ns_pid_is_ns_binary() {
+  local ns="$1" pid="$2" cmd
+  ns_alive "$pid" || return 1
+  cmd="$(ps -p "$pid" -o command= 2>/dev/null || true)"
+  [ -z "$cmd" ] && return 1
+  case "$cmd" in *"${PROJECT_ROOT:-/nonexistent}/Deploy/${ns}/bin/"*) return 0 ;; esac
+  return 1
+}
+
+# ns_pid_owns_declared_port <ns> <pid> —— 0=该 pid 监听本 ns 声明的槽位端口
+# 端口槽位按 ns 独占（ENVIRONMENT_SPEC §6.9 / Deploy/ports.conf）⇒「本 ns 槽位端口上的
+# 一方进程」归属成立。用于回收无 Deploy 路径特征的孤儿（如 vite FE：cmdline 只有共享的
+# Gateway/frontend/node_modules，cwd 无法区分 ns，可区分的是**它监听哪个槽位端口**）。
+ns_pid_owns_declared_port() {
+  local ns="$1" pid="$2" role port internal
+  ns_alive "$pid" || return 1
+  ns_pid_looks_first_party "$ns" "$pid" || return 1
+  for role in be fe sso; do
+    port="$(ns_port "$ns" "$role" 2>/dev/null || true)"
+    [ -z "$port" ] && continue
+    lsof -ti :"$port" 2>/dev/null | grep -qx "$pid" && return 0
+  done
+  internal="$(ns_port_internal "$ns" 2>/dev/null || true)"
+  if [ -n "$internal" ]; then
+    lsof -ti :"$internal" 2>/dev/null | grep -qx "$pid" && return 0
+  fi
+  return 1
+}
+
 # ns_pid_belongs <ns> <pid> —— 0=活进程 ∧ 本 ns 实例记录 ∧ 身份确属本项目
 # 判据顺序（add-ns-slot-ownership-supervisor：owner 记录是**所有权**唯一真相源，优先采信）：
 #   ① owner 记录：`ns_owner_valid` ∧ pid == OWNER_PID ⇒ 归属成立。owner 的身份已由
 #      「pid 活 ∧ lstart 逐字相同」双匹配保证，故无需再过 cmdline 启发式；
-#   ② legacy/组件进程：一方进程身份（ns_pid_looks_first_party）∧（per-service pid 文件 ∨
+#   ② 本 ns 部署二进制（`Deploy/{ns}/bin/`）或监听本 ns 声明槽位端口 ⇒ 归属成立（路径/槽位
+#      按 ns 唯一）。缺本档时**孤儿实例不可回收**：supervisor 退出后注册表条目被回收，
+#      残留 BE 永久占住槽位端口，之后每次启动都 `AddrInUse` 崩循环（2026-11-24 IPSA 实证：
+#      连续 16 次 rc=1 重启 + `--stop` 明确拒杀该 PID）；
+#   ③ legacy/组件进程：一方进程身份（ns_pid_looks_first_party）∧（per-service pid 文件 ∨
 #      注册表）登记——注册表降级为诊断缓存，但仍是**回退**归属判据（无 owner 记录的实例）。
 ns_pid_belongs() {
   local ns="$1" pid="$2" f kv owner
@@ -343,6 +397,8 @@ ns_pid_belongs() {
   if [ -n "$owner" ] && [ "$owner" = "$pid" ]; then
     return 0
   fi
+  ns_pid_is_ns_binary "$ns" "$pid" && return 0
+  ns_pid_owns_declared_port "$ns" "$pid" && return 0
   ns_pid_looks_first_party "$ns" "$pid" || return 1
   local logs_root
   if [ -n "${NS_LOGS_ROOT:-}" ]; then logs_root="${NS_LOGS_ROOT}/${ns}"; else logs_root="$(ns_log_dir "$ns")"; fi
@@ -403,7 +459,9 @@ ns_registry_status() {
 # 0 = 全部必需服务「存活 ∧ 身份确属本项目」；1 = 存在 stale / 未运行 / PID 复用。
 # stdout: 每条不达标服务一行 `<label>: <原因>`（全活时无输出）——调用方据此打印明细。
 # 必需集合：GATEWAY_BE_PID / GATEWAY_FE_PID 恒必需；SSO_PID 仅 remote 形态必需
-#（embedded 下 SSO 由 Gateway 进程内承载，注册表按设计写空，不得判为异常）。
+#（embedded 下 SSO 由 Gateway 进程内承载，注册表按设计写空，不得判为异常）；
+# GATEWAY_PROXY_PID 仅该键**存在**时必需（add-dev-connection-proxy：连接代理是可选
+# unit——非代理形态/逃逸阀/崩溃退避窗口不写该行，不得判为异常）。
 ns_registry_health() {
   local ns="$1" kv mode="" bad=0 spec key label pid line
   if declare -F ns_sso_mode >/dev/null 2>&1; then
@@ -413,7 +471,7 @@ ns_registry_health() {
     echo "registry: 无记录（$(ns_registry_file "$ns")）"
     return 1
   fi
-  for spec in "GATEWAY_BE_PID|Gateway BE" "GATEWAY_FE_PID|Gateway FE" "SSO_PID|SSO"; do
+  for spec in "GATEWAY_BE_PID|Gateway BE" "GATEWAY_FE_PID|Gateway FE" "SSO_PID|SSO" "GATEWAY_PROXY_PID|Conn Proxy"; do
     key="${spec%%|*}"; label="${spec#*|}"
     pid=""
     while IFS= read -r line; do
@@ -421,6 +479,11 @@ ns_registry_health() {
     done <<<"$kv"
     # embedded 形态下 SSO 无独立进程：注册表空值是设计值，不算异常
     if [ "$key" = "SSO_PID" ] && [ "$mode" != "remote" ] && [ -z "$pid" ]; then
+      continue
+    fi
+    # 连接代理是可选 unit：键不存在（无该行）= 未启用代理形态，不算异常；
+    # 键存在但空值 = 写侧异常（半写），按未运行处理交由下方判定。
+    if [ "$key" = "GATEWAY_PROXY_PID" ] && ! grep -q "^${key}=" <<<"$kv"; then
       continue
     fi
     if [ -z "$pid" ]; then
@@ -901,17 +964,28 @@ if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then
   list_has() { ns_ports_list | grep -q "$1"; }
   next_is() { [ "$(ns_ports_next_slot)" = "$1" ]; }
   reg_is() { [ "$(ns_registry_pid "$1" "$2")" = "$3" ]; }
+  health_has() { ns_registry_health "$1" 2>/dev/null | grep -q "$2"; }
+  internal_is() { [ "$(ns_port_internal "$1" 2>/dev/null)" = "$2" ]; }
   echo "槽位读取："
-  for ns in Alioth Cosmic-Tools WZ AVIC-CAASEC SE; do
+  # 登记集单源 = scripts/lib/ns-name.sh（ns_names_all），禁止字面清单（判据：check-ns-topology 断言⑥）
+  # shellcheck source=ns-name.sh
+  source "${PROJECT_ROOT}/scripts/lib/ns-name.sh"
+  for ns in $(ns_names_all); do
     echo "  $ns: FE=$(ns_port "$ns" fe) BE=$(ns_port "$ns" be) SSO=$(ns_port "$ns" sso)"
   done
   assert "未知 ns 拒绝" 1 ns_ports_known NoSuchNS
-  assert "WZ 槽位一致 rc=0" 0 ns_ports_check WZ 9005 41719 9006
-  echo "槽位枚举："
-  ns_ports_list | sed 's/^/  /'
-  assert "枚举含 WZ 行" 0 list_has '^WZ 41719 9005 9006$'
-  echo "漂移检测（期望 FAIL 行 + rc=1）："
-  if ns_ports_check WZ 9005 41717 9006; then echo "  FAIL: 漂移未检出"; local_fail=1; else echo "  ok: FE 漂移 41717≠41719 被检出"; fi
+  # Pre-Proc/{ns} 整体未 checkout ⇒ 该 ns 不在校验器判定面；WZ 行/槽位断言跳过。
+  if [ -d "${PROJECT_ROOT}/Pre-Proc/WZ" ]; then
+    assert "WZ 槽位一致 rc=0" 0 ns_ports_check WZ 9005 41719 9006
+    assert "WZ 内部派生口 = be+10000" 0 internal_is WZ 19005
+    echo "槽位枚举："
+    ns_ports_list | sed 's/^/  /'
+    assert "枚举含 WZ 行" 0 list_has '^WZ 41719 9005 9006$'
+    echo "漂移检测（期望 FAIL 行 + rc=1）："
+    if ns_ports_check WZ 9005 41717 9006; then echo "  FAIL: 漂移未检出"; local_fail=1; else echo "  ok: FE 漂移 41717≠41719 被检出"; fi
+  else
+    echo "  ⏭ Pre-Proc/WZ 未 checkout —— 跳过 WZ 槽位/枚举/漂移断言"
+  fi
 
   tmp="$(mktemp -d)"
   mkdir -p "$tmp/logs/dev/WZ" "$tmp/runtime"
@@ -923,9 +997,21 @@ if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then
   assert "写入后可读 BE" 0 reg_is WZ GATEWAY_BE_PID 111
   assert "写入后可读 FE" 0 reg_is WZ GATEWAY_FE_PID 222
   assert "写入后可读 SSO" 0 reg_is WZ SSO_PID 333
+  # proxy 键（add-dev-connection-proxy）：非空才写行；空 ⇒ 旧行为（无该行）
+  assert "无 proxy 参 ⇒ 注册表无 PROXY 行" 1 test -n "$(grep '^GATEWAY_PROXY_PID=' "$tmp/runtime/WZ.pid")"
+  ns_registry_write WZ 111 222 333 wz 444 2>/dev/null
+  assert "带 proxy 参 ⇒ 可读 PROXY" 0 reg_is WZ GATEWAY_PROXY_PID 444
+  assert "死 PROXY PID → health 检出" 0 health_has WZ "Conn Proxy"
   assert "死 PID 无活进程 → status rc=1" 1 ns_registry_status WZ
   assert "prune 删除死注册表" 0 ns_registry_prune WZ
   assert "prune 后文件消失" 1 test -f "$tmp/runtime/WZ.pid"
+  # 健康判定（proxy 可选键语义）：无该行 ⇒ 不判异常
+  ns_registry_write WZ 111 222 333 wz 2>/dev/null
+  health_out="$(ns_registry_health WZ 2>/dev/null || true)"
+  case "$health_out" in
+    *"Conn Proxy"*) echo "  FAIL: 无 PROXY 行不应判异常"; local_fail=1 ;;
+    *) echo "  ok: 无 PROXY 行不判异常" ;;
+  esac
   # legacy 裸 PID
   printf '9999\n' > "$tmp/runtime/WZ.pid"
   assert "legacy 裸 PID 读作 BE" 0 reg_is WZ GATEWAY_BE_PID 9999
@@ -935,7 +1021,16 @@ if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then
   PARTY_PID=$!
   sleep 0.3
   assert "一方进程：身份判据通过" 0 ns_pid_looks_first_party WZ "$PARTY_PID"
-  assert "一方进程但未登记 → 拒绝" 1 ns_pid_belongs WZ "$PARTY_PID"
+  # 归属判据（2026-11-24 修订）：**Deploy/{ns}/bin/ 路径按 ns 唯一 ⇒ 未登记也归属成立**。
+  # 旧断言「未登记即拒」正是孤儿不可回收的根因：supervisor 退出会回收注册表与 owner 记录，
+  # 残留 BE 从此无人可杀，之后每次启动都 AddrInUse 崩循环。
+  assert "本 ns 部署二进制（未登记）→ 归属成立（可回收孤儿）" 0 ns_pid_belongs WZ "$PARTY_PID"
+  # 安全负例（不能因新增路径判据而放宽到他仓/他 ns）：另一个 ns 的部署二进制 MUST 拒绝。
+  bash -c "exec -a '${PROJECT_ROOT}/Deploy/OTHERNS/bin/otherns-server' sleep 30" &
+  OTHERNS_PID=$!
+  sleep 0.2
+  assert "他 ns 部署路径 → 拒绝" 1 ns_pid_belongs WZ "$OTHERNS_PID"
+  kill "$OTHERNS_PID" 2>/dev/null || true
   assert "pid 非本 ns 记录拒绝" 1 ns_pid_belongs WZ 8888
   echo "$PARTY_PID" > "$tmp/logs/dev/WZ/gateway-frontend.pid"
   assert "per-service pidfile 登记 → 归属成立" 0 ns_pid_belongs WZ "$PARTY_PID"
@@ -1004,6 +1099,7 @@ if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then
   ns_lock_release WZ
   assert "锁目录已清理" 1 test -d "$tmp/runtime/WZ.lock"
 
+  if [ -d "${PROJECT_ROOT}/Pre-Proc/WZ" ]; then
   echo "端口对齐（6 键，CORS 双键同规则）："
   printf 'NAMESPACE=WZ\nSERVER_ADDR=127.0.0.1:9001\nVITE_PORT=41717\nVITE_API_URL=http://127.0.0.1:9001\nCORS_ALLOWED_ORIGINS=http://localhost:41717,http://192.168.1.7:5173\nALLOWED_ORIGINS=http://localhost:41717,http://192.168.1.7:5173\nSSO_SERVICE_URL=http://127.0.0.1:9002\nDATABASE_URL=postgresql://localhost:5432/wz\nMY_KEY=keepme\n' > "$tmp/wz.env"
   assert "对齐 rc=0" 0 ns_ports_align_env WZ "$tmp/wz.env"
@@ -1023,6 +1119,9 @@ if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then
   assert "补齐 VITE_API_URL" 0 grep -q '^VITE_API_URL=http://127.0.0.1:9005$' "$tmp/empty.env"
   assert "补齐 CORS_ALLOWED_ORIGINS" 0 grep -q '^CORS_ALLOWED_ORIGINS=http://localhost:41719,http://127.0.0.1:41719$' "$tmp/empty.env"
   assert "补齐 ALLOWED_ORIGINS" 0 grep -q '^ALLOWED_ORIGINS=http://localhost:41719,http://127.0.0.1:41719$' "$tmp/empty.env"
+  else
+    echo "  ⏭ Pre-Proc/WZ 未 checkout —— 跳过 WZ 端口对齐断言"
+  fi
 
   echo "端口抢占（dummy listener）："
   preempt_rc() { # $1 期望 rc $2 日志文件 $3 描述 ...其余 = ns_port_preempt 参数

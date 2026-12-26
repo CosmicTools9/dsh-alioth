@@ -10,10 +10,9 @@ use sqlx::{FromRow, PgPool};
 
 #[derive(Debug, Deserialize, Default)]
 pub struct EnrichedListQuery {
-    #[serde(default, with = "common::serde_zuid::opt")]
-    pub page: Option<i64>,
-    #[serde(alias = "pageSize", default, with = "common::serde_zuid::opt")]
-    pub page_size: Option<i64>,
+    /// 分页/过滤/排序公共面（框架 `ListQuery` 单源；`pageSize` 经 alias 兼容）
+    #[serde(flatten)]
+    pub base: common::ListQuery,
     #[serde(default)]
     pub status: Option<String>,
     #[serde(default)]
@@ -161,8 +160,8 @@ pub async fn list_enriched(
         }
     }
 
-    let page = query.page.unwrap_or(1).max(1);
-    let page_size = query.page_size.unwrap_or(50).clamp(1, 200);
+    let page = query.base.page.max(1);
+    let page_size = query.base.page_size.clamp(1, 200);
     let offset = (page - 1) * page_size;
     let q_pattern = query
         .q
@@ -189,10 +188,9 @@ pub async fn list_enriched(
             SELECT i.id, i.notice AS node_name, i.code,
                    (SELECT oe.ref_right FROM isahl.zc_id_operation_rr_event oe
                     WHERE oe.ref_left = i.id AND oe.deleted_at IS NULL
-                      AND EXISTS (SELECT 1 FROM isahl.zc_id_operation_rr_event oe2
-                                  JOIN isahl.zc_id_process_rr_operation rro2
-                                    ON rro2.ref_right = oe2.ref_left AND rro2.deleted_at IS NULL
-                                  WHERE oe2.ref_right = oe.ref_right AND oe2.deleted_at IS NULL)
+                      AND "#,
+        crate::models::latest_event_exists!(),
+        r#"
                     ORDER BY oe.created_at LIMIT 1) AS fk_approve,
                    i.fk_subject, i.comments,
                    -- 重提链：创建时写入的 meta.original_id（「再申请」入口；免 DDL 扩展槽）。
@@ -245,10 +243,9 @@ pub async fn list_enriched(
             LEFT JOIN isahl_auth.auth_users u ON u.id = i.applicant_uid
             LEFT JOIN isahl."zc_id_even-approve" ev ON ev.id = (SELECT oe.ref_right FROM isahl.zc_id_operation_rr_event oe
                     WHERE oe.ref_left = i.id AND oe.deleted_at IS NULL
-                      AND EXISTS (SELECT 1 FROM isahl.zc_id_operation_rr_event oe2
-                                  JOIN isahl.zc_id_process_rr_operation rro2
-                                    ON rro2.ref_right = oe2.ref_left AND rro2.deleted_at IS NULL
-                                  WHERE oe2.ref_right = oe.ref_right AND oe2.deleted_at IS NULL)
+                      AND "#,
+        crate::models::latest_event_exists!(),
+        r#"
                     ORDER BY oe.created_at LIMIT 1) AND ev.deleted_at IS NULL
             LEFT JOIN isahl."zc_id_leve-urgent" lu ON lu.id = ev.lk_urgent
             LEFT JOIN isahl."zc_id_scal-duration" sd ON sd.id = ev.qk_sla
@@ -259,6 +256,8 @@ pub async fn list_enriched(
                 ORDER BY ls.id DESC LIMIT 1
             ) st ON true
             WHERE i.deleted_at IS NULL
+              -- 流程模板节点（`_t_='范例'`）不是审批实例：即便 admin 的 todo 全量也不得入列
+              AND ($2::text <> 'todo' OR COALESCE(i._t_, '') <> '范例')
               AND (
                 $2::text = 'all'
                 OR ($2::text = 'my-request' AND i.fk_subject = $3)

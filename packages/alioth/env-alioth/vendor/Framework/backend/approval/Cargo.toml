@@ -12,6 +12,7 @@ serde_json = { workspace = true }
 chrono = { workspace = true }
 thiserror = { workspace = true }
 async-trait = { workspace = true }
+sha2 = { workspace = true }
 rust_decimal = { workspace = true }
 common = { path = "../common" }
 crud = { path = "../crud" }
@@ -19,8 +20,12 @@ ontology-binding = { path = "../ontology-binding" }
 framework-scheduler = { path = "../scheduler" }
 runtime-engine = { path = "../runtime-engine" }
 llm = { path = "../llm" }
-system-config = { path = "../system-config" }
 tokio = { workspace = true, features = ["time", "rt", "macros"] }
 
 [dev-dependencies]
 tokio = { workspace = true, features = ["full"] }
+tempfile = "3.0"
+
+# 继承平台根 [workspace.lints.cargo]（cargo 1.100 目录 manifest 裁决，见根 Cargo.toml）。
+[lints]
+workspace = true

@@ -615,7 +615,7 @@ async fn load_active_class_rules(
     conn: &mut sqlx::PgConnection,
     class_id: i64,
 ) -> Result<(OrgPolicyClassRow, Vec<OrgPolicyRuleRow>), sqlx::Error> {
-    // SQL 由编译期宏展开（零运行时拼接、零 format! 插值——dynamic-table-name 门禁合规）
+    // SQL 由编译期宏展开（零运行时拼接、零 format! 插值——静态分发判据合规，proc-align）
     let class = sqlx::query_as::<_, OrgPolicyClassRow>(concat!(
         "SELECT code, scope, ua_template, label_code, prohibition_template \
              FROM isahl_auth.org_policy_class \

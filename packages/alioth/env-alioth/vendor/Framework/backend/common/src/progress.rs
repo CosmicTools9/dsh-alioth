@@ -16,6 +16,9 @@ pub struct ProgressEvent {
     pub progress: u8,
     #[serde(rename = "severity")]
     pub severity: String,
+    /// 可选结构化载荷（新增能力按需携带；`None` 时不序列化 ⇒ 既有 SSE 消费方字节不变）。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub data: Option<serde_json::Value>,
 }
 
 impl ProgressEvent {
@@ -31,6 +34,7 @@ impl ProgressEvent {
             detail: detail.into(),
             progress,
             severity: "info".into(),
+            data: None,
         }
     }
     pub fn success(
@@ -45,6 +49,7 @@ impl ProgressEvent {
             detail: detail.into(),
             progress,
             severity: "success".into(),
+            data: None,
         }
     }
     pub fn error(
@@ -59,7 +64,14 @@ impl ProgressEvent {
             detail: detail.into(),
             progress,
             severity: "error".into(),
+            data: None,
         }
+    }
+
+    /// 附加结构化载荷（builder；不影响既有 `label`/`detail` 人读面）。
+    pub fn with_data(mut self, data: serde_json::Value) -> Self {
+        self.data = Some(data);
+        self
     }
 }
 
@@ -120,4 +132,29 @@ pub fn sse_response(rx: mpsc::Receiver<ProgressEvent>) -> HttpResponse {
         .insert_header(("cache-control", "no-cache"))
         .insert_header(("x-accel-buffering", "no"))
         .streaming(sse_stream(rx))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    /// `data=None` 时不得出现 `data` 键（既有 model sync 线上字节不变）。
+    #[test]
+    fn progress_event_omits_data_when_none() {
+        let evt = ProgressEvent::info("step", "label", "detail", 10);
+        let raw = serde_json::to_string(&evt).expect("serialize");
+        assert!(!raw.contains("\"data\""), "None MUST 不序列化 data：{raw}");
+    }
+
+    /// `with_data` 载荷可往返（抽取进度的 chars / created/skipped 依赖它）。
+    #[test]
+    fn progress_event_with_data_roundtrip() {
+        let evt = ProgressEvent::success("done", "抽取完成", "3 条", 100)
+            .with_data(json!({"created": ["REQ-001"], "chars": 1234}));
+        let raw = serde_json::to_string(&evt).expect("serialize");
+        let back: serde_json::Value = serde_json::from_str(&raw).expect("parse");
+        assert_eq!(back["data"]["chars"], 1234);
+        assert_eq!(back["data"]["created"][0], "REQ-001");
+    }
 }

@@ -9,7 +9,7 @@
 use ::common::testing::connect_test_db;
 use actix_web::{dev::Service as _, test, web, App, HttpMessage};
 use approval::models::CreateDelegationRuleRequest;
-use approval::services::DelegationRuleService;
+use crud::repository::AliothRepository;
 use serde_json::json;
 use sqlx::PgPool;
 
@@ -79,7 +79,7 @@ async fn add_approve_node(
     .unwrap();
     sqlx::query(
         r#"INSERT INTO isahl.zc_id_operation_rr_event (id, ref_left, ref_right, created_by_id)
-           VALUES (isahl.gen_next_uid(267), $1, $2, 1)"#,
+           VALUES (isahl.gen_next_uid(329), $1, $2, 1)"#,
     )
     .bind(op_id)
     .bind(template_id)
@@ -89,7 +89,7 @@ async fn add_approve_node(
     sqlx::query(
         r#"INSERT INTO isahl.zc_id_process_rr_operation
            (id, code, ref_left, ref_right, comments, "next-ops", created_by_id)
-           VALUES (isahl.gen_next_uid(791), $1, $2, $3, $4, '[]'::jsonb, 1)"#,
+           VALUES (isahl.gen_next_uid(494), $1, $2, $3, $4, '[]'::jsonb, 1)"#,
     )
     .bind(code)
     .bind(flow_id)
@@ -166,7 +166,7 @@ async fn create_first_instance(pool: &PgPool, node_id: i64, actor: i64) -> i64 {
     // 实例 ↔ 节点事件模板桥（advance_flow 反查流程/节点依赖此桥）
     sqlx::query(
         r#"INSERT INTO isahl.zc_id_operation_rr_event (id, ref_left, ref_right, created_by_id)
-           VALUES (isahl.gen_next_uid(267), $1, $2, 1)"#,
+           VALUES (isahl.gen_next_uid(329), $1, $2, 1)"#,
     )
     .bind(instance_id)
     .bind(template)
@@ -203,15 +203,14 @@ async fn cleanup_dl_users(pool: &PgPool) {
     // 只清历次运行的委托规则，不删用户行——共享测试库下硬 DELETE auth_users 双害：
     // ① 删到并行会话在用的夹具行；② ngac_object_attribute.created_by_id FK 反挂直接 23503。
     // 用户行由 seed_user 幂等托管（ON CONFLICT DO NOTHING），无需清理。
-    sqlx::query(
+    ::common::testing::cleanup_exec!(
+        pool,
         r#"DELETE FROM isahl_auth.ngac_delegation
            WHERE fk_delegator IN ($1, $2, 444001, 444002, 444012)
-              OR fk_delegatee IN ($1, $2, 444001, 444002, 444012)"#,
+      OR fk_delegatee IN ($1, $2, 444001, 444002, 444012)"#,
+        DELEGATOR,
+        TRUSTEE
     )
-    .bind(DELEGATOR)
-    .bind(TRUSTEE)
-    .execute(pool)
-    .await
     .unwrap();
 }
 
@@ -225,8 +224,7 @@ async fn delegation_name_only_create_resolves_operator_and_attrib_subject() {
     seed_user(&pool, TRUSTEE, "dl-trustee").await;
 
     let repo = approval::repositories::DelegationRuleRepository::new(pool.clone());
-    let svc = DelegationRuleService::new(repo);
-    let rule = svc
+    let rule = repo
         .create(
             CreateDelegationRuleRequest {
                 name: "dl-trustee".to_string(),
@@ -245,7 +243,7 @@ async fn delegation_name_only_create_resolves_operator_and_attrib_subject() {
     assert_eq!(rule.fk_operator, Some(TRUSTEE), "fk_operator 应按姓名解析");
 
     // fail-closed：解析不到 → Validation 400
-    let err = svc
+    let err = repo
         .create(
             CreateDelegationRuleRequest {
                 name: "dl-no-such-user".to_string(),
@@ -277,14 +275,13 @@ async fn delegation_rule_hits_on_downstream_instance_creation() {
     ensure_role_member(&pool, "dl-role", DELEGATOR)
         .await
         .unwrap();
-    common::grant_user_access(&pool, DELEGATOR, "approval-instances", &["approve"])
+    common::grant_user_access(&pool, DELEGATOR, "approval_instances", &["approve"])
         .await
         .expect("grant approve access");
 
     // 委托规则：委托者 = DELEGATOR（引擎解析出的当前审批人），受托人按姓名解析
     let repo = approval::repositories::DelegationRuleRepository::new(pool.clone());
-    let svc = DelegationRuleService::new(repo);
-    svc.create(
+    repo.create(
         CreateDelegationRuleRequest {
             name: "dl-trustee".to_string(),
             code: Some(format!("DL-RULE-HIT-{}", TRUSTEE)),

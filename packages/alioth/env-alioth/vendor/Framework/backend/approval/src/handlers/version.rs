@@ -80,12 +80,52 @@ pub async fn list_versions(
         })
         .collect();
 
+    // 最新批次图源快照节点摘要（version-display-and-diff）：供前端节点级 diff
+    // （id/type/label 三键）。查询与 restore_version 的快照解析同形；legacy 批
+    // （version 0 / 无快照）→ null——前端诚实降级为节点计数对比。
+    let snapshot_nodes: Option<Value> = match current_version.unwrap_or(0) {
+        0 => None,
+        ver => sqlx::query_scalar::<_, Option<Value>>(
+            r#"SELECT ea.timeline->'graph'->'nodes' FROM isahl."zc_id_even-approve" ea
+               WHERE ea.timeline->>'publish_batch' = $2
+                 AND EXISTS (
+                     SELECT 1 FROM isahl.zc_id_process_rr_operation rro
+                     WHERE rro.ref_left = $1
+                       AND rro.code = ea.code
+                       AND rro.created_at = ea.created_at
+                 )
+               ORDER BY ea.id LIMIT 1"#,
+        )
+        .bind(flow_id)
+        .bind(ver.to_string())
+        .fetch_optional(&**pool)
+        .await
+        .map_err(|e| AliothError::Database(e.to_string()))?
+        .flatten()
+        .and_then(|nodes| {
+            nodes.as_array().map(|arr| {
+                Value::Array(
+                    arr.iter()
+                        .map(|n| {
+                            serde_json::json!({
+                                "id": n.get("id"),
+                                "label": n.get("label"),
+                                "type": n.get("type"),
+                            })
+                        })
+                        .collect(),
+                )
+            })
+        }),
+    };
+
     Ok(
         HttpResponse::Ok().json(ApiResponse::success(serde_json::json!({
             "id": flow_id.to_string(),
             "name": name,
             "current_version": current_version.unwrap_or(0),
             "versions": versions,
+            "snapshot_nodes": snapshot_nodes,
         }))),
     )
 }
@@ -108,6 +148,7 @@ pub async fn restore_version(
     pool: web::Data<PgPool>,
     req: HttpRequest,
     path: web::Path<(i64, i64)>,
+    catalog: Option<web::Data<crate::operation_contract::OperationCatalog>>,
 ) -> Result<HttpResponse, AliothError> {
     let (flow_id, version) = path.into_inner();
     let user_id = context::require_auth(&req)?;
@@ -156,6 +197,17 @@ pub async fn restore_version(
         });
     };
 
-    let payload = materialize_graph(pool_ref, flow_id, user_id, &flow_name, snapshot).await?;
+    // 恢复 = 重新物化为新批次；历史 operationSnapshot **原样保留**
+    // （build_operation_snapshot 历史优先），catalog 只补齐快照缺失的引用。
+    let payload = materialize_graph(
+        pool_ref,
+        flow_id,
+        user_id,
+        &flow_name,
+        snapshot,
+        catalog.as_ref().map(|c| c.as_ref()),
+        crate::operation_contract::SnapshotMode::PreserveHistory,
+    )
+    .await?;
     Ok(HttpResponse::Ok().json(ApiResponse::success(payload)))
 }

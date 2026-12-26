@@ -117,7 +117,7 @@ pub async fn bind_after_sales_contract_tx(
     sqlx::query(
         r#"INSERT INTO "isahl"."zc_id_order_rr_contract"
            (id, code, notice, ref_left, ref_right, created_by_id)
-           SELECT isahl.gen_next_uid(470), $1, $2, $3, $4, $5
+           SELECT isahl.gen_next_uid(616), $1, $2, $3, $4, $5
            WHERE NOT EXISTS (
              SELECT 1 FROM "isahl"."zc_id_order_rr_contract"
              WHERE ref_left = $3 AND ref_right = $4 AND deleted_at IS NULL)"#,

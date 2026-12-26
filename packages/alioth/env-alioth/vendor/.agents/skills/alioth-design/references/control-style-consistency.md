@@ -167,10 +167,17 @@ h('th', { style: { width: 88, textAlign: 'right' } }, '操作');
 3. Drawer footer 按钮换行（3 个按钮挤成多行）
 4. 按钮被 flex 容器挤压变形（文字溢出）
 
+> **全局不变式（2026-11-03 用户口径「按钮不允许文字换行」）**：`theme-components.css` /
+> `Meta/frontend/src/styles/main.css` 已在元素层声明 `button { white-space: nowrap }`，
+> 覆盖所有原生 `<button>`（不再依赖逐个调用点写 `nowrap`）。`role="button"` 的 `<div>` 卡片不在范围。
+> 按钮本身是容器（卡片 / 列表行 / 选项行、需要多行文本）时 **必须** 显式加 `whitespace-normal`
+> 逃逸（`button.whitespace-normal { white-space: normal }`）。规约正本 =
+> `docs/specs/DESIGN_COMPONENTS_SPEC.md §2.7`。
+
 **必须**三层同时设置，互为补充：
 
 ```css
-/* 第 1 层：按钮自身 —— 防内换行 + 防压缩 */
+/* 第 1 层：按钮自身 —— 防内换行 + 防压缩（元素层不变式已兜底；.btn 额外防压缩） */
 .btn {
   display: inline-flex;
   align-items: center;

@@ -1,0 +1,171 @@
+@prefix alioth: <https://alioth.isahl.com/ontology/vocab#> .
+@prefix owl: <http://www.w3.org/2002/07/owl#> .
+@prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
+@prefix xsd: <http://www.w3.org/2001/XMLSchema#> .
+
+<https://alioth.isahl.com/ontology/vocab> a owl:Ontology ;
+    rdfs:label "Alioth Exchange Semantic Packet Vocabulary"@en ;
+    rdfs:comment "Vocabulary for the read-only semantic packet projection of the published exchange model. Concepts and fields carry semantics; relations are structural constraints only."@en ;
+    owl:versionInfo "1.0.0" .
+
+alioth:SemanticPacket a owl:Class ;
+    rdfs:label "Semantic Packet"@en ;
+    rdfs:comment "A versioned, derived semantic projection; not a second source of truth."@en .
+
+alioth:Concept a owl:Class ;
+    rdfs:label "Concept"@en ;
+    rdfs:comment "A model concept. Its label/definition and field annotations carry semantics."@en .
+
+alioth:Field a owl:Class ;
+    rdfs:label "Field"@en .
+
+alioth:SemanticAnnotation a owl:Class ;
+    rdfs:label "Semantic Annotation"@en ;
+    rdfs:comment "Approved term, definition, synonyms and enum values for a field."@en .
+
+alioth:EnumValue a owl:Class ;
+    rdfs:label "Enum Value"@en .
+
+alioth:Relation a owl:Class ;
+    rdfs:label "Structural Relation"@en ;
+    rdfs:comment "A structural relation between concepts. role MUST be structural; it is not a concept definition."@en .
+
+alioth:Provenance a owl:Class ;
+    rdfs:label "Provenance"@en .
+
+alioth:concept a owl:ObjectProperty ;
+    rdfs:label "concept"@en ;
+    rdfs:domain alioth:SemanticPacket ;
+    rdfs:range alioth:Concept .
+
+alioth:relation a owl:ObjectProperty ;
+    rdfs:label "relation"@en ;
+    rdfs:domain alioth:SemanticPacket ;
+    rdfs:range alioth:Relation .
+
+alioth:provenance a owl:ObjectProperty ;
+    rdfs:label "provenance"@en ;
+    rdfs:domain alioth:SemanticPacket ;
+    rdfs:range alioth:Provenance .
+
+alioth:field a owl:ObjectProperty ;
+    rdfs:label "field"@en ;
+    rdfs:domain alioth:Concept ;
+    rdfs:range alioth:Field .
+
+alioth:semanticAnnotation a owl:ObjectProperty ;
+    rdfs:label "semantic annotation"@en ;
+    rdfs:domain alioth:Field ;
+    rdfs:range alioth:SemanticAnnotation .
+
+alioth:enumValue a owl:ObjectProperty ;
+    rdfs:label "enum value"@en ;
+    rdfs:domain alioth:SemanticAnnotation ;
+    rdfs:range alioth:EnumValue .
+
+alioth:source a owl:ObjectProperty ;
+    rdfs:label "source"@en ;
+    rdfs:domain alioth:Relation ;
+    rdfs:range alioth:Concept .
+
+alioth:target a owl:ObjectProperty ;
+    rdfs:label "target"@en ;
+    rdfs:domain alioth:Relation ;
+    rdfs:range alioth:Concept .
+
+alioth:packetVersion a owl:DatatypeProperty ;
+    rdfs:label "packet version"@en ;
+    rdfs:range xsd:string .
+
+alioth:modelVersion a owl:DatatypeProperty ;
+    rdfs:label "model version"@en ;
+    rdfs:range xsd:string .
+
+alioth:baseIri a owl:DatatypeProperty ;
+    rdfs:label "base IRI"@en ;
+    rdfs:range xsd:string .
+
+alioth:packetId a owl:DatatypeProperty ;
+    rdfs:label "packet id"@en ;
+    rdfs:range xsd:string .
+
+alioth:snapshot a owl:DatatypeProperty ;
+    rdfs:label "snapshot artifact"@en ;
+    rdfs:domain alioth:Provenance ;
+    rdfs:range xsd:string .
+
+alioth:relationIndex a owl:DatatypeProperty ;
+    rdfs:label "relation index artifact"@en ;
+    rdfs:domain alioth:Provenance ;
+    rdfs:range xsd:string .
+
+alioth:semanticIndex a owl:DatatypeProperty ;
+    rdfs:label "semantic index artifact"@en ;
+    rdfs:domain alioth:Provenance ;
+    rdfs:range xsd:string .
+
+alioth:table a owl:DatatypeProperty ;
+    rdfs:label "table"@en ;
+    rdfs:range xsd:string .
+
+alioth:name a owl:DatatypeProperty ;
+    rdfs:label "name"@en ;
+    rdfs:range xsd:string .
+
+alioth:dataType a owl:DatatypeProperty ;
+    rdfs:label "data type"@en ;
+    rdfs:range xsd:string .
+
+alioth:nullable a owl:DatatypeProperty ;
+    rdfs:label "nullable"@en ;
+    rdfs:range xsd:boolean .
+
+alioth:term a owl:DatatypeProperty ;
+    rdfs:label "term"@en ;
+    rdfs:range xsd:string .
+
+alioth:code a owl:DatatypeProperty ;
+    rdfs:label "code"@en ;
+    rdfs:range xsd:string .
+
+alioth:category a owl:DatatypeProperty ;
+    rdfs:label "category"@en ;
+    rdfs:range xsd:string .
+
+alioth:predicate a owl:DatatypeProperty ;
+    rdfs:label "predicate"@en ;
+    rdfs:range xsd:string .
+
+alioth:mechanism a owl:DatatypeProperty ;
+    rdfs:label "mechanism"@en ;
+    rdfs:range xsd:string ;
+    rdfs:comment "One of fk, r, rr."@en .
+
+alioth:cardinality a owl:DatatypeProperty ;
+    rdfs:label "cardinality"@en ;
+    rdfs:range xsd:string .
+
+alioth:role a owl:DatatypeProperty ;
+    rdfs:label "role"@en ;
+    rdfs:range xsd:string ;
+    rdfs:comment "Structural relations MUST use the value structural."@en .
+
+alioth:junction a owl:DatatypeProperty ;
+    rdfs:label "junction"@en ;
+    rdfs:range xsd:string .
+
+alioth:localKey a owl:DatatypeProperty ;
+    rdfs:label "local key"@en ;
+    rdfs:range xsd:string .
+
+alioth:targetKey a owl:DatatypeProperty ;
+    rdfs:label "target key"@en ;
+    rdfs:range xsd:string .
+
+alioth:junctionLeftKey a owl:DatatypeProperty ;
+    rdfs:label "junction left key"@en ;
+    rdfs:range xsd:string .
+
+alioth:junctionRightKey a owl:DatatypeProperty ;
+    rdfs:label "junction right key"@en ;
+    rdfs:range xsd:string .

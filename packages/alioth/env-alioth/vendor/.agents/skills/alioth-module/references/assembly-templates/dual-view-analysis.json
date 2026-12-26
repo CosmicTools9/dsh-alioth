@@ -1,0 +1,40 @@
+{
+  "$schema": "assembly-template",
+  "id": "dual-view-analysis",
+  "name": "双视图分析组",
+  "description": "主解释视图 + 佐证核对视图的两块组合（源自 Alioth/causal-analysis 模式）：左块承载核心对象图/链路，右块承载逐条证据核对与置信调整；两块共享全局查询上下文，各自维护筛选与选中态。",
+  "blockAssembly": {
+    "mode": "multi-block",
+    "shell": "ModuleLayout",
+    "blocks": [
+      {
+        "id": "<capability:primary-view>",
+        "label": "主视图",
+        "group": "analysis",
+        "order": 0,
+        "brief": "核心对象的关系图/链路/结构呈现——承载本域的主动解释面（槽位能力：图/链路渲染 + 节点选中联动）"
+      },
+      {
+        "id": "<capability:corroboration-view>",
+        "label": "佐证与核对",
+        "group": "analysis",
+        "order": 1,
+        "brief": "逐条核对时间线/金额/操作者证据并调整置信度（槽位能力：条目列表 + 行内编辑 + 状态标记）"
+      }
+    ],
+    "navigation": {
+      "collapseBehavior": "width",
+      "defaultBlock": "<capability:primary-view>",
+      "groups": [{ "id": "analysis", "label": "分析", "icon": "gitBranch" }]
+    },
+    "serviceBindings": {
+      "<capability:primary-view>": { "services": ["<本域主对象服务>"] },
+      "<capability:corroboration-view>": { "services": ["<证据/明细服务>"] }
+    },
+    "stateContract": {
+      "shared": ["globalQuery", "userContext"],
+      "isolated": ["search", "filter", "selectedId"]
+    }
+  },
+  "presetHints": "两块均可按需声明 block.json#presets（如 primary-view 的 compact/full 两档：是否常驻侧栏明细）；组装引用时在 blockAssembly.blocks[].preset 选择变体并钉 blockVersion。"
+}

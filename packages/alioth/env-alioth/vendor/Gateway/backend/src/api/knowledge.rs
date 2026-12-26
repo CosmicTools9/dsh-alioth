@@ -11,13 +11,14 @@
 //!
 //! 表名只来自本文件常量注册表（不接受用户输入表名）；关键词/实体 id 一律绑定参数。
 
-use actix_web::{web, HttpRequest, HttpResponse};
-use common::scoped_search::{search_scoped, ScopeTable, ScopedRequest};
+use actix_web::{web, HttpMessage, HttpRequest, HttpResponse};
+use common::scoped_search::{search_scoped, ScopeTable, ScopedRequest, TableVisibility};
 use serde::{Deserialize, Serialize};
 use sqlx::PgPool;
 
 use crate::api::chat_sessions::turn;
 use crate::api::knowledge_expand;
+use crate::api::knowledge_maintain;
 
 /// 静态域 scope → 叶表注册表（表名/列名均为编译期字面量；匹配 notice/code/comments）。
 /// 仅登记**有写入方**的域：`zc_id_document` 全仓无生产者，不登记。
@@ -35,6 +36,73 @@ const STATIC_SCOPES: &[ScopeTable] = &[
         level_column: None,
     },
 ];
+
+/// org 标注域检索列（与 standard 检索同构口径：notice/comments 匹配 + `_t_` 分级；
+/// rank 主列 = notice）
+const ORG_SEARCH_COLUMNS: &[&str] = &["notice", "comments"];
+
+/// 统一检索面注册表 = 静态域 ∪ 登记册 org 标注域（add-org-public-knowledge-lifecycle）。
+///
+/// org 条目的表名 / scope / 分级列**全部派生自 `common::knowledge_domains`**（本文件零
+/// 新增表名字面量）；登记册 org 标注加行后本面自动获得（零代码接入）。
+fn unified_scopes() -> Vec<ScopeTable> {
+    let mut out: Vec<ScopeTable> = STATIC_SCOPES.to_vec();
+    for t in common::knowledge_domains::org_tagged() {
+        out.push(ScopeTable {
+            scope: t.scope.unwrap_or_default(),
+            table: t.table,
+            columns: ORG_SEARCH_COLUMNS,
+            level_column: if t.has_level { Some("_t_") } else { None },
+        });
+    }
+    out
+}
+
+/// 组织域行可见集解析（fail-closed）：逐 org 标注表 `resolve_visible_ids`（NGAC 单源）。
+///
+/// - 全可见（`visible_ids = None`）⇒ 映射缺项（该表不受限）；
+/// - 受限集 ⇒ 落表（`Some(ids)`）；判定失败 / `permitted=false` ⇒ `Some(vec![])` + warn
+///   （fail-closed：恒零命中，MUST NOT 放行未过滤结果）；
+/// - 未认证（无 RequestContext）⇒ org 域全部落空集（公共域不受影响）。
+pub(crate) async fn org_visibility(pool: &PgPool, req: &HttpRequest) -> TableVisibility {
+    let mut map = TableVisibility::new();
+    let Some(user_id) = req
+        .extensions()
+        .get::<common::context::RequestContext>()
+        .map(|ctx| ctx.user_id)
+    else {
+        for t in common::knowledge_domains::org_tagged() {
+            map.insert(t.table, Some(Vec::new()));
+        }
+        return map;
+    };
+    for t in common::knowledge_domains::org_tagged() {
+        match common::ngac_org::resolve_visible_ids(pool, user_id, t.table, "read").await {
+            Ok(scope) if scope.permitted => {
+                if let Some(ids) = scope.visible_ids {
+                    map.insert(t.table, Some(ids));
+                }
+            }
+            Ok(scope) => {
+                common::telemetry::warn!(
+                    "org knowledge visibility denied (fail-closed): {} ({})",
+                    t.table,
+                    scope.reason
+                );
+                map.insert(t.table, Some(Vec::new()));
+            }
+            Err(e) => {
+                common::telemetry::warn!(
+                    "org knowledge visibility unresolvable (fail-closed): {}: {}",
+                    t.table,
+                    e
+                );
+                map.insert(t.table, Some(Vec::new()));
+            }
+        }
+    }
+    map
+}
 
 /// 关系驱动的条文引用检索 SQL（编译期固化）
 macro_rules! relation_refs_sql {
@@ -132,7 +200,8 @@ fn request_locale(req: &HttpRequest) -> String {
     }
 }
 
-/// POST /api/knowledge/search — 业务静态域关键词检索（含 LLM 查询扩展，add-knowledge-query-expansion）。
+/// POST /api/knowledge/search — 统一知识检索面（静态域 ∪ 登记册 org 标注域；
+/// 含 LLM 查询扩展，add-knowledge-query-expansion；组织域行级可见 fail-closed）。
 pub async fn knowledge_search(
     pool: web::Data<PgPool>,
     req: HttpRequest,
@@ -178,15 +247,23 @@ pub async fn knowledge_search(
     }
 
     // 检索/排序/分页/转义单源；词一律参数绑定（表名/列名来自编译期注册表）。
+    // 统一面注册表 = 静态域 ∪ 登记册 org 标注域；组织域行可见 fail-closed（受限表 id 集过滤）。
+    let registry = unified_scopes();
+    let visibility = org_visibility(pool.get_ref(), &req).await;
     let page = search_scoped(
         pool.get_ref(),
-        STATIC_SCOPES,
+        &registry,
         &ScopedRequest {
             keywords: &terms,
             scopes,
             level: None,
             limit: max_results,
             offset: 0,
+            visibility: if visibility.is_empty() {
+                None
+            } else {
+                Some(&visibility)
+            },
         },
     )
     .await
@@ -380,11 +457,11 @@ async fn multi_hop_sql(
             UNION ALL SELECT t.id, 'zc_id_stan-fin-cas-article', t.code, t.notice FROM ONLY isahl."zc_id_stan-fin-cas-article" t WHERE t.deleted_at IS NULL
             UNION ALL SELECT t.id, 'zc_id_stan-fin-ifrs', t.code, t.notice FROM ONLY isahl."zc_id_stan-fin-ifrs" t WHERE t.deleted_at IS NULL
             UNION ALL SELECT t.id, 'zc_id_stan-fin-ifrs-article', t.code, t.notice FROM ONLY isahl."zc_id_stan-fin-ifrs-article" t WHERE t.deleted_at IS NULL
-            UNION ALL SELECT t.id, 'zc_id_law-civil-code', t.code, t.notice FROM ONLY isahl."zc_id_law-civil-code" t WHERE t.deleted_at IS NULL
+            UNION ALL SELECT t.id, 'zc_id_law-civil-code', t.code, t.notice FROM isahl."zc_id_law-civil-article" t WHERE t.deleted_at IS NULL AND t.fk_parent IS NULL
             UNION ALL SELECT t.id, 'zc_id_law-civil-book', t.code, t.notice FROM ONLY isahl."zc_id_law-civil-book" t WHERE t.deleted_at IS NULL
             UNION ALL SELECT t.id, 'zc_id_law-civil-chapter', t.code, t.notice FROM ONLY isahl."zc_id_law-civil-chapter" t WHERE t.deleted_at IS NULL
             UNION ALL SELECT t.id, 'zc_id_law-civil-section', t.code, t.notice FROM ONLY isahl."zc_id_law-civil-section" t WHERE t.deleted_at IS NULL
-            UNION ALL SELECT t.id, 'zc_id_law-civil-article', t.code, t.notice FROM ONLY isahl."zc_id_law-civil-article" t WHERE t.deleted_at IS NULL
+            UNION ALL SELECT t.id, 'zc_id_law-civil-article', t.code, t.notice FROM ONLY isahl."zc_id_law-civil-article" t WHERE t.deleted_at IS NULL AND t.fk_parent IS NOT NULL
             UNION ALL SELECT t.id, 'zc_id_law-common-statute', t.code, t.notice FROM ONLY isahl."zc_id_law-common-statute" t WHERE t.deleted_at IS NULL
             UNION ALL SELECT t.id, 'zc_id_law-common-title', t.code, t.notice FROM ONLY isahl."zc_id_law-common-title" t WHERE t.deleted_at IS NULL
             UNION ALL SELECT t.id, 'zc_id_law-common-chapter', t.code, t.notice FROM ONLY isahl."zc_id_law-common-chapter" t WHERE t.deleted_at IS NULL
@@ -429,7 +506,18 @@ pub fn configure_routes(cfg: &mut web::ServiceConfig) {
     cfg.service(
         web::scope("/knowledge")
             .route("/search", web::post().to(knowledge_search))
-            .route("/relations", web::post().to(knowledge_relations)),
+            .route("/relations", web::post().to(knowledge_relations))
+            // 组织知识维护通道（add-org-public-knowledge-lifecycle：?02=A Gateway 数据面端点）
+            .route("/entries", web::get().to(knowledge_maintain::list_entries))
+            .route("/entries", web::post().to(knowledge_maintain::create_entry))
+            .route(
+                "/entries/revise",
+                web::post().to(knowledge_maintain::revise_entry),
+            )
+            .route(
+                "/entries/{id}",
+                web::delete().to(knowledge_maintain::soft_delete),
+            ),
     );
 }
 
@@ -460,11 +548,11 @@ mod db_tests {
         .await
         .expect("common-section 种子行缺失");
         let b: i64 = sqlx::query_scalar(
-            r#"SELECT id FROM isahl."zc_id_stan-air-caac-article" WHERE deleted_at IS NULL ORDER BY id LIMIT 1"#,
+            r#"SELECT id FROM isahl."zc_id_stan-fin-cas-article" WHERE deleted_at IS NULL ORDER BY id LIMIT 1"#,
         )
         .fetch_one(pool)
         .await
-        .expect("caac 条文种子行缺失");
+        .expect("stan-fin-cas-article 模型级种子行缺失（seed-knowledge.sql）");
         sqlx::query(r#"DELETE FROM isahl."zc_id_contract_rr_law" WHERE code = $1"#)
             .bind(T_CODE_REL)
             .execute(pool)
@@ -523,7 +611,7 @@ mod db_tests {
         let sql_ids: BTreeSet<i64> = sql_rows.iter().map(|r| r.0).collect();
         assert!(
             sql_ids.contains(&a) && sql_ids.contains(&b),
-            "SQL 递归路径必须覆盖两跳链（合同→法条→适航条文）：{sql_rows:?}"
+            "SQL 递归路径必须覆盖两跳链（合同→法条→准则条文）：{sql_rows:?}"
         );
         let two_hop = sql_rows.iter().find(|r| r.0 == b).expect("两跳终点");
         assert_eq!(two_hop.4.len(), 3, "两跳命中 via 应为 [合同, 中继, 终点]");
@@ -623,15 +711,151 @@ mod tests {
         assert!(resolve_relation("unknown").is_none());
     }
 
+    #[test]
+    fn unified_scopes_derive_org_domains_from_registry() {
+        let unified = unified_scopes();
+        let tables: Vec<&str> = unified.iter().map(|t| t.table).collect();
+        // 静态域在前（既有序不变），org 标注域按登记册声明序追加
+        assert_eq!(
+            tables,
+            vec![
+                "zc_id_docu-accounting",
+                "zc_id_file-document",
+                "zc_id_stan-operation",
+                "zc_id_stan-prod_quality",
+            ]
+        );
+        // org 条目派生自登记册：scope / 分级列与 standard 检索同构口径
+        let op = unified
+            .iter()
+            .find(|t| t.table == "zc_id_stan-operation")
+            .unwrap();
+        assert_eq!(op.scope, "operation");
+        assert_eq!(op.level_column, Some("_t_"));
+        assert_eq!(op.columns, &["notice", "comments"]);
+        // 静态域保持既有形态（零回归）
+        let docu = unified
+            .iter()
+            .find(|t| t.scope == "docu-accounting")
+            .unwrap();
+        assert_eq!(docu.columns, &["notice", "code", "comments"]);
+        assert_eq!(docu.level_column, None);
+    }
+
+    /// 多跳夹具（幂等自含）：contract 起点链
+    /// `contract --REL--> law(common-section) --BRIDGE_REFERENCE--> 准则条文(stan-fin-cas-article)`。
+    ///
+    /// 投影的 `origin=zc_id_contract` 顶点与 `REL` 边均派生自 `zc_id_contract_rr_law`
+    /// 桥行（`age_rebuild_knowledge_graph()` 定义体：「contract 起点」分支）——平台测试库
+    /// `zc_id_contract` 业务表零行，且 CAAC 篇章属 **ns 级**种子（分层裁决：不入模型级）
+    /// ⇒ 本测试自建桥行 + 幂等重建投影，**零业务表写入、零分层污染**。
+    const UX_CONTRACT: i64 = 999_000_000_000_003;
+    const UX_CODE_REL: &str = "KM-T-MH-UX-REL";
+    const UX_CODE_REF: &str = "KM-T-MH-UX-REF";
+
+    /// 幂等确保夹具存在并已投影：返回 (法条 id, 准则条文 id)。
+    async fn ensure_contract_chain_fixture(pool: &PgPool) -> (i64, i64) {
+        // 取**末行**（`ORDER BY id DESC`）与 `db_tests` 夹具的取首行互斥——`rr_reference`
+        // 有 `(ref_left, ref_right, COALESCE(qk_period,-1))` 唯一约束，取同对会跨测试撞键。
+        let law: i64 = sqlx::query_scalar(
+            r#"SELECT id FROM isahl."zc_id_law-common-section" WHERE deleted_at IS NULL ORDER BY id DESC LIMIT 1"#,
+        )
+        .fetch_one(pool)
+        .await
+        .expect("common-section 模型级种子行缺失（seed-knowledge.sql）");
+        let std_article: i64 = sqlx::query_scalar(
+            r#"SELECT id FROM isahl."zc_id_stan-fin-cas-article" WHERE deleted_at IS NULL ORDER BY id DESC LIMIT 1"#,
+        )
+        .fetch_one(pool)
+        .await
+        .expect("stan-fin-cas-article 模型级种子行缺失（seed-knowledge.sql）");
+        sqlx::query(r#"DELETE FROM isahl."zc_id_contract_rr_law" WHERE code = $1"#)
+            .bind(UX_CODE_REL)
+            .execute(pool)
+            .await
+            .expect("清旧 contract_rr_law 夹具行");
+        sqlx::query(r#"DELETE FROM isahl."zc_id_standard_rr_reference" WHERE code = $1"#)
+            .bind(UX_CODE_REF)
+            .execute(pool)
+            .await
+            .expect("清旧 standard_rr_reference 夹具行");
+        sqlx::query(
+            r#"INSERT INTO isahl."zc_id_contract_rr_law" (code, ref_left, ref_right) VALUES ($1, $2, $3) ON CONFLICT DO NOTHING"#,
+        )
+        .bind(UX_CODE_REL)
+        .bind(UX_CONTRACT)
+        .bind(law)
+        .execute(pool)
+        .await
+        .expect("造 contract→法条 桥行");
+        sqlx::query(
+            r#"INSERT INTO isahl."zc_id_standard_rr_reference" (code, ref_left, ref_right) VALUES ($1, $2, $3) ON CONFLICT DO NOTHING"#,
+        )
+        .bind(UX_CODE_REF)
+        .bind(law)
+        .bind(std_article)
+        .execute(pool)
+        .await
+        .expect("造 法条→准则条文 桥行");
+        // 幂等重建投影（AGE 不可用时函数内守卫早退——本条断言随后会以显式失败暴露）
+        let _ = sqlx::query("SELECT isahl_knowledge.age_rebuild_knowledge_graph()")
+            .execute(pool)
+            .await;
+        (law, std_article)
+    }
+
+    /// 清理夹具桥行（不重建投影；与 `db_tests::cleanup` 同范式——残留顶点无可达边，
+    /// 后续运行由 `ensure_*` 幂等覆盖，不污染共享测试库的可观察语义）。
+    async fn cleanup_contract_chain_fixture(pool: &PgPool) {
+        let _ = sqlx::query(r#"DELETE FROM isahl."zc_id_contract_rr_law" WHERE code = $1"#)
+            .bind(UX_CODE_REL)
+            .execute(pool)
+            .await;
+        let _ = sqlx::query(r#"DELETE FROM isahl."zc_id_standard_rr_reference" WHERE code = $1"#)
+            .bind(UX_CODE_REF)
+            .execute(pool)
+            .await;
+    }
+
+    /// AGE 多跳（有界重试）：全量并行下共享测试库竞争（并发投影重建、池等待、
+    /// canary 超时）会让单次 Cypher 以 `None` 暴露——按产品契约 `None` 本就涵盖
+    /// 「异常/超时」；以有界重试吸收**瞬态**，真不可用仍以显式失败收口（末次状态进文案）。
+    async fn age_multi_hop_with_retry(
+        pool: &PgPool,
+        start_origin: &str,
+        id: i64,
+        depth: i32,
+    ) -> Vec<(i64, String, Option<String>, Option<String>, Vec<String>)> {
+        use common::age::{age_status, KNOWLEDGE_GRAPH};
+        let mut last_status = None;
+        for attempt in 0..10 {
+            if let Some(rows) = multi_hop_age(pool, start_origin, id, depth).await {
+                return rows;
+            }
+            last_status = Some(age_status(pool, KNOWLEDGE_GRAPH).await);
+            if attempt < 9 {
+                tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+            }
+        }
+        panic!(
+            "AGE 可用时 MUST 走 Cypher 路径（MUST NOT 静默降级 None）：有界重试 10 次仍不可用，\
+             末次状态 {last_status:?}（start={start_origin} id={id} depth={depth}）"
+        );
+    }
+
     /// 集成（双路径不变量）：AGE 可用时多跳 MUST 走 Cypher
     /// （`isahl_knowledge.knowledge_multi_hop`）而非静默降级，且 Cypher 命中 MUST 为 SQL
     /// 递归路径命中的子集——AGE 1.8 无 `|` 边类型联合 VLE，混合类型链仅 SQL 可达，
     /// 故 MUST NOT 主张集合全等；`via` 首位 MUST 为起点 origin。
+    ///
+    /// 起始顶点自含：平台测试库 `zc_id_contract` 零行 ⇒ 见 [`ensure_contract_chain_fixture`]
+    /// （桥行 + 幂等重建投影）。
     #[tokio::test]
     async fn multi_hop_age_is_cypher_backed_and_sql_superset() {
         use std::collections::HashSet;
 
         let pool = common::testing::connect_test_db().await;
+        let (fixture_law, fixture_std) = ensure_contract_chain_fixture(&pool).await;
         let route = resolve_relation("contract").expect("contract 已登记");
         let start_origin = route.start_origin;
         let starts: Vec<i64> = sqlx::query_scalar(
@@ -647,6 +871,20 @@ mod tests {
             !starts.is_empty(),
             "test 库无 {start_origin} 顶点——知识图投影缺失"
         );
+        assert!(
+            starts.contains(&UX_CONTRACT),
+            "夹具起点 {UX_CONTRACT} 未出现在投影（投影重建未生效）"
+        );
+
+        // 夹具链自证（合同→法条→准则条文 两跳）
+        let fixture_hits = multi_hop_sql(&pool, UX_CONTRACT, 2)
+            .await
+            .expect("SQL 兜底路径不应抛错");
+        let fixture_ids: HashSet<i64> = fixture_hits.iter().map(|r| r.0).collect();
+        assert!(
+            fixture_ids.contains(&fixture_law) && fixture_ids.contains(&fixture_std),
+            "夹具链 MUST 命中（法条 {fixture_law} / 准则条文 {fixture_std}）：{fixture_hits:?}"
+        );
 
         let (mut sql_total, mut cypher_total) = (0usize, 0usize);
         for id in starts {
@@ -657,9 +895,7 @@ mod tests {
                 if sql_hits.is_empty() {
                     continue;
                 }
-                let age_hits = multi_hop_age(&pool, start_origin, id, depth)
-                    .await
-                    .expect("AGE 可用时 MUST 走 Cypher 路径（MUST NOT 静默降级 None）");
+                let age_hits = age_multi_hop_with_retry(&pool, start_origin, id, depth).await;
                 let sql_ids: HashSet<i64> = sql_hits.iter().map(|r| r.0).collect();
                 let age_ids: HashSet<i64> = age_hits.iter().map(|r| r.0).collect();
                 assert!(
@@ -682,5 +918,7 @@ mod tests {
             "contract 起点无可达命中——种子/投影缺失使该守门空转"
         );
         assert!(cypher_total > 0, "Cypher 路径零命中（AGE 读面未生效）");
+
+        cleanup_contract_chain_fixture(&pool).await;
     }
 }

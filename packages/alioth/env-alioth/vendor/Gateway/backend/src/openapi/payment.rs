@@ -1,5 +1,9 @@
 //! 发起收款端点（`openapi-external-access :: openapi-billing-payment`）。
 //!
+//! **feature 门控**：本模块整体 `#[cfg(feature = "adapter-wechat-pay")]`（D-052 装载
+//! 语义补全，2026-10-12）——由 ns 组合根的 `<ns>-adapter-wechat-pay` feature 传递启用；
+//! 未启用的构建不链接 `wechat-pay-adapter`，两端点不存在（404，fail-closed）。
+//!
 //! `POST /api/openapi/billing/pay`（body `{client_id, month?}`；PDP `openapi_admin:0`）：
 //! 以**计费聚合**的权威金额向调用方发起月度收款。
 //!
@@ -36,8 +40,18 @@ const WECHAT_PAY_PROVIDER: &str = wp_config::PROVIDER;
 /// 未配置 / 空串 ⇒ 下单 fail-loud（MUST NOT 静默留空或伪造域名）。
 pub const PUBLIC_BASE_URL_ENV: &str = "ALIOTH_OPENAPI_PUBLIC_BASE_URL";
 
-/// 到账回调路径（相对公开基址；与 `mod.rs` 路由注册同源字面量）。
+/// 到账回调路径（相对公开基址；与 [`configure_routes`] 注册字面量同源）。
 const NOTIFY_PATH: &str = "/api/openapi/billing/notify";
+
+/// 路由装配（`openapi::configure_routes` 尾部经 `#[cfg(feature = "adapter-wechat-pay")]`
+/// 调用——模块门控与调用点门控同一 feature，MUST NOT 只门控一侧）。
+pub fn configure_routes(cfg: &mut web::ServiceConfig) {
+    cfg.route("/openapi/billing/pay", web::post().to(post_billing_pay))
+        .route(
+            "/openapi/billing/notify",
+            web::post().to(post_billing_notify),
+        );
+}
 
 /// 由公开回调基址推导微信 `notify_url` = `{base}/api/openapi/billing/notify`。
 ///

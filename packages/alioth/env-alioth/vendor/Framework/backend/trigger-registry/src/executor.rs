@@ -5,8 +5,11 @@
 
 use crate::SideEffect;
 use common::ngac_grants::{ensure_resource_oa, ensure_resource_oa_tx, ResourceOaSpec};
+use common::sql_dispatch::{
+    fragment_join, fragment_join2, placeholders, DynamicSql, Ident, SqlFragment, SqlPart, StaticSql,
+};
 use serde_json::Value;
-use sqlx::{AssertSqlSafe, PgPool};
+use sqlx::PgPool;
 use std::collections::HashMap;
 
 /// Error during side effect execution
@@ -50,6 +53,25 @@ fn validate_pg_ident(ident: &str) -> Result<(), SideEffectError> {
         return Err(SideEffectError::InvalidTable(ident.to_string()));
     }
     Ok(())
+}
+
+/// 编译期常量 SQL → 受控片段（`SqlFragment` 无直接常量构造口，经单槽 `StaticSql` 包裹）。
+fn static_fragment(text: &'static str) -> SqlFragment {
+    SqlFragment::of(
+        &DynamicSql::build("{}", &[SqlPart::Static(StaticSql::new(text))])
+            .expect("单槽静态片段构造恒不失败"),
+    )
+}
+
+/// 运行期 SQL 文本 → `DynamicSql`（raw SQL 执行口的受控通道）。
+///
+/// 运行期来源：`SideEffect::RawSql*` 的 SQL 文本（触发器定义装配，非用户输入）。
+fn runtime_sql(text: &str) -> Result<DynamicSql, SideEffectError> {
+    DynamicSql::build(
+        "{}",
+        &[SqlPart::Fragment(SqlFragment::runtime(text.to_string()))],
+    )
+    .map_err(|e| SideEffectError::RawSqlError(e.to_string()))
 }
 
 /// Executor for trigger side effects
@@ -113,40 +135,65 @@ impl SideEffectExecutor {
             match effect {
                 SideEffect::Insert { table, values } => {
                     validate_pg_ident(table)?;
-                    let (columns, placeholders, binds) = build_insert_parts(values);
-                    let sql = format!(
+                    let (columns, placeholders, binds) = build_insert_parts(values)?;
+                    let sql = DynamicSql::build(
                         "INSERT INTO isahl.{} ({}) VALUES ({})",
-                        table, columns, placeholders
-                    );
-                    execute_with_binds(&mut *tx, &sql, binds).await?;
+                        &[
+                            SqlPart::Ident(
+                                Ident::parse(table)
+                                    .map_err(|e| SideEffectError::DatabaseError(e.to_string()))?,
+                            ),
+                            SqlPart::Fragment(columns),
+                            SqlPart::Fragment(placeholders),
+                        ],
+                    )
+                    .map_err(|e| SideEffectError::DatabaseError(e.to_string()))?;
+                    execute_with_binds(&mut *tx, sql, binds).await?;
                 }
                 SideEffect::Update { table, id, values } => {
                     validate_pg_ident(table)?;
-                    let (set_clause, binds) = build_update_parts(values);
-                    let sql = format!(
-                        "UPDATE isahl.{} SET {} WHERE id = ${}",
-                        table,
-                        set_clause,
-                        binds.len() + 1
-                    );
+                    let (set_clause, binds) = build_update_parts(values)?;
                     let mut all_binds = binds;
                     all_binds.push(Value::Number((*id).into()));
-                    execute_with_binds(&mut *tx, &sql, all_binds).await?;
+                    let id_param = all_binds.len() as i64;
+                    let sql = DynamicSql::build(
+                        "UPDATE isahl.{} SET {} WHERE id = ${}",
+                        &[
+                            SqlPart::Ident(
+                                Ident::parse(table)
+                                    .map_err(|e| SideEffectError::DatabaseError(e.to_string()))?,
+                            ),
+                            SqlPart::Fragment(set_clause),
+                            SqlPart::Number(id_param),
+                        ],
+                    )
+                    .map_err(|e| SideEffectError::DatabaseError(e.to_string()))?;
+                    execute_with_binds(&mut *tx, sql, all_binds).await?;
                 }
                 SideEffect::Delete { table, id } => {
                     validate_pg_ident(table)?;
-                    let sql = format!("DELETE FROM isahl.{} WHERE id = $1", table);
-                    execute_with_binds(&mut *tx, &sql, vec![Value::Number((*id).into())]).await?;
+                    let sql = DynamicSql::build(
+                        "DELETE FROM isahl.{} WHERE id = $1",
+                        &[SqlPart::Ident(Ident::parse(table).map_err(|e| {
+                            SideEffectError::DatabaseError(e.to_string())
+                        })?)],
+                    )
+                    .map_err(|e| SideEffectError::DatabaseError(e.to_string()))?;
+                    execute_with_binds(&mut *tx, sql, vec![Value::Number((*id).into())]).await?;
                 }
                 SideEffect::RawSql(sql) => {
+                    // 运行期来源：SideEffect::RawSql 的 SQL 文本（触发器定义装配，非用户输入）
                     let sql = self.resolve_title_col(sql).await?;
-                    sqlx::query(AssertSqlSafe(sql.as_str()))
+                    let dyn_sql = runtime_sql(&sql)?;
+                    sqlx::query(dyn_sql.sql_safe())
                         .execute(&mut *tx)
                         .await
                         .map_err(|e| SideEffectError::RawSqlError(e.to_string()))?;
                 }
                 SideEffect::RawSqlWithParams { sql, params } => {
-                    let mut query = sqlx::query(AssertSqlSafe(sql.as_str()));
+                    // 运行期来源：SideEffect::RawSqlWithParams 的 SQL 文本（触发器定义装配，非用户输入）
+                    let dyn_sql = runtime_sql(sql)?;
+                    let mut query = sqlx::query(dyn_sql.sql_safe());
                     for param in params {
                         query = bind_value(query, param.clone());
                     }
@@ -180,13 +227,21 @@ impl SideEffectExecutor {
         table: &str,
         values: &HashMap<String, Value>,
     ) -> Result<(), SideEffectError> {
-        let (columns, placeholders, binds) = build_insert_parts(values);
-        let sql = format!(
+        let (columns, placeholders, binds) = build_insert_parts(values)?;
+        let sql = DynamicSql::build(
             "INSERT INTO isahl.{} ({}) VALUES ({})",
-            table, columns, placeholders
-        );
+            &[
+                SqlPart::Ident(
+                    Ident::parse(table)
+                        .map_err(|e| SideEffectError::DatabaseError(e.to_string()))?,
+                ),
+                SqlPart::Fragment(columns),
+                SqlPart::Fragment(placeholders),
+            ],
+        )
+        .map_err(|e| SideEffectError::DatabaseError(e.to_string()))?;
 
-        execute_with_binds(&self.pool, &sql, binds).await
+        execute_with_binds(&self.pool, sql, binds).await
     }
 
     async fn execute_update(
@@ -195,28 +250,42 @@ impl SideEffectExecutor {
         id: i64,
         values: &HashMap<String, Value>,
     ) -> Result<(), SideEffectError> {
-        let (set_clause, binds) = build_update_parts(values);
-        let sql = format!(
-            "UPDATE isahl.{} SET {} WHERE id = ${}",
-            table,
-            set_clause,
-            binds.len() + 1
-        );
-
+        let (set_clause, binds) = build_update_parts(values)?;
         let mut all_binds = binds;
         all_binds.push(Value::Number(id.into()));
+        let id_param = all_binds.len() as i64;
+        let sql = DynamicSql::build(
+            "UPDATE isahl.{} SET {} WHERE id = ${}",
+            &[
+                SqlPart::Ident(
+                    Ident::parse(table)
+                        .map_err(|e| SideEffectError::DatabaseError(e.to_string()))?,
+                ),
+                SqlPart::Fragment(set_clause),
+                SqlPart::Number(id_param),
+            ],
+        )
+        .map_err(|e| SideEffectError::DatabaseError(e.to_string()))?;
 
-        execute_with_binds(&self.pool, &sql, all_binds).await
+        execute_with_binds(&self.pool, sql, all_binds).await
     }
 
     async fn execute_delete(&self, table: &str, id: i64) -> Result<(), SideEffectError> {
-        let sql = format!("DELETE FROM isahl.{} WHERE id = $1", table);
-        execute_with_binds(&self.pool, &sql, vec![Value::Number(id.into())]).await
+        let sql = DynamicSql::build(
+            "DELETE FROM isahl.{} WHERE id = $1",
+            &[SqlPart::Ident(Ident::parse(table).map_err(|e| {
+                SideEffectError::DatabaseError(e.to_string())
+            })?)],
+        )
+        .map_err(|e| SideEffectError::DatabaseError(e.to_string()))?;
+        execute_with_binds(&self.pool, sql, vec![Value::Number(id.into())]).await
     }
 
     async fn execute_raw_sql(&self, sql: &str) -> Result<(), SideEffectError> {
+        // 运行期来源：SideEffect::RawSql 的 SQL 文本（触发器定义装配，非用户输入）
         let sql = self.resolve_title_col(sql).await?;
-        sqlx::query(AssertSqlSafe(sql.as_str()))
+        let dyn_sql = runtime_sql(&sql)?;
+        sqlx::query(dyn_sql.sql_safe())
             .execute(&self.pool)
             .await
             .map_err(|e| SideEffectError::RawSqlError(e.to_string()))?;
@@ -243,7 +312,9 @@ impl SideEffectExecutor {
         sql: &str,
         params: &[Value],
     ) -> Result<(), SideEffectError> {
-        let mut query = sqlx::query(AssertSqlSafe(sql));
+        // 运行期来源：SideEffect::RawSqlWithParams 的 SQL 文本（触发器定义装配，非用户输入）
+        let dyn_sql = runtime_sql(sql)?;
+        let mut query = sqlx::query(dyn_sql.sql_safe());
         for param in params {
             query = bind_value(query, param.clone());
         }
@@ -292,44 +363,60 @@ fn oa_spec<'a>(
     }
 }
 
-fn build_insert_parts(values: &HashMap<String, Value>) -> (String, String, Vec<Value>) {
-    let mut columns = Vec::new();
-    let mut placeholders = Vec::new();
+fn build_insert_parts(
+    values: &HashMap<String, Value>,
+) -> Result<(SqlFragment, SqlFragment, Vec<Value>), SideEffectError> {
+    let mut idents: Vec<Ident<'_>> = Vec::new();
     let mut binds = Vec::new();
 
-    for (idx, (key, value)) in values.iter().enumerate() {
-        columns.push(key.clone());
-        placeholders.push(format!("${}", idx + 1));
+    for (key, value) in values.iter() {
+        idents.push(Ident::parse(key).map_err(|e| SideEffectError::DatabaseError(e.to_string()))?);
         binds.push(value.clone());
     }
 
-    (columns.join(", "), placeholders.join(", "), binds)
+    let columns = fragment_join("{}", ", ", &idents)
+        .map_err(|e| SideEffectError::DatabaseError(e.to_string()))?;
+    let placeholders =
+        placeholders(binds.len()).map_err(|e| SideEffectError::DatabaseError(e.to_string()))?;
+
+    Ok((columns, placeholders, binds))
 }
 
-fn build_update_parts(values: &HashMap<String, Value>) -> (String, Vec<Value>) {
-    let mut set_clauses = Vec::new();
+fn build_update_parts(
+    values: &HashMap<String, Value>,
+) -> Result<(SqlFragment, Vec<Value>), SideEffectError> {
+    let mut set_pairs: Vec<(Ident<'_>, i64)> = Vec::new();
     let mut binds = Vec::new();
 
     for (key, value) in values.iter() {
         if key == "updated_at" {
             continue;
         }
-        let idx = set_clauses.len() + 1;
-        set_clauses.push(format!("{} = ${}", key, idx));
+        let ident = Ident::parse(key).map_err(|e| SideEffectError::DatabaseError(e.to_string()))?;
+        set_pairs.push((ident, (set_pairs.len() + 1) as i64));
         binds.push(value.clone());
     }
 
-    set_clauses.push("updated_at = NOW()".to_string());
+    let set_clause = if set_pairs.is_empty() {
+        static_fragment("updated_at = NOW()")
+    } else {
+        let assigns = fragment_join2("{} = ${}", ", ", &set_pairs)
+            .map_err(|e| SideEffectError::DatabaseError(e.to_string()))?;
+        SqlFragment::of(
+            &DynamicSql::build("{}, updated_at = NOW()", &[SqlPart::Fragment(assigns)])
+                .map_err(|e| SideEffectError::DatabaseError(e.to_string()))?,
+        )
+    };
 
-    (set_clauses.join(", "), binds)
+    Ok((set_clause, binds))
 }
 
 async fn execute_with_binds(
     executor: impl sqlx::Executor<'_, Database = sqlx::Postgres>,
-    sql: &str,
+    sql: DynamicSql,
     binds: Vec<Value>,
 ) -> Result<(), SideEffectError> {
-    let mut query = sqlx::query(AssertSqlSafe(sql));
+    let mut query = sqlx::query(sql.sql_safe());
 
     for value in binds {
         query = bind_value(query, value);
@@ -375,11 +462,12 @@ mod tests {
         values.insert("notice".to_string(), Value::String("Test".to_string()));
         values.insert("fk_entity".to_string(), Value::Number(123i64.into()));
 
-        let (columns, _placeholders, binds) = build_insert_parts(&values);
+        let (columns, placeholders, binds) = build_insert_parts(&values).unwrap();
 
-        assert!(columns.contains("notice"));
-        assert!(columns.contains("fk_entity"));
+        assert!(columns.as_str().contains("notice"));
+        assert!(columns.as_str().contains("fk_entity"));
         assert_eq!(binds.len(), 2);
+        assert!(placeholders.as_str().contains("$1"));
     }
 
     #[test]
@@ -391,9 +479,10 @@ mod tests {
             Value::String("2024-01-01".to_string()),
         );
 
-        let (set_clause, binds) = build_update_parts(&values);
+        let (set_clause, binds) = build_update_parts(&values).unwrap();
 
-        assert!(set_clause.contains("notice = $1"));
+        assert!(set_clause.as_str().contains("notice"));
+        assert!(set_clause.as_str().contains("= $1"));
         assert_eq!(binds.len(), 1);
     }
 }

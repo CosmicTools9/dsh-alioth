@@ -10,7 +10,19 @@
 
 use std::marker::PhantomData;
 
-use sqlx::{AssertSqlSafe, PgPool, Postgres, Row};
+use common::sql_dispatch::{
+    fragments_join, placeholders, DynamicSql, SqlFragment, SqlPart, StaticSql,
+};
+use common::AliothError;
+use sqlx::{PgPool, Postgres, Row};
+
+/// 编译期常量 SQL → 受控片段（`SqlFragment` 无直接常量构造口，经单槽 `StaticSql` 包裹）。
+fn static_fragment(text: &'static str) -> SqlFragment {
+    SqlFragment::of(
+        &DynamicSql::build("{}", &[SqlPart::Static(StaticSql::new(text))])
+            .expect("单槽静态片段构造恒不失败"),
+    )
+}
 
 use crate::cascade::CascadeConfig;
 use crate::column_types::{self, ColumnMeta};
@@ -19,7 +31,18 @@ use crate::filter::Filter;
 use crate::pagination::{ListQuery, ListQueryExt, PaginatedResponse};
 use crate::reference::{build_refs_select_suffix, build_sensitive_suffix, HasReferenceJoins};
 use crate::sort::Sort;
-use common::AliothError;
+
+/// 列表字段不在实体声明面的 400（`VALIDATION_ERROR`）：点名 wire 键与请求字段；不罗列可用字段
+/// （避免泄露表结构、消息过长）。
+fn invalid_list_field<E: AliothDbEntity>(wire_key: &str, field: &str) -> AliothError {
+    AliothError::Validation {
+        field: wire_key.to_string(),
+        message: format!(
+            "`{field}` 不是实体 {} 的可过滤 / 可排序字段（须为表的物理列名，或实体声明的读面字段名）",
+            E::ENTITY_NAME
+        ),
+    }
+}
 
 /// 查询构建器
 ///
@@ -39,6 +62,9 @@ pub struct QueryBuilder<'a, E: AliothDbEntity> {
     /// 复用同一解析，消除同请求内的重复往返）。`None` = 尚未解析；`Some(None)` = 解析
     /// 失败（维度缺失，走原样子查询 fallback）。
     dk_resolved: Option<Option<(i64, i64, i64)>>,
+    /// 条件来自 `ListQuery`（查询方输入）⇒ 列表执行前校验过滤 / 排序字段属于实体声明面；
+    /// 代码内经 `new().filter()/.sort()` 自建的条件不受校验（字段错误属代码缺陷）。
+    user_query: bool,
     _phantom: PhantomData<E>,
 }
 
@@ -95,12 +121,13 @@ fn extract_dk_codes(filter: &str) -> Option<(String, String, String)> {
 impl<'a, E: AliothDbEntity> QueryBuilder<'a, E> {
     /// 构建 WHERE 子句（SOFT_DELETE + COORDINATE_FILTER + filters + raw_filters + visible_ids）。
     /// 递增 `param_idx`；返回以 " WHERE " 开头的 SQL 片段。
-    async fn build_where_sql(&mut self, param_idx: &mut usize) -> String {
-        let mut sql = if E::SOFT_DELETE {
-            String::from(" WHERE deleted_at IS NULL")
+    async fn build_where_sql(&mut self, param_idx: &mut usize) -> Result<SqlFragment, AliothError> {
+        let mut parts: Vec<SqlFragment> = Vec::new();
+        parts.push(static_fragment(if E::SOFT_DELETE {
+            " WHERE deleted_at IS NULL"
         } else {
-            String::from(" WHERE 1 = 1")
-        };
+            " WHERE 1 = 1"
+        }));
 
         // Append coordinate discriminator filter for shared-table entities
         // COORDINATE_FILTER code 子查询形态（BACKEND_FRAMEWORK §7.3.3 生成的
@@ -119,18 +146,22 @@ impl<'a, E: AliothDbEntity> QueryBuilder<'a, E> {
             };
             match resolved {
                 Some((si, fi, ki)) => {
-                    sql.push_str(&format!(
+                    let d = DynamicSql::build(
                         " AND dk_scene = ${} AND dk_factor = ${} AND dk_function = ${}",
-                        *param_idx,
-                        *param_idx + 1,
-                        *param_idx + 2
-                    ));
+                        &[
+                            SqlPart::Number(*param_idx as i64),
+                            SqlPart::Number((*param_idx + 1) as i64),
+                            SqlPart::Number((*param_idx + 2) as i64),
+                        ],
+                    )
+                    .map_err(|e| AliothError::Internal(e.to_string()))?;
+                    parts.push(SqlFragment::of(&d));
                     self.dk_binds.extend([si, fi, ki]);
                     *param_idx += 3;
                 }
                 None => {
-                    sql.push_str(" AND ");
-                    sql.push_str(E::COORDINATE_FILTER);
+                    parts.push(static_fragment(" AND "));
+                    parts.push(static_fragment(E::COORDINATE_FILTER));
                 }
             }
         }
@@ -138,8 +169,8 @@ impl<'a, E: AliothDbEntity> QueryBuilder<'a, E> {
         // 实体行作用域谓词（ROW_FILTER）：坐标之外的判别（系统事实行排除等），恒原文拼接。
         // 无占位符 → 不影响 param_idx 与 visible_ids 绑定顺序（NGAC_SPEC 行级过滤条款）。
         if !E::ROW_FILTER.is_empty() {
-            sql.push_str(" AND ");
-            sql.push_str(E::ROW_FILTER);
+            parts.push(static_fragment(" AND "));
+            parts.push(static_fragment(E::ROW_FILTER));
         }
 
         // 列类型映射仅在存在过滤条件时参与 SQL 生成（无过滤时跳过进程级缓存锁）
@@ -157,16 +188,16 @@ impl<'a, E: AliothDbEntity> QueryBuilder<'a, E> {
                         .and_then(|m| m.get(&filter.field))
                         .map(ColumnMeta::data_type),
                 ) {
-                    sql.push_str(" AND ");
-                    sql.push_str(&condition);
+                    parts.push(static_fragment(" AND "));
+                    parts.push(SqlFragment::runtime(condition));
                     *param_idx += 1;
                 }
             }
         }
 
         for raw in &self.raw_filters {
-            sql.push_str(" AND ");
-            sql.push_str(raw);
+            parts.push(static_fragment(" AND "));
+            parts.push(SqlFragment::runtime(raw.as_str()));
         }
 
         // RLS: visible_ids 行级安全过滤
@@ -174,18 +205,21 @@ impl<'a, E: AliothDbEntity> QueryBuilder<'a, E> {
         // Some(非空) = 仅返回授权 id 行；None = 无 RLS 约束（兼容非 RLS 调用方）。
         if let Some(ids) = &self.visible_ids {
             if ids.is_empty() {
-                sql.push_str(" AND false");
+                parts.push(static_fragment(" AND false"));
             } else {
-                sql.push_str(&format!(" AND id = ANY(${})", param_idx));
+                let d =
+                    DynamicSql::build(" AND id = ANY(${})", &[SqlPart::Number(*param_idx as i64)])
+                        .map_err(|e| AliothError::Internal(e.to_string()))?;
+                parts.push(SqlFragment::of(&d));
                 *param_idx += 1;
             }
         }
 
-        sql
+        fragments_join("", &parts).map_err(|e| AliothError::Internal(e.to_string()))
     }
 
     /// 构建 ORDER BY 子句（无排序时按 id DESC）。
-    fn build_order_sql(&self) -> String {
+    fn build_order_sql(&self) -> Result<SqlFragment, AliothError> {
         if !self.sorts.is_empty() {
             let sort_clauses: Vec<String> = self
                 .sorts
@@ -199,12 +233,16 @@ impl<'a, E: AliothDbEntity> QueryBuilder<'a, E> {
                 })
                 .collect();
             if sort_clauses.is_empty() {
-                String::from(" ORDER BY id DESC")
+                Ok(static_fragment(" ORDER BY id DESC"))
             } else {
-                format!(" ORDER BY {}", sort_clauses.join(", "))
+                // 运行期来源：sort 子句（列名经 Sort::validate 白名单校验，非用户原始输入）
+                Ok(SqlFragment::runtime(format!(
+                    " ORDER BY {}",
+                    sort_clauses.join(", ")
+                )))
             }
         } else {
-            String::from(" ORDER BY id DESC")
+            Ok(static_fragment(" ORDER BY id DESC"))
         }
     }
 
@@ -213,6 +251,50 @@ impl<'a, E: AliothDbEntity> QueryBuilder<'a, E> {
     /// 失败时返回空表，过滤逻辑退化为列 `::text`（历史行为，不报错）。
     async fn column_types(&self) -> std::sync::Arc<column_types::ColumnTypeMap> {
         column_types::resolve(self.pool, E::table_name()).await
+    }
+
+    /// 列表字段校验（change `fix-crud-list-field-validation`）：查询方提供的过滤 / 排序字段 MUST
+    /// 属于实体声明面，否则在构造任何 SQL 之前以 400 拒绝——不把客户端参数错误下推成 PG
+    /// 「列不存在」⇒ 500 + `[crud] list 失败` 错误日志。
+    ///
+    /// 合法集合 = 物理列（`information_schema`，进程级缓存）∪ `SELECT_FIELDS` 投影名 ∪
+    /// `SEARCH_COLUMNS` 列；`column_renames()` 键已由 [`Self::from_list_query`] 映射为物理列。
+    /// 保形口径：
+    /// · 仅 `user_query`（`ListQuery` 来源）生效；
+    /// · 只校验「将进入 SQL」的字段——格式非法者维持既有静默忽略语义；
+    /// · 列类型表为空（`information_schema` 不可达 / 表不存在）⇒ 放行：此时严格校验会把合法请求
+    ///   误判为 400，后续 SQL 自会暴露真实故障（与列类型分派退化为 `::text` 同一降级面）。
+    async fn validate_query_fields(&self) -> Result<(), AliothError> {
+        if !self.user_query {
+            return Ok(());
+        }
+        let has_filter = self.filters.iter().any(|f| f.validate().is_ok());
+        let has_sort = self.sorts.iter().any(|s| s.validate().is_ok());
+        if !has_filter && !has_sort {
+            return Ok(());
+        }
+        let col_types = self.column_types().await;
+        if col_types.is_empty() {
+            return Ok(());
+        }
+        let mut declared = crate::select_fields::projections(E::SELECT_FIELDS);
+        for col in E::SEARCH_COLUMNS {
+            // 声明可带表别名前缀（如 `s.code`）⇒ 取列名
+            declared.push(col.rsplit_once('.').map_or(*col, |(_, c)| c).to_string());
+        }
+        let allowed =
+            |field: &str| col_types.contains_key(field) || declared.iter().any(|d| d == field);
+        for filter in &self.filters {
+            if filter.validate().is_ok() && !allowed(&filter.field) {
+                return Err(invalid_list_field::<E>("filter_field", &filter.field));
+            }
+        }
+        for sort in &self.sorts {
+            if sort.validate().is_ok() && !allowed(&sort.field) {
+                return Err(invalid_list_field::<E>("sort_field", &sort.field));
+            }
+        }
+        Ok(())
     }
 
     pub fn new(pool: &'a PgPool) -> Self {
@@ -225,6 +307,7 @@ impl<'a, E: AliothDbEntity> QueryBuilder<'a, E> {
             authorized_columns: None,
             dk_binds: Vec::new(),
             dk_resolved: None,
+            user_query: false,
             _phantom: PhantomData,
         }
     }
@@ -232,6 +315,7 @@ impl<'a, E: AliothDbEntity> QueryBuilder<'a, E> {
     /// 从 ListQuery 初始化（便捷构造）
     pub fn from_list_query(pool: &'a PgPool, query: &ListQuery) -> Self {
         let mut builder = Self::new(pool);
+        builder.user_query = true;
         if let Some(mut f) = query.to_filter() {
             for (from, to) in E::column_renames() {
                 if f.field == from {
@@ -293,6 +377,8 @@ impl<'a, E: AliothDbEntity> QueryBuilder<'a, E> {
         page: i64,
         page_size: i64,
     ) -> Result<PaginatedResponse<E>, AliothError> {
+        // 字段校验先于一切 SQL，且在下方失败留痕之外：400 是客户端参数错误，不进 error 通道。
+        self.validate_query_fields().await?;
         // 列表/计数失败 MUST 留痕（此前静默映射 500 ⇒ 页面只显示「加载失败」，服务端零线索；
         // 实例：WZ「中转运营」多实体列表 500，`isahl_meta` 无痕、网关日志只有 access 行）。
         // 收口即全实体共用，故此处一处 INFO/ERROR 即可定位到表与底层原因。
@@ -320,14 +406,30 @@ impl<'a, E: AliothDbEntity> QueryBuilder<'a, E> {
             self.authorized_columns.as_deref(),
             "e.",
         ));
-        let mut sql = format!("SELECT {} FROM {} AS e", fields, E::table_name());
         let mut param_idx = 1usize;
-        let where_sql = self.build_where_sql(&mut param_idx).await;
-        sql.push_str(&where_sql);
-        sql.push_str(&self.build_order_sql());
-        sql.push_str(&format!(" LIMIT ${} OFFSET ${}", param_idx, param_idx + 1));
+        let where_sql = self.build_where_sql(&mut param_idx).await?;
+        let order_sql = self.build_order_sql()?;
+        let limit_sql = DynamicSql::build(
+            " LIMIT ${} OFFSET ${}",
+            &[
+                SqlPart::Number(param_idx as i64),
+                SqlPart::Number((param_idx + 1) as i64),
+            ],
+        )
+        .map_err(|e| AliothError::Internal(e.to_string()))?;
+        let sql = DynamicSql::build(
+            "SELECT {} FROM {} AS e{}{}{}",
+            &[
+                SqlPart::Fragment(SqlFragment::runtime(fields)),
+                SqlPart::Static(StaticSql::new(E::table_name())),
+                SqlPart::Fragment(where_sql),
+                SqlPart::Fragment(order_sql),
+                SqlPart::Fragment(SqlFragment::of(&limit_sql)),
+            ],
+        )
+        .map_err(|e| AliothError::Internal(e.to_string()))?;
 
-        let mut q = sqlx::query_as::<Postgres, E>(AssertSqlSafe(sql.as_str()));
+        let mut q = sqlx::query_as::<Postgres, E>(sql.sql_safe());
         for dk in &self.dk_binds {
             q = q.bind(*dk);
         }
@@ -349,12 +451,18 @@ impl<'a, E: AliothDbEntity> QueryBuilder<'a, E> {
     async fn fetch_count(&mut self) -> Result<i64, AliothError> {
         // items 查询已填充 dk_binds——count 复用同一实例需重置（参数序从 $1 重新分配）
         self.dk_binds.clear();
-        let mut sql = format!("SELECT COUNT(*) FROM {}", E::table_name());
         let mut param_idx = 1usize;
-        let where_sql = self.build_where_sql(&mut param_idx).await;
-        sql.push_str(&where_sql);
+        let where_sql = self.build_where_sql(&mut param_idx).await?;
+        let sql = DynamicSql::build(
+            "SELECT COUNT(*) FROM {}{}",
+            &[
+                SqlPart::Static(StaticSql::new(E::table_name())),
+                SqlPart::Fragment(where_sql),
+            ],
+        )
+        .map_err(|e| AliothError::Internal(e.to_string()))?;
 
-        let mut q = sqlx::query_as::<_, (i64,)>(AssertSqlSafe(sql.as_str()));
+        let mut q = sqlx::query_as::<_, (i64,)>(sql.sql_safe());
         for dk in &self.dk_binds {
             q = q.bind(*dk);
         }
@@ -388,39 +496,40 @@ impl<'a, E: AliothDbEntity> QueryBuilder<'a, E> {
         } else {
             ""
         };
-        let coord_filter = if !E::COORDINATE_FILTER.is_empty() {
-            format!(" AND {}", E::COORDINATE_FILTER)
-        } else {
-            String::new()
-        };
-        let row_filter = if !E::ROW_FILTER.is_empty() {
-            format!(" AND {}", E::ROW_FILTER)
-        } else {
-            String::new()
-        };
-        let rls_clause = if let Some(ids) = visible_ids {
+        let mut tail_parts: Vec<SqlFragment> = vec![static_fragment(deleted_cond)];
+        if !E::COORDINATE_FILTER.is_empty() {
+            tail_parts.push(static_fragment(" AND "));
+            tail_parts.push(static_fragment(E::COORDINATE_FILTER));
+        }
+        if !E::ROW_FILTER.is_empty() {
+            tail_parts.push(static_fragment(" AND "));
+            tail_parts.push(static_fragment(E::ROW_FILTER));
+        }
+        let rls_clause: &str = if let Some(ids) = visible_ids {
             if !ids.is_empty() {
-                " AND e.id = ANY($2::bigint[])".to_string()
+                " AND e.id = ANY($2::bigint[])"
             } else {
                 // Some(空集) = 显式无授权 → 恒假谓词（fail-closed，与列表路径一致）
-                " AND false".to_string()
+                " AND false"
             }
         } else {
-            String::new()
+            ""
         };
+        tail_parts.push(static_fragment(rls_clause));
         let mut fields = E::SELECT_FIELDS.to_string();
         fields.push_str(&build_sensitive_suffix::<E>(authorized_columns, "e."));
-        let sql = format!(
-            "SELECT {} FROM {} AS e WHERE e.id = ${}{}{}{}{}",
-            fields,
-            E::table_name(),
-            1,
-            deleted_cond,
-            coord_filter,
-            row_filter,
-            rls_clause
-        );
-        let mut q = sqlx::query_as::<Postgres, E>(AssertSqlSafe(sql.as_str())).bind(id);
+        let tail =
+            fragments_join("", &tail_parts).map_err(|e| AliothError::Internal(e.to_string()))?;
+        let sql = DynamicSql::build(
+            "SELECT {} FROM {} AS e WHERE e.id = $1{}",
+            &[
+                SqlPart::Fragment(SqlFragment::runtime(fields)),
+                SqlPart::Static(StaticSql::new(E::table_name())),
+                SqlPart::Fragment(tail),
+            ],
+        )
+        .map_err(|e| AliothError::Internal(e.to_string()))?;
+        let mut q = sqlx::query_as::<Postgres, E>(sql.sql_safe()).bind(id);
         if let Some(ids) = visible_ids {
             if !ids.is_empty() {
                 q = q.bind(ids);
@@ -463,23 +572,25 @@ impl<'a, E: AliothDbEntity> QueryBuilder<'a, E> {
             };
 
             let sql = if E::HAS_AUDIT {
-                format!(
-                    "UPDATE {} SET deleted_at = NOW(), updated_at = NOW(), updated_by_id = ${} WHERE id = ${}{}",
-                    table,
-                    2,
-                    1,
-                    deleted_cond
+                DynamicSql::build(
+                    "UPDATE {} SET deleted_at = NOW(), updated_at = NOW(), updated_by_id = $2 WHERE id = $1{}",
+                    &[
+                        SqlPart::Static(StaticSql::new(table)),
+                        SqlPart::Static(StaticSql::new(deleted_cond)),
+                    ],
                 )
             } else {
-                format!(
-                    "UPDATE {} SET deleted_at = NOW(), updated_at = NOW() WHERE id = ${}{}",
-                    table,
-                    1,
-                    deleted_cond
+                DynamicSql::build(
+                    "UPDATE {} SET deleted_at = NOW(), updated_at = NOW() WHERE id = $1{}",
+                    &[
+                        SqlPart::Static(StaticSql::new(table)),
+                        SqlPart::Static(StaticSql::new(deleted_cond)),
+                    ],
                 )
-            };
+            }
+            .map_err(|e| sqlx::Error::Protocol(e.to_string()))?;
 
-            let mut q = sqlx::query(AssertSqlSafe(sql.as_str())).bind(id);
+            let mut q = sqlx::query(sql.sql_safe()).bind(id);
             if E::HAS_AUDIT {
                 q = q.bind(user_id);
             }
@@ -536,33 +647,54 @@ impl<'a, E: AliothDbEntity> QueryBuilder<'a, E> {
 
         let mut tx = pool.begin().await.map_err(AliothError::from)?;
         let outcome = async {
-            let placeholders: Vec<String> =
-                (1..=ids_owned.len()).map(|i| format!("${}", i)).collect();
+            let ph = placeholders(ids_owned.len())
+                .map_err(|e| sqlx::Error::Protocol(e.to_string()))?;
             let deleted_cond = if E::SOFT_DELETE {
                 " AND deleted_at IS NULL"
             } else {
                 ""
             };
-
-            let sql = if E::HAS_AUDIT {
-                let user_idx = ids_owned.len() + 1;
-                format!(
-                    "UPDATE {} SET deleted_at = NOW(), updated_at = NOW(), updated_by_id = ${} WHERE id IN ({}){}",
-                    table,
-                    user_idx,
-                    placeholders.join(", "),
-                    deleted_cond
-                )
+            // 实体域谓词（同表多实体切片）：与读径/单行 delete 同源，跨域 id 不得被软删。
+            // 空声明以 `TRUE` 占位（保持模板槽位恒定；常量来源，无注入面）。
+            let coord_pred: &'static str = if E::COORDINATE_FILTER.is_empty() {
+                "TRUE"
             } else {
-                format!(
-                    "UPDATE {} SET deleted_at = NOW(), updated_at = NOW() WHERE id IN ({}){}",
-                    table,
-                    placeholders.join(", "),
-                    deleted_cond
-                )
+                E::COORDINATE_FILTER
+            };
+            let row_pred: &'static str = if E::ROW_FILTER.is_empty() {
+                "TRUE"
+            } else {
+                E::ROW_FILTER
             };
 
-            let mut q = sqlx::query(AssertSqlSafe(sql.as_str()));
+            let sql = if E::HAS_AUDIT {
+                let user_idx = (ids_owned.len() + 1) as i64;
+                DynamicSql::build(
+                    "UPDATE {} SET deleted_at = NOW(), updated_at = NOW(), updated_by_id = ${} WHERE id IN ({}){} AND ({}) AND ({}) RETURNING id",
+                    &[
+                        SqlPart::Static(StaticSql::new(table)),
+                        SqlPart::Number(user_idx),
+                        SqlPart::Fragment(ph.clone()),
+                        SqlPart::Static(StaticSql::new(deleted_cond)),
+                        SqlPart::Static(StaticSql::new(coord_pred)),
+                        SqlPart::Static(StaticSql::new(row_pred)),
+                    ],
+                )
+            } else {
+                DynamicSql::build(
+                    "UPDATE {} SET deleted_at = NOW(), updated_at = NOW() WHERE id IN ({}){} AND ({}) AND ({}) RETURNING id",
+                    &[
+                        SqlPart::Static(StaticSql::new(table)),
+                        SqlPart::Fragment(ph),
+                        SqlPart::Static(StaticSql::new(deleted_cond)),
+                        SqlPart::Static(StaticSql::new(coord_pred)),
+                        SqlPart::Static(StaticSql::new(row_pred)),
+                    ],
+                )
+            }
+            .map_err(|e| sqlx::Error::Protocol(e.to_string()))?;
+
+            let mut q = sqlx::query(sql.sql_safe());
             for id in &ids_owned {
                 q = q.bind(*id);
             }
@@ -570,10 +702,16 @@ impl<'a, E: AliothDbEntity> QueryBuilder<'a, E> {
                 q = q.bind(user_id);
             }
 
-            let result = q.execute(&mut *tx).await?;
-            let rows = result.rows_affected();
+            // 级联 MUST 只用「实际被域谓词命中的行」：跨域/已删 id 不参与级联，
+            // 否则主表行未被软删、其子行/关系行仍会被误标 deleted_at（域隔离半程）。
+            let affected = q.fetch_all(&mut *tx).await?;
+            let deleted_ids: Vec<i64> = affected
+                .iter()
+                .map(|row| Row::get::<i64, _>(row, "id"))
+                .collect();
+            let rows = deleted_ids.len() as u64;
             if rows > 0 {
-                crate::cascade::cascade_soft_delete(&mut tx, bare_table, &ids_owned, &cascade)
+                crate::cascade::cascade_soft_delete(&mut tx, bare_table, &deleted_ids, &cascade)
                     .await?;
             }
             Ok::<u64, sqlx::Error>(rows)
@@ -621,6 +759,8 @@ impl<'a, E: AliothDbEntity + HasReferenceJoins> QueryBuilder<'a, E> {
         page: i64,
         page_size: i64,
     ) -> Result<PaginatedResponse<E>, AliothError> {
+        // 同 `fetch`：字段校验先于一切 SQL，且在下方失败留痕之外（400 不进 error 通道）。
+        self.validate_query_fields().await?;
         // 同 `fetch`：**实体实际走的就是本路径**（服务仓储 `list` ⇒ `list_refs` ⇒ 本函数），
         // 故 `_refs` 变体的失败必须同样留痕，否则页面「加载失败」而服务端零线索。
         let table = E::table_name();
@@ -649,14 +789,30 @@ impl<'a, E: AliothDbEntity + HasReferenceJoins> QueryBuilder<'a, E> {
         ));
         fields.push_str(&build_refs_select_suffix::<E>());
 
-        let mut sql = format!("SELECT {} FROM {} AS e", fields, E::table_name());
         let mut param_idx = 1usize;
-        let where_sql = self.build_where_sql(&mut param_idx).await;
-        sql.push_str(&where_sql);
-        sql.push_str(&self.build_order_sql());
-        sql.push_str(&format!(" LIMIT ${} OFFSET ${}", param_idx, param_idx + 1));
+        let where_sql = self.build_where_sql(&mut param_idx).await?;
+        let order_sql = self.build_order_sql()?;
+        let limit_sql = DynamicSql::build(
+            " LIMIT ${} OFFSET ${}",
+            &[
+                SqlPart::Number(param_idx as i64),
+                SqlPart::Number((param_idx + 1) as i64),
+            ],
+        )
+        .map_err(|e| AliothError::Internal(e.to_string()))?;
+        let sql = DynamicSql::build(
+            "SELECT {} FROM {} AS e{}{}{}",
+            &[
+                SqlPart::Fragment(SqlFragment::runtime(fields)),
+                SqlPart::Static(StaticSql::new(E::table_name())),
+                SqlPart::Fragment(where_sql),
+                SqlPart::Fragment(order_sql),
+                SqlPart::Fragment(SqlFragment::of(&limit_sql)),
+            ],
+        )
+        .map_err(|e| AliothError::Internal(e.to_string()))?;
 
-        let mut q = sqlx::query_as::<Postgres, E>(AssertSqlSafe(sql.as_str()));
+        let mut q = sqlx::query_as::<Postgres, E>(sql.sql_safe());
         for dk in &self.dk_binds {
             q = q.bind(*dk);
         }
@@ -690,26 +846,27 @@ impl<'a, E: AliothDbEntity + HasReferenceJoins> QueryBuilder<'a, E> {
         } else {
             ""
         };
-        let coord_filter = if !E::COORDINATE_FILTER.is_empty() {
-            format!(" AND {}", E::COORDINATE_FILTER)
-        } else {
-            String::new()
-        };
-        let row_filter = if !E::ROW_FILTER.is_empty() {
-            format!(" AND {}", E::ROW_FILTER)
-        } else {
-            String::new()
-        };
-        let sql = format!(
-            "SELECT {} FROM {} AS e WHERE e.id = ${}{}{}{}",
-            fields,
-            E::table_name(),
-            1,
-            deleted_cond,
-            coord_filter,
-            row_filter
-        );
-        Ok(sqlx::query_as::<Postgres, E>(AssertSqlSafe(sql.as_str()))
+        let mut tail_parts: Vec<SqlFragment> = vec![static_fragment(deleted_cond)];
+        if !E::COORDINATE_FILTER.is_empty() {
+            tail_parts.push(static_fragment(" AND "));
+            tail_parts.push(static_fragment(E::COORDINATE_FILTER));
+        }
+        if !E::ROW_FILTER.is_empty() {
+            tail_parts.push(static_fragment(" AND "));
+            tail_parts.push(static_fragment(E::ROW_FILTER));
+        }
+        let tail =
+            fragments_join("", &tail_parts).map_err(|e| AliothError::Internal(e.to_string()))?;
+        let sql = DynamicSql::build(
+            "SELECT {} FROM {} AS e WHERE e.id = $1{}",
+            &[
+                SqlPart::Fragment(SqlFragment::runtime(fields)),
+                SqlPart::Static(StaticSql::new(E::table_name())),
+                SqlPart::Fragment(tail),
+            ],
+        )
+        .map_err(|e| AliothError::Internal(e.to_string()))?;
+        Ok(sqlx::query_as::<Postgres, E>(sql.sql_safe())
             .bind(id)
             .fetch_optional(pool)
             .await?)

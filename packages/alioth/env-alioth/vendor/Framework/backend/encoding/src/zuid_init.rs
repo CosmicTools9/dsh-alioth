@@ -12,7 +12,8 @@
 //! - ZUID_CLUSTER:  Cluster identifier (0-7),       default 0
 //! - ZUID_NODE:     Node identifier (0-31),          default 0
 
-use sqlx::{AssertSqlSafe, PgPool};
+use common::sql_dispatch::{DynamicSql, SqlPart};
+use sqlx::PgPool;
 use std::env;
 
 #[derive(Debug, Clone)]
@@ -148,7 +149,7 @@ pub async fn init_zuid_function(pool: &PgPool) -> Result<(), sqlx::Error> {
     }
 
     // DDL statement with retry for concurrent catalog updates
-    let sql = format!(
+    let sql = DynamicSql::build(
         r#"
         CREATE OR REPLACE FUNCTION isahl.gen_next_zuid()
         RETURNS BIGINT
@@ -159,12 +160,17 @@ pub async fn init_zuid_function(pool: &PgPool) -> Result<(), sqlx::Error> {
         END;
         $$;
         "#,
-        config.idc, config.cluster, config.node
-    );
+        &[
+            SqlPart::Number(config.idc as i64),
+            SqlPart::Number(config.cluster as i64),
+            SqlPart::Number(config.node as i64),
+        ],
+    )
+    .map_err(|e| sqlx::Error::Protocol(e.to_string()))?;
 
     let mut last_err = None;
     for attempt in 0..3 {
-        match sqlx::query(AssertSqlSafe(sql.as_str())).execute(pool).await {
+        match sqlx::query(sql.sql_safe()).execute(pool).await {
             Ok(_) => {
                 common::telemetry::info!(
                     "ZUID function updated: gen_next_zuid() → gen_zuid(2, {}, {}, {})",

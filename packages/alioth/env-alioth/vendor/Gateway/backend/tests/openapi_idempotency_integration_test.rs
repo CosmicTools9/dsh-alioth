@@ -110,23 +110,21 @@ async fn create_test_client(pool: &PgPool, suffix: &str) -> (String, i64) {
 
 async fn cleanup_test_client(pool: &PgPool, client_id: &str) {
     // 幂等记录（FK 依赖 api_clients，必须先清）
-    let _ = sqlx::query(
+    let _ = ::common::testing::cleanup_exec!(
+        pool,
         r#"DELETE FROM isahl_auth.api_idempotency_keys k
            USING isahl_auth.api_clients c
            WHERE k.fk_client = c.id AND c.client_id = $1"#,
-    )
-    .bind(client_id)
-    .execute(pool)
-    .await;
+        client_id
+    );
     // 订阅 / client / 服务用户
-    let _ = sqlx::query(
+    let _ = ::common::testing::cleanup_exec!(
+        pool,
         r#"DELETE FROM isahl_auth.api_subscriptions s
            USING isahl_auth.api_clients c
            WHERE s.fk_client = c.id AND c.client_id = $1"#,
-    )
-    .bind(client_id)
-    .execute(pool)
-    .await;
+        client_id
+    );
     let svc: Option<i64> = sqlx::query_scalar(
         "SELECT fk_service_user FROM isahl_auth.api_clients WHERE client_id = $1",
     )
@@ -135,15 +133,17 @@ async fn cleanup_test_client(pool: &PgPool, client_id: &str) {
     .await
     .unwrap_or(None);
     if let Some(uid) = svc {
-        let _ = sqlx::query("DELETE FROM isahl_auth.auth_users WHERE id = $1")
-            .bind(uid)
-            .execute(pool)
-            .await;
+        let _ = ::common::testing::cleanup_exec!(
+            pool,
+            "DELETE FROM isahl_auth.auth_users WHERE id = $1",
+            uid
+        );
     }
-    let _ = sqlx::query("DELETE FROM isahl_auth.api_clients WHERE client_id = $1")
-        .bind(client_id)
-        .execute(pool)
-        .await;
+    let _ = ::common::testing::cleanup_exec!(
+        pool,
+        "DELETE FROM isahl_auth.api_clients WHERE client_id = $1",
+        client_id
+    );
 }
 
 /// 构造带幂等中间件的测试 app：POST /api/service/measurement/units

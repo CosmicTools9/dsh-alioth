@@ -1,0 +1,284 @@
+@prefix ex: <https://alioth.isahl.com/ontology/exchange#> .
+@prefix owl: <http://www.w3.org/2002/07/owl#> .
+@prefix prov: <http://www.w3.org/ns/prov#> .
+@prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
+@prefix xsd: <http://www.w3.org/2001/XMLSchema#> .
+
+<https://alioth.isahl.com/ontology/exchange> a owl:Ontology ;
+    rdfs:label "Alioth Exchange Package Vocabulary"@en ;
+    rdfs:comment "Envelope and provenance vocabulary for Alioth exchange acts and packages. Business payload fields remain in exchange-contract JSON Schema; this vocabulary carries commitment, lineage and outcome only."@en ;
+    owl:versionInfo "1.0.0" .
+
+# ---------------------------------------------------------------------------
+# Classes
+# ---------------------------------------------------------------------------
+
+ex:ExchangeAct a owl:Class ;
+    rdfs:subClassOf prov:Activity ;
+    rdfs:label "Exchange Act"@en ;
+    rdfs:comment "One exchange lifecycle record: identity, direction/state, package lineage, outcome and provenance."@en .
+
+ex:ExternalPackage a owl:Class ;
+    rdfs:subClassOf prov:Entity ;
+    rdfs:label "External Package"@en ;
+    rdfs:comment "Provider-neutral observed or projected external package."@en .
+
+ex:BoundPackage a owl:Class ;
+    rdfs:subClassOf prov:Entity ;
+    rdfs:label "Bound Package"@en ;
+    rdfs:comment "L-MAP or Resolver output with explicit bindings, evidence and gaps."@en .
+
+ex:ExchangeRecord a owl:Class ;
+    rdfs:subClassOf prov:Entity ;
+    rdfs:label "Exchange Record"@en .
+
+ex:ExternalRecord a owl:Class ;
+    rdfs:subClassOf ex:ExchangeRecord ;
+    rdfs:label "External Record"@en .
+
+ex:ProviderRecord a owl:Class ;
+    rdfs:subClassOf ex:ExternalRecord ;
+    rdfs:label "Provider Record"@en .
+
+ex:Document a owl:Class ;
+    rdfs:subClassOf ex:ExternalRecord ;
+    rdfs:label "Document"@en .
+
+ex:KnowledgeCandidate a owl:Class ;
+    rdfs:subClassOf ex:ExternalRecord ;
+    rdfs:label "Knowledge Candidate"@en .
+
+ex:BoundRecord a owl:Class ;
+    rdfs:subClassOf ex:ExchangeRecord ;
+    rdfs:label "Bound Record"@en .
+
+ex:BusinessRecord a owl:Class ;
+    rdfs:subClassOf ex:BoundRecord ;
+    rdfs:label "Business Record"@en .
+
+ex:KnowledgeUnit a owl:Class ;
+    rdfs:subClassOf ex:BoundRecord ;
+    rdfs:label "Knowledge Unit"@en .
+
+ex:SourceRef a owl:Class ;
+    rdfs:subClassOf prov:Entity ;
+    rdfs:label "Source Reference"@en .
+
+ex:Evidence a owl:Class ;
+    rdfs:subClassOf prov:Entity ;
+    rdfs:label "Evidence"@en .
+
+ex:SemanticBinding a owl:Class ;
+    rdfs:label "Semantic Binding"@en .
+
+ex:ModelTarget a owl:Class ;
+    rdfs:label "Model Target"@en .
+
+ex:Coordinates a owl:Class ;
+    rdfs:label "Coordinates"@en .
+
+ex:MappingGap a owl:Class ;
+    rdfs:label "Mapping Gap"@en .
+
+ex:BindingStatus a owl:Class ;
+    rdfs:label "Binding Status"@en .
+
+ex:Phase a owl:Class ;
+    rdfs:label "External Phase"@en .
+
+ex:Direction a owl:Class ;
+    rdfs:label "Exchange Direction"@en .
+
+ex:ActState a owl:Class ;
+    rdfs:label "Exchange Act State"@en .
+
+ex:SourceGrade a owl:Class ;
+    rdfs:label "Source Grade"@en .
+
+ex:MappingGapReason a owl:Class ;
+    rdfs:label "Mapping Gap Reason"@en .
+
+# ---------------------------------------------------------------------------
+# PROV-O aligned object properties
+#
+# Direct PROV-O predicates used by the graph:
+#   prov:wasDerivedFrom  — package/record lineage, source/evidence derivation
+#   prov:wasAttributedTo — package/record producer or extractor
+# ---------------------------------------------------------------------------
+
+ex:producer a owl:ObjectProperty ;
+    rdfs:subPropertyOf prov:wasAssociatedWith ;
+    rdfs:domain ex:ExchangeAct ;
+    rdfs:range prov:SoftwareAgent ;
+    rdfs:label "producer"@en .
+
+ex:consumer a owl:ObjectProperty ;
+    rdfs:subPropertyOf prov:wasAssociatedWith ;
+    rdfs:domain ex:ExchangeAct ;
+    rdfs:range prov:SoftwareAgent ;
+    rdfs:label "consumer"@en .
+
+ex:observedPackage a owl:ObjectProperty ;
+    rdfs:subPropertyOf prov:used ;
+    rdfs:domain ex:ExchangeAct ;
+    rdfs:range ex:ExternalPackage ;
+    rdfs:label "observed package"@en .
+
+ex:boundPackage a owl:ObjectProperty ;
+    rdfs:subPropertyOf prov:generated ;
+    rdfs:domain ex:ExchangeAct ;
+    rdfs:range ex:BoundPackage ;
+    rdfs:label "bound package"@en .
+
+ex:projectedPackage a owl:ObjectProperty ;
+    rdfs:subPropertyOf prov:generated ;
+    rdfs:domain ex:ExchangeAct ;
+    rdfs:range ex:ExternalPackage ;
+    rdfs:label "projected package"@en .
+
+ex:sourceRef a owl:ObjectProperty ;
+    rdfs:subPropertyOf prov:used ;
+    rdfs:domain ex:ExchangeAct ;
+    rdfs:range ex:SourceRef ;
+    rdfs:label "source reference"@en .
+
+# ---------------------------------------------------------------------------
+# Exchange graph properties
+# ---------------------------------------------------------------------------
+
+ex:record a owl:ObjectProperty ;
+    rdfs:domain ex:ExternalPackage, ex:BoundPackage ;
+    rdfs:range ex:ExchangeRecord ;
+    rdfs:label "record"@en .
+
+ex:binding a owl:ObjectProperty ;
+    rdfs:domain ex:BoundRecord ;
+    rdfs:range ex:SemanticBinding ;
+    rdfs:label "binding"@en .
+
+ex:target a owl:ObjectProperty ;
+    rdfs:domain ex:SemanticBinding ;
+    rdfs:range ex:ModelTarget ;
+    rdfs:label "target"@en .
+
+ex:coordinates a owl:ObjectProperty ;
+    rdfs:domain ex:SemanticBinding ;
+    rdfs:range ex:Coordinates ;
+    rdfs:label "coordinates"@en .
+
+ex:evidence a owl:ObjectProperty ;
+    rdfs:domain ex:SemanticBinding, ex:KnowledgeCandidate ;
+    rdfs:range ex:Evidence ;
+    rdfs:label "evidence"@en .
+
+ex:gap a owl:ObjectProperty ;
+    rdfs:domain ex:ExchangeAct, ex:SemanticBinding ;
+    rdfs:range ex:MappingGap ;
+    rdfs:label "mapping gap"@en .
+
+ex:bindingStatus a owl:ObjectProperty ;
+    rdfs:domain ex:ExchangeAct ;
+    rdfs:range ex:BindingStatus ;
+    rdfs:label "binding status"@en .
+
+ex:status a owl:ObjectProperty ;
+    rdfs:domain ex:SemanticBinding ;
+    rdfs:range ex:BindingStatus ;
+    rdfs:label "status"@en .
+
+ex:phase a owl:ObjectProperty ;
+    rdfs:domain ex:ExternalPackage ;
+    rdfs:range ex:Phase ;
+    rdfs:label "phase"@en .
+
+ex:direction a owl:ObjectProperty ;
+    rdfs:domain ex:ExchangeAct ;
+    rdfs:range ex:Direction ;
+    rdfs:label "direction"@en .
+
+ex:state a owl:ObjectProperty ;
+    rdfs:domain ex:ExchangeAct ;
+    rdfs:range ex:ActState ;
+    rdfs:label "state"@en .
+
+ex:sourceGrade a owl:ObjectProperty ;
+    rdfs:domain ex:Evidence ;
+    rdfs:range ex:SourceGrade ;
+    rdfs:label "source grade"@en .
+
+ex:reason a owl:ObjectProperty ;
+    rdfs:domain ex:MappingGap ;
+    rdfs:range ex:MappingGapReason ;
+    rdfs:label "reason"@en .
+
+# ---------------------------------------------------------------------------
+# Datatype properties
+# ---------------------------------------------------------------------------
+
+ex:name a owl:DatatypeProperty ; rdfs:range xsd:string ; rdfs:label "name"@en .
+ex:version a owl:DatatypeProperty ; rdfs:range xsd:string ; rdfs:label "version"@en .
+ex:system a owl:DatatypeProperty ; rdfs:range xsd:string ; rdfs:label "system"@en .
+ex:objectType a owl:DatatypeProperty ; rdfs:range xsd:string ; rdfs:label "object type"@en .
+ex:externalId a owl:DatatypeProperty ; rdfs:range xsd:string ; rdfs:label "external id"@en .
+ex:uri a owl:DatatypeProperty ; rdfs:range xsd:string ; rdfs:label "uri"@en .
+ex:confidence a owl:DatatypeProperty ; rdfs:range xsd:decimal ; rdfs:label "confidence"@en .
+ex:contentHash a owl:DatatypeProperty ; rdfs:range xsd:string ; rdfs:label "content hash"@en .
+ex:recordKey a owl:DatatypeProperty ; rdfs:range xsd:string ; rdfs:label "record key"@en .
+ex:idempotencyKey a owl:DatatypeProperty ; rdfs:range xsd:string ; rdfs:label "idempotency key"@en .
+ex:fieldPath a owl:DatatypeProperty ; rdfs:range xsd:string ; rdfs:label "field path"@en .
+ex:candidate a owl:DatatypeProperty ; rdfs:range xsd:string ; rdfs:label "candidate"@en .
+ex:collection a owl:DatatypeProperty ; rdfs:range xsd:string ; rdfs:label "collection"@en .
+ex:field a owl:DatatypeProperty ; rdfs:range xsd:string ; rdfs:label "field"@en .
+ex:scene a owl:DatatypeProperty ; rdfs:range xsd:string ; rdfs:label "scene"@en .
+ex:factor a owl:DatatypeProperty ; rdfs:range xsd:string ; rdfs:label "factor"@en .
+ex:function a owl:DatatypeProperty ; rdfs:range xsd:string ; rdfs:label "function"@en .
+ex:profile a owl:DatatypeProperty ; rdfs:range xsd:string ; rdfs:label "profile"@en .
+ex:observedAt a owl:DatatypeProperty ; rdfs:range xsd:string ; rdfs:label "observed at"@en .
+ex:code a owl:DatatypeProperty ; rdfs:range xsd:string ; rdfs:label "code"@en .
+ex:title a owl:DatatypeProperty ; rdfs:range xsd:string ; rdfs:label "title"@en .
+ex:parentCode a owl:DatatypeProperty ; rdfs:range xsd:string ; rdfs:label "parent code"@en .
+ex:level a owl:DatatypeProperty ; rdfs:range xsd:string ; rdfs:label "level"@en .
+ex:jurisdiction a owl:DatatypeProperty ; rdfs:range xsd:string ; rdfs:label "jurisdiction"@en .
+ex:externalRecordKey a owl:DatatypeProperty ; rdfs:range xsd:string ; rdfs:label "external record key"@en .
+ex:fieldBindingCount a owl:DatatypeProperty ; rdfs:range xsd:integer ; rdfs:label "field binding count"@en .
+ex:relationBindingCount a owl:DatatypeProperty ; rdfs:range xsd:integer ; rdfs:label "relation binding count"@en .
+ex:packageId a owl:DatatypeProperty ; rdfs:range xsd:string ; rdfs:label "package id"@en .
+ex:contractVersion a owl:DatatypeProperty ; rdfs:range xsd:string ; rdfs:label "contract version"@en .
+ex:modelVersion a owl:DatatypeProperty ; rdfs:range xsd:string ; rdfs:label "model version"@en .
+ex:exchangeId a owl:DatatypeProperty ; rdfs:range xsd:string ; rdfs:label "exchange id"@en .
+ex:namespace a owl:DatatypeProperty ; rdfs:range xsd:string ; rdfs:label "namespace"@en .
+
+# ---------------------------------------------------------------------------
+# Enumerated individuals
+# ---------------------------------------------------------------------------
+
+ex:phase-observed a ex:Phase ; rdfs:label "observed"@en .
+ex:phase-projected a ex:Phase ; rdfs:label "projected"@en .
+
+ex:direction-inbound a ex:Direction ; rdfs:label "inbound"@en .
+ex:direction-outbound a ex:Direction ; rdfs:label "outbound"@en .
+
+ex:state-observed a ex:ActState ; rdfs:label "observed"@en .
+ex:state-bound a ex:ActState ; rdfs:label "bound"@en .
+ex:state-projected a ex:ActState ; rdfs:label "projected"@en .
+ex:state-committed a ex:ActState ; rdfs:label "committed"@en .
+ex:state-rejected a ex:ActState ; rdfs:label "rejected"@en .
+
+ex:status-bound a ex:BindingStatus ; rdfs:label "bound"@en .
+ex:status-partial a ex:BindingStatus ; rdfs:label "partial"@en .
+ex:status-unresolved a ex:BindingStatus ; rdfs:label "unresolved"@en .
+ex:status-rejected a ex:BindingStatus ; rdfs:label "rejected"@en .
+
+ex:grade-authoritative a ex:SourceGrade ; rdfs:label "authoritative"@en .
+ex:grade-external a ex:SourceGrade ; rdfs:label "external"@en .
+ex:grade-extracted a ex:SourceGrade ; rdfs:label "extracted"@en .
+ex:grade-llm a ex:SourceGrade ; rdfs:label "llm"@en .
+ex:grade-manual a ex:SourceGrade ; rdfs:label "manual"@en .
+
+ex:reason-missing-model-target a ex:MappingGapReason ; rdfs:label "missing model target"@en .
+ex:reason-missing-relation a ex:MappingGapReason ; rdfs:label "missing relation"@en .
+ex:reason-coordinate-unverified a ex:MappingGapReason ; rdfs:label "coordinate unverified"@en .
+ex:reason-coordinate-version-mismatch a ex:MappingGapReason ; rdfs:label "coordinate version mismatch"@en .
+ex:reason-seed-managed-target a ex:MappingGapReason ; rdfs:label "seed managed target"@en .
+ex:reason-unsupported-value a ex:MappingGapReason ; rdfs:label "unsupported value"@en .
+ex:reason-ambiguous-candidate a ex:MappingGapReason ; rdfs:label "ambiguous candidate"@en .

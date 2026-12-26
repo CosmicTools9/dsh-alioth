@@ -80,23 +80,20 @@ fn authed_req(user_id: i64) -> HttpRequest {
 }
 
 async fn cleanup_row(pool: &PgPool, id: i64) {
-    sqlx::query("DELETE FROM isahl_audit.audit_events WHERE object_path = $1")
-        .bind(format!("status:{}:{}", TABLE, id))
-        .execute(pool)
-        .await
-        .ok();
-    sqlx::query(
-        "DELETE FROM isahl_auth.ngac_object_attribute WHERE resource_type = 'status' AND fk_resource = $1",
+    ::common::testing::cleanup_exec!(
+        pool,
+        "DELETE FROM isahl_audit.audit_events WHERE object_path = $1",
+        format!("status:{}:{}", TABLE, id)
     )
-    .bind(id)
-    .execute(pool)
-    .await
     .ok();
-    sqlx::query("DELETE FROM isahl.\"zc_id_stus-project\" WHERE id = $1")
-        .bind(id)
-        .execute(pool)
-        .await
-        .ok();
+    ::common::testing::cleanup_exec!(pool, "DELETE FROM isahl_auth.ngac_object_attribute WHERE resource_type = 'status' AND fk_resource = $1", id)
+    .ok();
+    ::common::testing::cleanup_exec!(
+        pool,
+        "DELETE FROM isahl.\"zc_id_stus-project\" WHERE id = $1",
+        id
+    )
+    .ok();
 }
 
 async fn audit_rows(pool: &PgPool, id: i64, operation: &str) -> Vec<Value> {

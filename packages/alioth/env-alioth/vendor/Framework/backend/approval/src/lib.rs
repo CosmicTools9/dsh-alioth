@@ -17,6 +17,7 @@ pub mod context_domain;
 pub mod context_meta;
 mod dk;
 pub mod dmn;
+pub mod flow_delay;
 pub mod handlers;
 pub mod initiate;
 pub mod llm_assist;
@@ -24,13 +25,22 @@ pub mod mermaid;
 pub mod models;
 pub mod ngac_ensure;
 pub mod node_meta;
+pub mod operation_contract;
+pub mod operation_dispatch;
+pub use operation_contract::{
+    OperationCatalog, OperationContract, OperationResolver, OPERATION_NODE_TYPE,
+};
 pub mod probe;
 pub mod repositories;
+pub mod resume;
 pub mod scan;
 pub mod services;
 pub mod simulate;
 pub mod sla_timeout;
 pub mod task_link;
+pub mod transfer;
+pub mod view_config;
+pub mod vote_ccb;
 
 /// 注册审批因子的所有 handler（不含 scope——由调用方自持 scope 路径）
 pub fn configure_routes(cfg: &mut web::ServiceConfig) {
@@ -47,6 +57,9 @@ pub fn configure_routes(cfg: &mut web::ServiceConfig) {
         .configure(handlers::scope_options::register)
         // /approval-flows/context-fields 同理，必须在 CRUD scope 之前
         .configure(handlers::context_fields::register)
+        // /approval-flows/view-configs（字面路径 + {kind}/{code}）同理，须在 CRUD scope 之前
+        .configure(handlers::view_config::register)
+        .configure(handlers::operation_contract::register)
         .configure(handlers::context_field_domain::register)
         .configure(handlers::context_objects::register)
         // /approval-flows/validate 与 {id}/initiate 同理，必须在 CRUD scope 之前
@@ -67,10 +80,22 @@ pub fn configure_routes(cfg: &mut web::ServiceConfig) {
         // 落入 {id} 解析报 can not parse "batch" to a i64）
         .configure(handlers::batch_approve_reject::register)
         .configure(handlers::timeline::register)
+        // /approval-instances/{id}/detail 须在 approval_instance CRUD scope 之前注册
+        .configure(handlers::instance_detail::register)
         .configure(handlers::remind::register)
         .configure(handlers::approve_reject::register)
         .configure(handlers::cc_inbox::register)
         .configure(handlers::transfer_cc::register)
+        // /approval-instances/{id}/add-approver 亦须在 approval_instance CRUD scope 之前
+        .configure(handlers::add_approver::register)
+        // /approval-instances/{id}/attachments（附件）同上，须在 CRUD scope 之前
+        .configure(handlers::approval_attachment::register)
+        // /approval-instances/{id}/remove-approver（减签）同上，须在 CRUD scope 之前
+        .configure(handlers::remove_approver::register)
+        // /approval-instances/{id}/terminate（管理员终止）同上，须在 CRUD scope 之前
+        .configure(handlers::terminate::register)
+        // /approval-instances/{id}/suspend|resume（人工暂停/恢复）同上
+        .configure(handlers::suspend_resume::register)
         .configure(handlers::withdraw::register)
         .configure(handlers::approval_instance::register)
         .configure(handlers::approval_action::register)

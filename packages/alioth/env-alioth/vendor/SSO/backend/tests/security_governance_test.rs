@@ -205,43 +205,40 @@ fn admin_token(state: &AuthState, user_id: i64) -> String {
 async fn cleanup_user(pool: &PgPool, email: &str) {
     // 子行先行——入边 FK 无 ON DELETE CASCADE；本夹具 username 即 email 句柄，
     // 用户行按 username 收口（auth_users.email 冗余列已下线，MUST NOT 再读）
-    sqlx::query(
+    ::common::testing::cleanup_exec!(
+        pool,
         "DELETE FROM isahl_auth.sso_sessions \
          WHERE user_id IN (SELECT id FROM isahl_auth.auth_users WHERE username = $1)",
+        email
     )
-    .bind(email)
-    .execute(pool)
-    .await
     .ok();
-    sqlx::query(
+    ::common::testing::cleanup_exec!(
+        pool,
         "DELETE FROM isahl_auth.refresh_tokens \
          WHERE user_id IN (SELECT id FROM isahl_auth.auth_users WHERE username = $1)",
+        email
     )
-    .bind(email)
-    .execute(pool)
-    .await
     .ok();
-    sqlx::query(
+    ::common::testing::cleanup_exec!(
+        pool,
         "DELETE FROM isahl_auth.ngac_user_rr_attribute \
          WHERE fk_user IN (SELECT id FROM isahl_auth.auth_users WHERE username = $1)",
+        email
     )
-    .bind(email)
-    .execute(pool)
-    .await
     .ok();
-    sqlx::query(
+    ::common::testing::cleanup_exec!(
+        pool,
         "DELETE FROM isahl_auth.auth_user_emails \
          WHERE email = $1 OR fk_user IN (SELECT id FROM isahl_auth.auth_users WHERE username = $1)",
+        email
     )
-    .bind(email)
-    .execute(pool)
-    .await
     .ok();
-    sqlx::query("DELETE FROM isahl_auth.auth_users WHERE username = $1")
-        .bind(email)
-        .execute(pool)
-        .await
-        .ok();
+    ::common::testing::cleanup_exec!(
+        pool,
+        "DELETE FROM isahl_auth.auth_users WHERE username = $1",
+        email
+    )
+    .ok();
 }
 
 // ============================================================================

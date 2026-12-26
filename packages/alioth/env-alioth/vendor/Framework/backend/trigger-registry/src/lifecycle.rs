@@ -9,8 +9,8 @@ use crate::{
     TriggerContext, TriggerError, TriggerOperation, TriggerResult,
 };
 use async_trait::async_trait;
+use common::sql_dispatch::{DynamicSql, Ident, SqlPart};
 use serde_json::Value;
-use sqlx::AssertSqlSafe;
 use std::collections::HashMap;
 
 // ============================================
@@ -387,12 +387,16 @@ impl TriggerTemplate for NoticeDedupTemplate {
             TriggerError::ExecutionFailed("Pool required for dedup check".to_string())
         })?;
 
-        let query = format!(
-            "SELECT COUNT(*) as cnt FROM isahl.\"{}\" WHERE notice = $1 AND id IS DISTINCT FROM $2 AND deleted_at IS NULL",
-            table_name
-        );
+        let query = DynamicSql::build(
+            r#"SELECT COUNT(*) as cnt FROM isahl.{} WHERE notice = $1 AND id IS DISTINCT FROM $2 AND deleted_at IS NULL"#,
+            &[SqlPart::Ident(
+                Ident::parse(table_name)
+                    .map_err(|e| TriggerError::ExecutionFailed(e.to_string()))?,
+            )],
+        )
+        .map_err(|e| TriggerError::ExecutionFailed(e.to_string()))?;
 
-        let count: i64 = sqlx::query_scalar(AssertSqlSafe(&query[..]))
+        let count: i64 = sqlx::query_scalar(query.sql_safe())
             .bind(&notice)
             .bind(self_id)
             .fetch_one(pool)
@@ -405,12 +409,16 @@ impl TriggerTemplate for NoticeDedupTemplate {
 
         // Conflict exists — also count @N variants to determine next suffix
         let like_pattern = format!("{}@%", notice);
-        let suffix_query = format!(
-            "SELECT COUNT(*) as cnt FROM isahl.\"{}\" WHERE (notice = $1 OR notice LIKE $2) AND id IS DISTINCT FROM $3 AND deleted_at IS NULL",
-            table_name
-        );
+        let suffix_query = DynamicSql::build(
+            r#"SELECT COUNT(*) as cnt FROM isahl.{} WHERE (notice = $1 OR notice LIKE $2) AND id IS DISTINCT FROM $3 AND deleted_at IS NULL"#,
+            &[SqlPart::Ident(
+                Ident::parse(table_name)
+                    .map_err(|e| TriggerError::ExecutionFailed(e.to_string()))?,
+            )],
+        )
+        .map_err(|e| TriggerError::ExecutionFailed(e.to_string()))?;
 
-        let total_similar: i64 = sqlx::query_scalar(AssertSqlSafe(&suffix_query[..]))
+        let total_similar: i64 = sqlx::query_scalar(suffix_query.sql_safe())
             .bind(&notice)
             .bind(&like_pattern)
             .bind(self_id)

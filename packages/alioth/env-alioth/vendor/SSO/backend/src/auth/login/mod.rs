@@ -20,6 +20,7 @@ pub(crate) use handlers::{issue_login_response, status_gate_error};
 pub use sessions::{list_sessions, revoke_other_sessions, revoke_session};
 pub(crate) use tokens::is_valid_refresh_token;
 pub(crate) use tokens::purge_expired_tokens;
+pub(crate) use tokens::revoke_all_user_refresh_tokens;
 pub use tokens::{record_failed_login, reset_failed_login};
 
 /// Registration request body
@@ -122,15 +123,7 @@ mod tests {
 
     // ── 失败登录计数 / 锁定集成测试（需测试库） ──────────────────────────────────
     async fn test_pool() -> sqlx::PgPool {
-        let url = std::env::var("DATABASE_URL")
-            .or_else(|_| std::env::var("SSO_TEST_DATABASE_URL"))
-            .unwrap_or_else(|_| {
-                let user = std::env::var("USER").unwrap_or_else(|_| "william.d.zk".to_string());
-                format!("postgres://{}@localhost:5432/aliothstudio_test", user)
-            });
-        sqlx::PgPool::connect(&url)
-            .await
-            .expect("无法连接测试库，请先运行 `bash scripts/db/reset-db.sh --test`")
+        common::testing::connect_test_db().await
     }
 
     #[tokio::test]

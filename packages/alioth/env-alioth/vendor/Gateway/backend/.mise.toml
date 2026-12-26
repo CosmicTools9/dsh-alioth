@@ -7,21 +7,21 @@
 # 编译单元（2026-09-24 依赖反转）：ns feature 与 [[bin]] alioth-gateway 都在**组合根
 # `Gateway/host`**（独立 workspace）；本目录的 `alioth-gateway` 退化为纯框架 lib —— 凡涉及
 # ns 形态的编译 MUST 经 `--manifest-path ../../Gateway/host/Cargo.toml -p gateway-host`。
-setup = "cargo fetch && env CARGO_TARGET_DIR=\"$(bash ../../scripts/cargo-target.sh check)\" cargo check"
+setup = { description = "下载依赖并验证编译", run = "cargo fetch && env CARGO_TARGET_DIR=\"$(bash ../../scripts/cargo-target.sh check)\" cargo check" }
 # 显式追加 preproc-proxy：dev 形态保持 /preproc/* 与 /api/pre_proc/* 反代可用
 # （生产构建 build-ns.sh 不含该 feature；openspec fix-gateway-proxy-standalone-auth）
 # sso feature 取自形态表（scripts/sso-mode.sh feature），MUST NOT 内联字面量 sso：
 # remote ns 需要 sso-remote，写死会让 dev 形态与发布形态分裂。
 # 小写化用 tr 而非 ${NS,,}——/bin/bash 3.2 不支持 ${var,,}
-dev = "bash ../../scripts/lib/guard-mise-task.sh Gateway -- bash -c 'NS=${NAMESPACE:-Alioth}; source ../../scripts/lib/ns-name.sh; NS_CANON=$(ns_canon \"$NS\"); NS_LC=$(ns_lower \"$NS_CANON\"); SSO_FEATURE=$(bash ../../scripts/sso-mode.sh feature \"$NS_CANON\"); exec env CARGO_TARGET_DIR=\"$(bash ../../scripts/cargo-target.sh ns \"$NS_CANON\")\" cargo run --manifest-path ../../Gateway/host/Cargo.toml -p gateway-host --bin alioth-gateway --no-default-features --features \"${NS_LC},${SSO_FEATURE},preproc-proxy\"'"
+dev = { description = "启动 Gateway 后端（ns 形态组合根 cargo run；NAMESPACE 可覆写，默认 Alioth）", run = "bash ../../scripts/lib/guard-mise-task.sh Gateway -- bash -c 'NS=${NAMESPACE:-Alioth}; source ../../scripts/lib/ns-name.sh; NS_CANON=$(ns_canon \"$NS\"); NS_LC=$(ns_lower \"$NS_CANON\"); SSO_FEATURE=$(bash ../../scripts/sso-mode.sh feature \"$NS_CANON\"); exec env CARGO_TARGET_DIR=\"$(bash ../../scripts/cargo-target.sh ns \"$NS_CANON\")\" cargo run --manifest-path ../../Gateway/host/Cargo.toml -p gateway-host --bin alioth-gateway --no-default-features --features \"${NS_LC},${SSO_FEATURE},preproc-proxy\"'" }
 # namespace 构建唯一入口（feature 门控 + Deploy/{ns}/target 隔离 + 签名修复）
-build = "bash ../../scripts/build-ns.sh ${NAMESPACE:-Alioth} release"
+build = { description = "构建 ns 发布二进制（scripts/build-ns.sh release；NAMESPACE 可覆写，默认 Alioth）", run = "bash ../../scripts/build-ns.sh ${NAMESPACE:-Alioth} release" }
 # RUST_TEST_THREADS=1：DB 集成测试共享 aliothstudio_test，并行会互相踩踏
 # （与 scripts/test-all.sh 的 run_rust_tests_db 同口径；串行用 env，`[test] test-threads` 被 cargo 忽略）
-test = "RUST_TEST_THREADS=1 bash ../../scripts/lib/guard-mise-task.sh Gateway --mode test -- env CARGO_TARGET_DIR=\"$(bash ../../scripts/cargo-target.sh check)\" cargo test"
-lint = "env CARGO_TARGET_DIR=\"$(bash ../../scripts/cargo-target.sh check)\" cargo clippy -- -D warnings && cargo fmt --check"
+test = { description = "运行测试（DB 集成共享 aliothstudio_test，RUST_TEST_THREADS=1 串行）", run = "RUST_TEST_THREADS=1 bash ../../scripts/lib/guard-mise-task.sh Gateway --mode test -- env CARGO_TARGET_DIR=\"$(bash ../../scripts/cargo-target.sh check)\" cargo test" }
+lint = { description = "运行 clippy 和格式化检查", run = "env CARGO_TARGET_DIR=\"$(bash ../../scripts/cargo-target.sh check)\" cargo clippy -- -D warnings && cargo fmt --check" }
 # 无独立 workspace（根 workspace 成员）：-p 限定只清本包产物，避免清空共享缓存
-clean = "env CARGO_TARGET_DIR=\"$(bash ../../scripts/cargo-target.sh check)\" cargo clean -p alioth-gateway"
+clean = { description = "清理本包构建产物（-p 限定，保留共享缓存）", run = "env CARGO_TARGET_DIR=\"$(bash ../../scripts/cargo-target.sh check)\" cargo clean -p alioth-gateway" }
 
 # Gateway no-sso 形态（standalone 认证）编译检查——官方构建全带 sso，
 # 该任务兜底 no-sso 形态零构建零测试的缺口（openspec fix-gateway-proxy-standalone-auth）。
@@ -54,7 +54,8 @@ DATABASE_TIMEOUT = "30"
 NGAC_ROUTING_STRATEGY = "auto"
 NGAC_CACHE_SIZE = "10000"
 NGAC_CACHE_TTL = "60"
-NGAC_FAIL_OPEN = "true"
+# （dev 逃生门开关已随 change `retire-ngac-fail-open` 彻底退役，运行期零读取点，此处不再声明——
+#  dev 数据访问恒走真实 NGAC；不配 SSO 即 standalone 交付形态）
 # 应用配置
 APP_DIR = "../../Pre-Proc"
 DEFAULT_APP = "my-app"

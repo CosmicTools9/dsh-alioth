@@ -87,7 +87,7 @@ pub async fn revoke_user_session(
 
     let token = path.into_inner();
     let result = sqlx::query(
-        "UPDATE isahl_auth.sso_sessions SET status = 'revoked', updated_at = NOW() WHERE session_token = $1 AND status = 'active'",
+        "UPDATE isahl_auth.sso_sessions SET status = 'revoked' WHERE session_token = $1 AND status = 'active'",
     )
     .bind(&token)
     .execute(pool.get_ref())

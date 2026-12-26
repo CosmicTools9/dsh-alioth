@@ -9,7 +9,6 @@ license.workspace = true
 async-trait = { workspace = true }
 reqwest = { workspace = true }
 sqlx = { workspace = true }
-serde = { workspace = true }
 serde_json = { workspace = true }
 chrono = { workspace = true }
 log = { workspace = true }
@@ -21,3 +20,7 @@ common = { path = "../common" }
 
 [lib]
 path = "src/lib.rs"
+
+# 继承平台根 [workspace.lints.cargo]（cargo 1.100 目录 manifest 裁决，见根 Cargo.toml）。
+[lints]
+workspace = true

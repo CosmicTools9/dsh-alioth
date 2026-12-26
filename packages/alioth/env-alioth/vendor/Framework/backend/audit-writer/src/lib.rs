@@ -2,7 +2,9 @@
 //!
 //! 单一事实源（change `wire-business-audit-domain` D1/D2，after-sales-writer 同款模式）：
 //!
-//! - `zc_id_audit`（实现-审计）审计项目主档（`fk_launcher` 发起人）；
+//! - `zc_id_audit`（实现-审计）审计项目**父表**（`fk_launcher` 发起人）——行 MUST 落类型叶
+//!   `zc_id_audi-*`（叶表铁律 §8.5；本 crate 的主档写径落 `audi-project`「审计-项目执行」，
+//!   父表未声明 `row_layer` ⇒ 直插父表即违规）；
 //! - `zc_id_audit_rr_auditee`（审计↔受审计对象）——**静态单目标绑定**：仅挂
 //!   `zc_id_subjects` 受审主体（`REFERENCE_RESOLVER_SPEC` junction 单目标口径，
 //!   多态泛化登记模型中心待裁决）；uid 段 219；

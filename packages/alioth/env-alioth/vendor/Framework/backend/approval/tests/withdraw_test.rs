@@ -74,7 +74,7 @@ async fn make_simple_flow(pool: &PgPool, code: &str) -> (i64, i64) {
     sqlx::query(
         r#"INSERT INTO isahl.zc_id_process_rr_operation
            (id, code, ref_left, ref_right, comments, "next-ops", created_by_id)
-           VALUES (isahl.gen_next_uid(791), 'approve', $1, $2, 'N1', '[]'::jsonb, 1)"#,
+           VALUES (isahl.gen_next_uid(494), 'approve', $1, $2, 'N1', '[]'::jsonb, 1)"#,
     )
     .bind(flow_id)
     .bind(node_id)
@@ -83,7 +83,7 @@ async fn make_simple_flow(pool: &PgPool, code: &str) -> (i64, i64) {
     .unwrap();
     sqlx::query(
         r#"INSERT INTO isahl.zc_id_operation_rr_event (id, ref_left, ref_right, created_by_id)
-           VALUES (isahl.gen_next_uid(267), $1, $2, 1)"#,
+           VALUES (isahl.gen_next_uid(329), $1, $2, 1)"#,
     )
     .bind(node_id)
     .bind(even_id)
@@ -127,7 +127,7 @@ async fn insert_instance(pool: &PgPool, node_id: i64, owner: i64, prev: Option<i
     .unwrap();
     sqlx::query(
         r#"INSERT INTO isahl.zc_id_operation_rr_event (id, ref_left, ref_right, created_by_id)
-           VALUES (isahl.gen_next_uid(267), $1, $2, 1)"#,
+           VALUES (isahl.gen_next_uid(329), $1, $2, 1)"#,
     )
     .bind(instance_id)
     .bind(template)
@@ -154,7 +154,7 @@ async fn instance_status(pool: &PgPool, id: i64) -> Option<String> {
 async fn owner_withdraw_cascades_chain() {
     let pool = connect_test_db().await;
     setup_test_schema(&pool).await.unwrap();
-    common::grant_user_access(&pool, WD_OWNER, "approval-instances", &["withdraw"])
+    common::grant_user_access(&pool, WD_OWNER, "approval_instances", &["withdraw"])
         .await
         .unwrap();
 
@@ -195,7 +195,7 @@ async fn owner_withdraw_cascades_chain() {
     sqlx::query(
         r#"INSERT INTO isahl.zc_id_process_rr_operation
            (id, code, ref_left, ref_right, comments, "next-ops", created_by_id)
-           VALUES (isahl.gen_next_uid(791), 'approve', $1, $2, 'N2', '[]'::jsonb, 1)"#,
+           VALUES (isahl.gen_next_uid(494), 'approve', $1, $2, 'N2', '[]'::jsonb, 1)"#,
     )
     .bind(flow_id)
     .bind(node2)
@@ -204,7 +204,7 @@ async fn owner_withdraw_cascades_chain() {
     .unwrap();
     sqlx::query(
         r#"INSERT INTO isahl.zc_id_operation_rr_event (id, ref_left, ref_right, created_by_id)
-           VALUES (isahl.gen_next_uid(267), $1, $2, 1)"#,
+           VALUES (isahl.gen_next_uid(329), $1, $2, 1)"#,
     )
     .bind(node2)
     .bind(even2)
@@ -364,7 +364,7 @@ async fn terminal_instance_cannot_withdraw() {
     common::grant_user_access(
         &pool,
         WD_TERM,
-        "approval-instances",
+        "approval_instances",
         &["withdraw", "approve"],
     )
     .await

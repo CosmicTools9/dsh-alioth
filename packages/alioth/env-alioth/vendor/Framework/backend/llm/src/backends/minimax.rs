@@ -1,13 +1,16 @@
 //! MiniMax provider backend.
 //!
-//! MiniMax M-series models are accessed at `https://api.minimaxi.com/v1/chat/completions`
-//! with OpenAI-compatible request/response schema. Provider-specific quirks:
+//! MiniMax M-series models are accessed at `https://api.minimax.cn/v1/chat/completions`
+//! with OpenAI-compatible request/response schema. Provider-specific quirks
+//! (platform.minimaxi.com/docs/guides/text-models-matrix, 2026-12-23 核实):
 //! - `Authorization: Bearer <key>` (same as OpenAI)
 //! - Models return `reasoning_content` in assistant message when reasoning is
 //!   enabled (similar to DeepSeek).
 //! - `tool_choice: "auto"` is the default.
-//! - MiniMax M3 requires `max_completion_tokens >= 1024` or rejects requests.
-//! - MiniMax M3 deprecated `max_tokens` in favor of `max_completion_tokens`.
+//! - 现代模型（M3/M3.1/M4）用 `max_completion_tokens` 且要求 >= 1024；M2.x 用 `max_tokens`。
+//! - M4 / M3.1-Flash 思考仅支持 `adaptive`（`disabled` 返回 2013）且支持 `reasoning_effort`
+//!   low/medium/high/xhigh/max；M3 可 adaptive/disabled 且不支持深度调节。
+//! - 官方系列 `temperature`/`top_p` 固定（不支持调参）⇒ 不发送；`service_tier` 仅 M3 支持。
 //! - `response_format` accepts `{"type": "json_object"}` since 2026.
 
 use async_trait::async_trait;
@@ -17,9 +20,31 @@ use serde::{Deserialize, Serialize};
 
 use super::{BackendError, CompletionRequest, CompletionResponse, LlmBackend, ToolCallResult};
 
-const DEFAULT_BASE_URL: &str = "https://api.minimaxi.com";
-const DEFAULT_MODEL: &str = "MiniMax-M3";
-const DEFAULT_FLASH_MODEL: &str = "MiniMax-M2.7";
+const DEFAULT_BASE_URL: &str = "https://api.minimax.cn";
+const DEFAULT_MODEL: &str = "MiniMax-M4";
+const DEFAULT_FLASH_MODEL: &str = "MiniMax-M3.1-Flash";
+
+/// 现代模型（M3/M3.1/M4）使用 `max_completion_tokens`；legacy M2.x 使用 `max_tokens`。
+fn uses_max_completion_tokens(model: &str) -> bool {
+    model.contains("MiniMax-M3") || model.contains("MiniMax-M4")
+}
+
+/// 仅 `adaptive` thinking 合法的模型（M4 / M3.1-Flash / Internal；`disabled` 会上游 2013）。
+fn adaptive_only_thinking(model: &str) -> bool {
+    model.contains("MiniMax-M4")
+        || model.contains("MiniMax-M3.1")
+        || model.contains("MiniMax-Internal")
+}
+
+/// 可调 `reasoning_effort` 的模型（M4 / M3.1-Flash；M3 不支持深度调节）。
+fn supports_reasoning_effort(model: &str) -> bool {
+    model.contains("MiniMax-M4") || model.contains("MiniMax-M3.1-Flash")
+}
+
+/// `service_tier` 仅 MiniMax-M3（非 M3.1 / M4）支持。
+fn supports_service_tier(model: &str) -> bool {
+    model.contains("MiniMax-M3") && !model.contains("MiniMax-M3.1")
+}
 
 #[derive(Debug, Serialize)]
 #[allow(dead_code)]
@@ -30,17 +55,21 @@ struct MiniMaxRequest<'a> {
     tools: Option<Vec<MiniMaxTool<'a>>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     tool_choice: Option<&'a str>,
-    temperature: f64,
-    /// Used for M3 (deprecated max_tokens). Non-M3 uses max_tokens.
+    /// 官方系列固定 1（不支持调参）⇒ 不发送
+    #[serde(skip_serializing_if = "Option::is_none")]
+    temperature: Option<f64>,
+    /// 现代模型（M3/M3.1/M4）使用 max_completion_tokens
     #[serde(skip_serializing_if = "Option::is_none")]
     max_completion_tokens: Option<u64>,
-    /// Used for non-M3 models (M2.7). M3 uses max_completion_tokens.
+    /// legacy 模型（M2.x）使用 max_tokens
     #[serde(skip_serializing_if = "Option::is_none")]
     max_tokens: Option<u64>,
-    top_p: f64,
+    /// 官方系列固定 0.95（不支持调参）⇒ 不发送
+    #[serde(skip_serializing_if = "Option::is_none")]
+    top_p: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     response_format: Option<MiniMaxResponseFormat<'a>>,
-    /// M3 thinking 控制（adaptive/disabled）。M2.x 思考不可关闭，不发送。
+    /// thinking 控制：M4/M3.1-Flash 仅 adaptive；M3 adaptive/disabled；M2.x 不发送。
     #[serde(skip_serializing_if = "Option::is_none")]
     thinking: Option<MiniMaxThinking<'a>>,
     /// 请求准入服务层级 standard/priority（默认 standard）
@@ -49,6 +78,9 @@ struct MiniMaxRequest<'a> {
     /// 输出拆分开关：thinking 内容拆分到 reasoning_content / reasoning_details
     #[serde(skip_serializing_if = "Option::is_none")]
     reasoning_split: Option<bool>,
+    /// 思考深度（仅 MiniMax-M3.1-Flash 生效；M3/M2.x 不发送）
+    #[serde(skip_serializing_if = "Option::is_none")]
+    reasoning_effort: Option<&'a str>,
     #[serde(default)]
     stream: bool,
 }
@@ -266,11 +298,31 @@ impl MiniMaxBackend {
             .response_format
             .as_deref()
             .map(|t| MiniMaxResponseFormat { format_type: t });
-        // Model capability branching: M3 uses max_completion_tokens, legacy uses max_tokens.
-        let is_m3 = req.model.contains("MiniMax-M3");
+        // Model capability branching: M3/M3.1/M4 use max_completion_tokens, legacy uses max_tokens.
+        let uses_max_completion = uses_max_completion_tokens(&req.model);
 
-        // thinking 仅 M3 可配（adaptive/disabled，默认 adaptive）；M2.x 思考不可关闭。
-        let thinking: Option<MiniMaxThinking> = if is_m3 {
+        // reasoning_effort 仅 M4 / M3.1-Flash 生效（官方档位 low/medium/high/xhigh/max）。
+        let reasoning_effort: Option<&'static str> = if supports_reasoning_effort(&req.model) {
+            match req.reasoning_effort.as_ref() {
+                Some(crate::types::ReasoningEffort::Minimal)
+                | Some(crate::types::ReasoningEffort::Low) => Some("low"),
+                Some(crate::types::ReasoningEffort::Medium) => Some("medium"),
+                Some(crate::types::ReasoningEffort::High) => Some("high"),
+                Some(crate::types::ReasoningEffort::XHigh) => Some("xhigh"),
+                Some(crate::types::ReasoningEffort::Max) => Some("max"),
+                None => None,
+            }
+        } else {
+            None
+        };
+
+        // thinking：M4/M3.1-Flash 仅 adaptive；M3 可 adaptive/disabled；M2.x 不可配。
+        let thinking: Option<MiniMaxThinking> = if adaptive_only_thinking(&req.model) {
+            req.thinking
+                .as_deref()
+                .filter(|t| *t == "adaptive")
+                .map(|t| MiniMaxThinking { thinking_type: t })
+        } else if uses_max_completion {
             req.thinking
                 .as_deref()
                 .filter(|t| *t == "adaptive" || *t == "disabled")
@@ -288,17 +340,25 @@ impl MiniMaxBackend {
             } else {
                 Some("auto")
             },
-            temperature: req.temperature,
-            max_completion_tokens: if is_m3 { Some(req.max_tokens) } else { None },
-            max_tokens: if is_m3 { None } else { Some(req.max_tokens) },
-            top_p: req.top_p,
+            temperature: None,
+            max_completion_tokens: if uses_max_completion {
+                Some(req.max_tokens)
+            } else {
+                None
+            },
+            max_tokens: if uses_max_completion {
+                None
+            } else {
+                Some(req.max_tokens)
+            },
+            top_p: None,
             response_format,
             thinking,
-            service_tier: req
-                .service_tier
-                .as_deref()
-                .filter(|t| *t == "standard" || *t == "priority"),
+            service_tier: req.service_tier.as_deref().filter(|t| {
+                supports_service_tier(&req.model) && (*t == "standard" || *t == "priority")
+            }),
             reasoning_split: req.reasoning_split,
+            reasoning_effort,
             stream,
         }
     }
@@ -345,20 +405,20 @@ impl MiniMaxBackend {
     }
 
     fn validate_max_tokens(model: &str, max_tokens: u64) -> Result<(), BackendError> {
-        if model.contains("MiniMax-M3") && max_tokens < 1024 {
+        if uses_max_completion_tokens(model) && max_tokens < 1024 {
             return Err(BackendError::Config(format!(
-                "MiniMax-M3 requires max_tokens >= 1024, got {}",
+                "{model} requires max_completion_tokens >= 1024, got {}",
                 max_tokens
             )));
         }
         Ok(())
     }
 
-    /// verify 探针的输出 token 预算：M3 的 complete() 前置校验要求
+    /// verify 探针的输出 token 预算：现代模型（M3/M3.1/M4）的 complete() 前置校验要求
     /// max_completion_tokens >= 1024，更小值在任何网络请求发出前即被拒绝；
-    /// 该参数是输出上限而非消耗，M3 探针取下限 1024，其余模型维持 1-token 探针。
+    /// 该参数是输出上限而非消耗，探针取下限 1024，其余模型维持 1-token 探针。
     fn verify_max_tokens(model: &str) -> u64 {
-        if model.contains("MiniMax-M3") {
+        if uses_max_completion_tokens(model) {
             1024
         } else {
             1
@@ -379,15 +439,15 @@ impl LlmBackend for MiniMaxBackend {
     /// 覆盖 trait 默认 verify：默认 ping 发 max_tokens=1，会被 M3 的
     /// max_completion_tokens >= 1024 前置校验在本地直接拒绝（kimi 同类先例：
     /// 覆盖 verify 修正 top_p）。M3 用 verify_max_tokens 给出的合规预算。
-    async fn verify(&self) -> Result<(), BackendError> {
+    async fn verify_model(&self, model: &str) -> Result<(), BackendError> {
         let req = CompletionRequest {
-            model: self.default_model().to_string(),
+            model: model.to_string(),
             system: None,
             prompt: "ping".to_string(),
             tools: vec![],
             history: vec![],
             temperature: 0.0,
-            max_tokens: Self::verify_max_tokens(self.default_model()),
+            max_tokens: Self::verify_max_tokens(model),
             top_p: 1.0,
             frequency_penalty: 0.0,
             presence_penalty: 0.0,
@@ -397,6 +457,15 @@ impl LlmBackend for MiniMaxBackend {
             thinking: None,
             service_tier: None,
             reasoning_split: None,
+            safety_check: None,
+            history_rich: vec![],
+            web_tools: Default::default(),
+            title: false,
+            user_tag: None,
+            reminder: None,
+            response_schema: None,
+            strict_tools: false,
+            prefix_completion: false,
         };
         self.complete(req).await.map(|_| ())
     }
@@ -494,6 +563,11 @@ impl LlmBackend for MiniMaxBackend {
             usage,
             finish_reason: choice.finish_reason.clone(),
             raw,
+            reasoning_content: None,
+            server_tool_calls: None,
+            annotations: vec![],
+            title: None,
+            usage_details: Default::default(),
         })
     }
 
@@ -509,33 +583,12 @@ impl LlmBackend for MiniMaxBackend {
         let url = self.endpoint();
         let headers = self.build_headers();
         let timeout = self.timeout_seconds;
-        let model = self.default_model.clone();
-        let system = req.system.clone();
-        let prompt = req.prompt.clone();
-        let history = req.history.clone();
         let finish_slot = std::sync::Arc::new(std::sync::Mutex::new(None));
         let slot_task = finish_slot.clone();
 
         let stream = futures_util::stream::once(async move {
-            // owned body（stream:true）——build_body 返回 borrow req 结构无法跨 spawn
-            let mut messages: Vec<serde_json::Value> = Vec::new();
-            if let Some(sys) = &system {
-                if !sys.is_empty() {
-                    messages.push(serde_json::json!({"role": "system", "content": sys}));
-                }
-            }
-            for (role, content) in &history {
-                messages.push(serde_json::json!({"role": role, "content": content}));
-            }
-            messages.push(serde_json::json!({"role": "user", "content": prompt}));
-
-            let body = serde_json::json!({
-                "model": model,
-                "messages": messages,
-                "stream": true,
-                "max_tokens": req.max_tokens,
-                "top_p": req.top_p,
-            });
+            // 与 build_body 同口径（model_override / reasoning_effort / max_completion_tokens 等）。
+            let body = self.build_body(&req, true);
 
             let response = match client.post(&url).headers(headers).json(&body).send().await {
                 Ok(r) => r,
@@ -625,8 +678,8 @@ mod tests {
         MiniMaxBackend::new(
             "test-key".to_string(),
             None,
-            "MiniMax-M3".to_string(),
-            "MiniMax-M2.7".to_string(),
+            DEFAULT_MODEL.to_string(),
+            DEFAULT_FLASH_MODEL.to_string(),
             30,
         )
         .unwrap()
@@ -651,6 +704,15 @@ mod tests {
             thinking: None,
             service_tier: None,
             reasoning_split: None,
+            safety_check: None,
+            history_rich: vec![],
+            web_tools: Default::default(),
+            title: false,
+            user_tag: None,
+            reminder: None,
+            response_schema: None,
+            strict_tools: false,
+            prefix_completion: false,
         }
     }
 
@@ -668,6 +730,22 @@ mod tests {
             !json.contains("max_tokens"),
             "M3 should NOT serialize max_tokens"
         );
+    }
+
+    #[test]
+    fn stream_body_uses_request_model_and_max_completion_tokens() {
+        let backend = make_backend();
+        let mut req = make_request("MiniMax-M3.1-Flash");
+        req.reasoning_effort = Some(crate::types::ReasoningEffort::High);
+        let json = serde_json::to_value(backend.build_body(&req, true)).unwrap();
+        assert_eq!(
+            json["model"], "MiniMax-M3.1-Flash",
+            "stream MUST honor model_override"
+        );
+        assert_eq!(json["stream"], true);
+        assert!(json.get("max_completion_tokens").is_some());
+        assert!(json.get("max_tokens").is_none());
+        assert_eq!(json["reasoning_effort"], "high");
     }
 
     #[test]
@@ -720,9 +798,14 @@ mod tests {
 
     #[test]
     fn verify_budget_passes_m3_min_token_validation() {
-        // 回归：trait 默认 verify ping 发 max_tokens=1，M3 >= 1024 前置校验
+        // 回归：trait 默认 verify ping 发 max_tokens=1，现代模型 >= 1024 前置校验
         // 在网络请求前即拒绝，测试连接结构性必败。verify 预算必须过校验。
-        for model in ["MiniMax-M3", "MiniMax-M2.7"] {
+        for model in [
+            "MiniMax-M3",
+            "MiniMax-M3.1-Flash",
+            "MiniMax-M4",
+            "MiniMax-M2.7",
+        ] {
             let budget = MiniMaxBackend::verify_max_tokens(model);
             assert!(
                 MiniMaxBackend::validate_max_tokens(model, budget).is_ok(),
@@ -732,7 +815,44 @@ mod tests {
         assert_eq!(
             MiniMaxBackend::verify_max_tokens("MiniMax-M2.7"),
             1,
-            "non-M3 verify stays 1-token probe"
+            "legacy verify stays 1-token probe"
         );
+    }
+
+    /// M4 / M3.1-Flash（2026-12 现行旗舰 / Flash 档）：
+    /// max_completion_tokens、reasoning_effort 透传、thinking 仅 adaptive（disabled 丢弃）、
+    /// 固定采样参数（temperature/top_p）不发送。
+    #[test]
+    fn m4_and_m31_flash_request_contract() {
+        let backend = make_backend();
+        for model in ["MiniMax-M4", "MiniMax-M3.1-Flash"] {
+            let mut req = make_request(model);
+            req.reasoning_effort = Some(crate::types::ReasoningEffort::XHigh);
+            req.thinking = Some("disabled".to_string());
+            let json = serde_json::to_value(backend.build_body(&req, false)).unwrap();
+            assert_eq!(json["model"], model);
+            assert!(json.get("max_completion_tokens").is_some(), "{model}");
+            assert!(json.get("max_tokens").is_none(), "{model}");
+            assert_eq!(json["reasoning_effort"], "xhigh", "{model}");
+            assert!(
+                json.get("thinking").is_none(),
+                "{model}: disabled thinking 会触发上游 2013，MUST 丢弃"
+            );
+            assert!(json.get("temperature").is_none(), "{model}: 固定值不发送");
+            assert!(json.get("top_p").is_none(), "{model}: 固定值不发送");
+            assert!(json.get("service_tier").is_none(), "{model}: 不支持");
+        }
+    }
+
+    /// M3（旧旗舰）thinking 仍可 disabled，service_tier 仍透传。
+    #[test]
+    fn m3_preserves_disabled_thinking_and_service_tier() {
+        let backend = make_backend();
+        let mut req = make_request("MiniMax-M3");
+        req.thinking = Some("disabled".to_string());
+        req.service_tier = Some("priority".to_string());
+        let json = serde_json::to_value(backend.build_body(&req, false)).unwrap();
+        assert_eq!(json["thinking"]["type"], "disabled");
+        assert_eq!(json["service_tier"], "priority");
     }
 }

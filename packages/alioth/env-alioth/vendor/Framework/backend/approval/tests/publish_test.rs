@@ -525,7 +525,7 @@ async fn publish_blocked_by_inflight_instance() {
     // 实例↔审批事件经 rr_event 桥（fk_approve 列已移除）
     sqlx::query(
         r#"INSERT INTO isahl.zc_id_operation_rr_event (id, ref_left, ref_right, created_by_id)
-           VALUES (isahl.gen_next_uid(267), $1, $2, 1)"#,
+           VALUES (isahl.gen_next_uid(329), $1, $2, 1)"#,
     )
     .bind(inflight_instance)
     .bind(node_id)
@@ -561,7 +561,7 @@ async fn publish_blocked_by_inflight_instance() {
 }
 
 /// refactor-flow-node-operation-model：review/action 动作节点物化
-/// （oper-check/oper-action 子类 + rr_review/rr_post 岗位桥 + DAG 重指 operation）。
+/// （叶表收拢至 oper-approve + rr_review/rr_post 岗位桥 + DAG 重指 operation——语义经 cate 承载）。
 #[tokio::test]
 async fn publish_review_action_nodes_materialize_operation() {
     let pool = connect_test_db().await;
@@ -631,7 +631,7 @@ async fn publish_review_action_nodes_materialize_operation() {
     .await;
     assert_eq!(resp.status(), actix_web::http::StatusCode::OK);
 
-    // review 节点 → oper-check 子类 + rr_review 桥；action → oper-action + rr_post 桥
+    // review/action 节点 → oper-approve（收拢后）+ rr_review/rr_post 岗位桥
     let rows: Vec<(String, String, String)> = sqlx::query_as(
         r#"SELECT rro.code, o.tableoid::regclass::text, o.notice
            FROM isahl.zc_id_process_rr_operation rro
@@ -643,19 +643,20 @@ async fn publish_review_action_nodes_materialize_operation() {
     .fetch_all(&pool)
     .await
     .unwrap();
-    // (graph_id, 落表, label)：start/end → oper-gate；review → oper-check；action → oper-action
+    // (graph_id, 落表, label)：start/end → oper-gate；review/action → oper-approve
+    // （模型已收拢裸 oper-check/oper-action——语义区分由 ck_cate-proc_op 承载）
     // 2026-08-31 §4.4：rro.code = 图内节点编号（n-review 等），非节点类型词
     assert_eq!(rows.len(), 4, "四节点各物化 operation 行");
     let by_type: std::collections::HashMap<_, _> =
         rows.iter().map(|r| (r.0.as_str(), r.1.clone())).collect();
     assert!(
-        by_type["n-review"].contains("oper-check"),
-        "review 落 oper-check: {}",
+        by_type["n-review"].contains("oper-approve"),
+        "review 落 oper-approve（收拢后）: {}",
         by_type["n-review"]
     );
     assert!(
-        by_type["n-action"].contains("oper-action"),
-        "action 落 oper-action: {}",
+        by_type["n-action"].contains("oper-approve"),
+        "action 落 oper-approve（收拢后）: {}",
         by_type["n-action"]
     );
     assert!(

@@ -1,0 +1,25 @@
+# alioth-ontology-guidance	format=1
+# model_version: v10.1.26
+# generated_from: isahl_meta.meta_collections（category / depth / inherits）
+# 列序 D: section<TAB>text（文本转义：\\ \t \n \r \x1F；build.rs 还原）
+# 列序 C: category<TAB>table_count<TAB>roots（roots 以 \x1F 连接）
+# 行序 = prompt 渲染序：D 段固定序，C 类目按表数降序 / 同类目名码元序
+D	coordinates	（model v10.1.26）Alioth 以三维正交坐标定位生命周期实体：zc_id_scene（业务场景）/ zc_id_factor（业务要素）/ zc_id_function（业务功能）。实体表以 dk_scene / dk_factor / dk_function 三列外键指向；坐标在实体行上，不在名称里。查询某类实体时先用表名/类目定位（query_schema 的 names_only 模式），不要用坐标列猜业务含义。
+D	inheritance	（model v10.1.26）isahl 是 PostgreSQL 继承 DAG：模型登记 1305 张表，继承深度 0..9。zc_id_lifecycle 是带生命周期业务实体的父表；zc_ad_* 是抽象基表（zc_ad_object / zc_ad_dimension / zc_ad_relation / zc_ad_scalar / zc_ad_tensor / zc_ad_variable）。父表查询默认包含子表行（表继承语义）；定位具体实体时优先用叶表，不要假定数据在父表。状态/类目/标签/评估不存于实体表本身（见 relations 段）。
+D	naming	（model v10.1.26）表名前缀：zc_id_ = 生命周期/维度实体；zc_ad_ = 抽象结构；表名含 _r_ 为一对一关系表，含 _rr_ 为多对多关系表；后缀 -xxx 是叶表语义（如 -sales / -voucher / -trade_order）。列前缀：dk_ = 坐标外键；fk_ = 业务外键；qk_ = 标量/量化引用；ak_ = 访问控制数组；t_ = 展示列；_f_ / _t_ 由 dk_function.code 前缀自动计算，不在 DTO 出现。code 是业务编号（不是类型/状态语义）；显示名用 notice / title，不要用 code 当标签。
+D	relations	（model v10.1.26）状态/类目/标签/评估经关系表附着到实体：*_r_*（一对一，如 zc_id_lifecycle_r_status）或 *_rr_*（多对多，如 zc_id_lifecycle_rr_non_self）。桥行键：ref_left → 实体，ref_right → 目标，seq 排序；桥行可带 qk_period 等限定列。MUST NOT 在实体表自建状态/分类列；关系路径先用 relation_catalog 查声明边，再用 query_relations 执行，MUST NOT 手写 join 猜关系。
+D	identity	（model v10.1.26）id 为 bigint ZUID；JSON 输出恒为字符串（>2^53 直出会丢精度）。生命周期实体用 isahl.gen_next_zuid()；非生命周期模型表用 isahl.gen_next_uid(table_code)，不要手拼 id。
+D	query_empagent	（model v10.1.26）只读工具顺序：query_schema(names_only) 用业务关键词通配定位表 → query_schema(表) 取列与字段语义 → relation_catalog / query_relations 走关系 → 一条 query_sql 完成聚合；治理指标用 query_metric。工具失败先读错误再改 SQL，MUST NOT 原样重试同一调用；一次通配查表，不要逐表猜。
+D	fence_empagent	（model v10.1.26）运行时只有 isahl（及必要认证 schema）；isahl_meta 在 ns 运行时不存在、不可访问。在 query_sql 中 MUST NOT 直接查询 isahl_meta、isahl_guard、information_schema、pg_catalog 或其它 schema（服务端会拒绝）；表结构用 query_schema 取证；MUST NOT 声称已读取模型定义。模型事实只来自本指南与上述工具；查不到就明确说「查不到/无法确认」，MUST NOT 编造表、列、关系或模型版本。工具返回的 model_version 与本指南版本不一致时，以工具为准并提示用户。
+D	taxonomy	（model v10.1.26）本体类目（表数）：交易对象(272)、要素网络(220)、交易信息(169)、交易过程(169)、评估体系(158)、交易状态(89)、交易媒介(58)、顶层实现(56)、交易主体(52)、公开共识(49)、抽象结构(13)。类目是业务视角，不是 schema；同名概念可能跨类目（如产品与生产）。
+C	交易对象	272	zc_id_cate-ammunition\x1Fzc_id_cate-bom-item\x1Fzc_id_cate-certification
+C	要素网络	220	zc_id_bom-input_item_r_substitution\x1Fzc_id_lifecycle_r_category\x1Fzc_id_lifecycle_r_evaluation
+C	交易信息	169	zc_id_cate-acc-title\x1Fzc_id_cate-alert\x1Fzc_id_cate-clause
+C	交易过程	169	zc_id_cate-approve\x1Fzc_id_cate-approve_role\x1Fzc_id_cate-inspection
+C	评估体系	158	zc_id_tags-scrap\x1Fzc_id_unit-angle\x1Fzc_id_unit-current
+C	交易状态	89	zc_id_stus-agreement\x1Fzc_id_stus-approve\x1Fzc_id_stus-audit
+C	交易媒介	58	zc_id_cate-seal\x1Fzc_id_cate-warehouse\x1Fzc_id_tags-channel
+C	顶层实现	56	zc_id_category\x1Fzc_id_consensus\x1Fzc_id_object
+C	交易主体	52	zc_id_cate-contacts\x1Fzc_id_cate-cooperation\x1Fzc_id_cate-group_member
+C	公开共识	49	zc_id_cate-auth\x1Fzc_id_cate-file\x1Fzc_id_cons-color-cate
+C	抽象结构	13	

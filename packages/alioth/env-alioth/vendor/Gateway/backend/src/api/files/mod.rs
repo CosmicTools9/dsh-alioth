@@ -43,6 +43,8 @@ pub struct FilesState {
 struct StorageConfigRow {
     id: i64,
     settings: Option<Value>,
+    // 凭证字段只被 S3 兼容分支读取；未启用 `s3` 的构建里该字段无读者。
+    #[cfg_attr(not(feature = "s3"), allow(dead_code))]
     enc_fields: Option<Value>,
 }
 
@@ -97,10 +99,11 @@ impl FilesState {
             }
         }
 
-        // 兜底：无可用 storage 配置 → 本地磁盘（seed 保证存在，此处防御；
-        // 固定默认路径，配置唯一真相源为 isahl 表，不读环境变量）
+        // 兜底：无可用 storage 配置 → 本地磁盘（seed 保证存在，此处防御；根解析单源 =
+        // framework_file_manager::resolve_local_root：部署包锚 DEPLOY_PATH 下的缺省根，
+        // 锚缺失方回落相对 CWD；MUST NOT 读存储配置类环境变量）
         let file_manager = if backends.is_empty() {
-            FileManager::local_only("./data/local-files", "/files")
+            FileManager::local_only(framework_file_manager::resolve_local_root(None), "/files")
         } else {
             FileManager::new(default_scheme.unwrap_or_else(|| "local".into()), backends)
         };
@@ -137,6 +140,7 @@ async fn folder_path_for(pool: &PgPool, config_id: i64) -> Option<String> {
 /// 默认/endpoint 模板（`{region}` 占位；None = endpoint 必填）。
 /// 全部经 S3 兼容协议适配（阿里云 OSS / 腾讯 COS / 华为 OBS / MinIO 均提供
 /// S3 兼容端点，SigV4 通用签名，零厂商 SDK 依赖）。
+#[cfg_attr(not(feature = "s3"), allow(dead_code))]
 struct ProviderSpec {
     scheme: &'static str,
     default_region: &'static str,
@@ -144,6 +148,7 @@ struct ProviderSpec {
     endpoint_template: Option<&'static str>,
 }
 
+#[cfg_attr(not(feature = "s3"), allow(dead_code))]
 fn provider_defaults(provider: &str) -> Option<ProviderSpec> {
     match provider {
         "s3" => Some(ProviderSpec {
@@ -183,6 +188,7 @@ fn provider_defaults(provider: &str) -> Option<ProviderSpec> {
 
 /// endpoint 解析：显式 settings.endpoint 优先；缺省按 provider 模板从 region 推导
 /// （region 缺省 → provider 默认）；无模板且未配置 → 诚实报错。
+#[cfg_attr(not(feature = "s3"), allow(dead_code))]
 fn resolve_endpoint(spec: &ProviderSpec, settings: &serde_json::Value) -> Result<String, String> {
     if let Some(e) = settings
         .get("endpoint")
@@ -220,69 +226,81 @@ async fn build_backend(
     let settings = row.settings.as_ref().ok_or("settings 缺失")?;
     match provider {
         "local" => {
-            // 配置级文件夹路径优先（stor-plc-path），回退 settings.base_path /
-            // 固定默认路径（配置唯一真相源为 isahl 表，不读环境变量）
-            let base_path = folder_path_for(pool, row.id)
-                .await
-                .or_else(|| {
-                    settings
-                        .get("base_path")
-                        .and_then(|v| v.as_str())
-                        .map(String::from)
-                })
-                .unwrap_or_else(|| "./data/local-files".into());
+            // 配置级文件夹路径优先（stor-plc-path），回退 settings.base_path；两者皆无 ⇒
+            // **部署包锚**（`DEPLOY_PATH`）下的缺省根。根解析**单一实现** =
+            // `framework_file_manager::resolve_local_root`：绝对配置原样、相对配置以锚为基
+            // ⇒ 与进程 CWD 无关（锚缺失方回落相对 CWD）。配置唯一真相源仍是 isahl 表
+            // （MUST NOT 读 FILE_STORAGE_BACKEND / S3_* / LOCAL_FILE_STORAGE_ROOT）。
+            let cfg_root = folder_path_for(pool, row.id).await.or_else(|| {
+                settings
+                    .get("base_path")
+                    .and_then(|v| v.as_str())
+                    .map(String::from)
+            });
+            let base_path = framework_file_manager::resolve_local_root(cfg_root.as_deref());
             let backend = framework_file_manager::backend::LocalBackend::new(base_path, "/files");
             Ok(("local".into(), Arc::new(backend)))
         }
         _ => {
-            let spec = provider_defaults(provider)
-                .ok_or_else(|| format!("未知 storage provider: {provider}"))?;
-            let enc = row.enc_fields.as_ref().ok_or("enc_fields 缺失")?;
-            // aliyun_oss：access_key_id/access_key_secret → access_key/secret_key
-            let access_key = enc
-                .get("access_key")
-                .or_else(|| enc.get("access_key_id"))
-                .and_then(|v| v.as_str())
-                .ok_or("access_key 缺失")?
-                .to_string();
-            let secret_key = enc
-                .get("secret_key")
-                .or_else(|| enc.get("access_key_secret"))
-                .and_then(|v| v.as_str())
-                .ok_or("secret_key 缺失")?
-                .to_string();
-            // 凭证已由解析点（list_active 注入 decrypt_prefixed）解密，此处直接用明文
-            let region = settings
-                .get("region")
-                .and_then(|v| v.as_str())
-                .unwrap_or(spec.default_region)
-                .to_string();
-            let endpoint = resolve_endpoint(&spec, settings)?;
-            // settings.force_path_style 显式覆盖 provider 默认（minio 默认 true）
-            let force_path_style = settings
-                .get("force_path_style")
-                .and_then(|v| v.as_bool())
-                .unwrap_or(spec.default_path_style);
-            let s3_cfg = framework_file_manager::backend::S3Config {
-                endpoint,
-                region,
-                bucket: settings
-                    .get("bucket")
+            #[cfg(feature = "s3")]
+            {
+                let spec = provider_defaults(provider)
+                    .ok_or_else(|| format!("未知 storage provider: {provider}"))?;
+                let enc = row.enc_fields.as_ref().ok_or("enc_fields 缺失")?;
+                // aliyun_oss：access_key_id/access_key_secret → access_key/secret_key
+                let access_key = enc
+                    .get("access_key")
+                    .or_else(|| enc.get("access_key_id"))
                     .and_then(|v| v.as_str())
-                    .ok_or("bucket 缺失")?
-                    .to_string(),
-                access_key,
-                secret_key,
-                cdn_domain: settings
-                    .get("cdn_domain")
+                    .ok_or("access_key 缺失")?
+                    .to_string();
+                let secret_key = enc
+                    .get("secret_key")
+                    .or_else(|| enc.get("access_key_secret"))
                     .and_then(|v| v.as_str())
-                    .map(String::from),
-                force_path_style,
-            };
-            let backend = framework_file_manager::backend::S3Backend::new(&s3_cfg)
-                .await
-                .map_err(|e| format!("S3Backend 构造失败: {e}"))?;
-            Ok((spec.scheme.into(), Arc::new(backend)))
+                    .ok_or("secret_key 缺失")?
+                    .to_string();
+                // 凭证已由解析点（list_active 注入 decrypt_prefixed）解密，此处直接用明文
+                let region = settings
+                    .get("region")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or(spec.default_region)
+                    .to_string();
+                let endpoint = resolve_endpoint(&spec, settings)?;
+                // settings.force_path_style 显式覆盖 provider 默认（minio 默认 true）
+                let force_path_style = settings
+                    .get("force_path_style")
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(spec.default_path_style);
+                let s3_cfg = framework_file_manager::backend::S3Config {
+                    endpoint,
+                    region,
+                    bucket: settings
+                        .get("bucket")
+                        .and_then(|v| v.as_str())
+                        .ok_or("bucket 缺失")?
+                        .to_string(),
+                    access_key,
+                    secret_key,
+                    cdn_domain: settings
+                        .get("cdn_domain")
+                        .and_then(|v| v.as_str())
+                        .map(String::from),
+                    force_path_style,
+                };
+                let backend = framework_file_manager::backend::S3Backend::new(&s3_cfg)
+                    .await
+                    .map_err(|e| format!("S3Backend 构造失败: {e}"))?;
+                Ok((spec.scheme.into(), Arc::new(backend)))
+            }
+
+            #[cfg(not(feature = "s3"))]
+            {
+                let _ = (row, pool);
+                Err(format!(
+                    "storage provider `{provider}` 需要 S3 兼容后端，但本构建未启用 `s3` feature（部署构建 scripts/build-ns.sh 打开）"
+                ))
+            }
         }
     }
 }

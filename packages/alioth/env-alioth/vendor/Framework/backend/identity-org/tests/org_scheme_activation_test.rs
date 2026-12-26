@@ -16,15 +16,7 @@
 use sqlx::PgPool;
 
 async fn test_pool() -> PgPool {
-    let url = std::env::var("DATABASE_URL")
-        .unwrap_or_else(|_| "postgres://isahl@localhost:5432/aliothstudio_test".to_string());
-    let pool = PgPool::connect(&url).await.expect("connect test db");
-    let db: String = sqlx::query_scalar("SELECT current_database()")
-        .fetch_one(&pool)
-        .await
-        .expect("current_database");
-    assert!(db.contains("_test"), "REFUSED: non-test db {db}");
-    pool
+    common::testing::connect_test_db().await
 }
 
 fn tid(base: i64) -> i64 {
@@ -137,5 +129,64 @@ async fn activate_scheme_supersedes_old_and_derives_idempotently() {
     assert_eq!(
         before, after,
         "同 (category, name) 条目复用既有范例/实例——差分派生零重复"
+    );
+}
+
+/// GET /org-scheme 列表（IF-BK-06）：活行分页信封 `{items, total, page, page_size}`，
+/// id 倒序，软删行排除。
+#[tokio::test]
+async fn list_schemes_returns_paginated_live_rows() {
+    let pool = test_pool().await;
+    identity_org::org_scheme::ensure_org_design_scheme(&pool)
+        .await
+        .expect("同源建表");
+
+    let s1 = insert_draft_scheme(&pool, &format!("z-test-list-1-{}", tid(1)), "列表一").await;
+    let s2 = insert_draft_scheme(&pool, &format!("z-test-list-2-{}", tid(2)), "列表二").await;
+    let dead = insert_draft_scheme(&pool, &format!("z-test-list-d-{}", tid(3)), "列表删").await;
+    sqlx::query("UPDATE isahl_auth.org_design_scheme SET deleted_at = NOW() WHERE id = $1")
+        .bind(dead)
+        .execute(&pool)
+        .await
+        .expect("soft delete scheme");
+
+    let page = identity_org::org_scheme::list_schemes(&pool, 1, 100)
+        .await
+        .expect("list schemes");
+    let items = page["items"].as_array().expect("items array");
+    let ids: Vec<i64> = items
+        .iter()
+        .map(|it| {
+            it["id"]
+                .as_str()
+                .expect("zu id string")
+                .parse::<i64>()
+                .expect("parse id")
+        })
+        .collect();
+    let expected_total: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM isahl_auth.org_design_scheme WHERE deleted_at IS NULL",
+    )
+    .fetch_one(&pool)
+    .await
+    .expect("count schemes");
+
+    assert_eq!(page["total"].as_i64(), Some(expected_total));
+    assert_eq!(page["page"].as_i64(), Some(1));
+    assert_eq!(page["page_size"].as_i64(), Some(100));
+    assert!(
+        ids.contains(&s1) && ids.contains(&s2),
+        "新建 draft 出现在列表"
+    );
+    assert!(!ids.contains(&dead), "软删方案不出现");
+    let mut sorted = ids.clone();
+    sorted.sort_unstable_by(|a, b| b.cmp(a));
+    assert_eq!(ids, sorted, "列表按 id 倒序");
+    assert!(
+        page["items"][0]
+            .get("state")
+            .and_then(|v| v.as_str())
+            .is_some(),
+        "列表项为 SchemeOut 形态（含 state 等字段）"
     );
 }

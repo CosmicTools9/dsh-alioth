@@ -864,18 +864,15 @@ async fn tdd_gw_017_noauth_path_fully_public() {
 
 /// TDD-GW-018: 非白名单路径仍受 NGAC PDP 约束
 ///
-/// Given:  /api/protected 不在白名单中且未配置 PDP
+/// Given:  /api/protected 不在白名单中且**已配置 PDP**（不可达端点；dev 逃生门
+///         开关已退役——PDP 存在即必须过判定，fail-close 为唯一口径）
 /// When:   携带有效 JWT 请求
-/// Then:   返回 403 Forbidden（PDP 默认拒绝）
+/// Then:   返回 403 Forbidden（PDP 不可用即拒；standalone 放行仅属无 PDP 形态）
 #[actix_web::test]
 async fn tdd_gw_018_non_public_path_still_enforces_ngac() {
     use alioth_gateway::pep::NgacEnforcer;
     use jsonwebtoken::{encode, Algorithm, EncodingKey, Header};
     use std::collections::HashSet;
-
-    // 固定 fail-close：dev 环境 .mise.toml 默认 NGAC_FAIL_OPEN=true（fail-open
-    // 跳过 PDP），会使本用例返回 200 而断言失败。pin 后与运行环境解耦。
-    std::env::set_var("NGAC_FAIL_OPEN", "false");
 
     #[derive(serde::Serialize)]
     struct TestClaims {
@@ -919,7 +916,10 @@ async fn tdd_gw_018_non_public_path_still_enforces_ngac() {
 
     let app = test::init_service(
         App::new()
-            .wrap(NgacEnforcer::new_without_pool().with_public_noauth_paths(public_paths))
+            .wrap(
+                NgacEnforcer::new_without_pool_with_pdp("http://127.0.0.1:1")
+                    .with_public_noauth_paths(public_paths),
+            )
             .route("/api/global/overview", web::get().to(protected))
             .route("/api/protected", web::get().to(protected)),
     )
@@ -938,6 +938,10 @@ async fn tdd_gw_018_non_public_path_still_enforces_ngac() {
     assert_ne!(
         status, 401,
         "Non-public path with valid JWT should not be rejected as unauthorized"
+    );
+    assert_eq!(
+        status, 403,
+        "已配置 PDP（不可达）⇒ 非白名单路径 MUST fail-close 403（PDP 不可用即拒）"
     );
 }
 
@@ -977,9 +981,6 @@ fn pep_test_token(sub: &str) -> String {
 #[actix_web::test]
 async fn tdd_gw_019_inbound_security_headers_stripped_and_wildcard_injected() {
     use alioth_gateway::pep::NgacEnforcer;
-
-    // pin FAIL_OPEN：无 PDP 客户端时放行路径（standalone 语义），与运行环境解耦
-    std::env::set_var("NGAC_FAIL_OPEN", "true");
 
     async fn echo_headers(req: actix_web::HttpRequest) -> HttpResponse {
         let visible = req
@@ -1024,13 +1025,14 @@ async fn tdd_gw_019_inbound_security_headers_stripped_and_wildcard_injected() {
     );
 }
 
-/// TDD-GW-020: NGAC_FAIL_OPEN=true 分支同样注入全量列授权
+/// TDD-GW-020: standalone（无 PDP）形态同样注入全量列授权
 ///
-/// Given:  NGAC_FAIL_OPEN=true（dev/交付逃生门）
+/// Given:  standalone 形态（`new_without_pool` = 无 PDP 客户端；dev 逃生门开关
+///         已退役——无 PDP 即持有效 JWT 放行，为标准路径）
 /// When:   携带有效 JWT 请求受保护路径
 /// Then:   x-authorized-columns 被注入 `*`，伪造值被剥离
 #[actix_web::test]
-async fn tdd_gw_020_fail_open_injects_wildcard_columns() {
+async fn tdd_gw_020_standalone_injects_wildcard_columns() {
     use alioth_gateway::pep::NgacEnforcer;
 
     async fn echo_columns(req: actix_web::HttpRequest) -> HttpResponse {
@@ -1041,8 +1043,6 @@ async fn tdd_gw_020_fail_open_injects_wildcard_columns() {
             .unwrap_or_else(|| "<missing>".to_string());
         HttpResponse::Ok().json(json!({"x_authorized_columns": columns}))
     }
-
-    std::env::set_var("NGAC_FAIL_OPEN", "true");
 
     let app = test::init_service(
         App::new()
@@ -1061,44 +1061,54 @@ async fn tdd_gw_020_fail_open_injects_wildcard_columns() {
     let body: serde_json::Value = test::read_body_json(resp).await;
     assert_eq!(
         body["x_authorized_columns"], "*",
-        "FAIL_OPEN 模式必须注入显式 * 且剥离伪造值"
+        "standalone 无 PDP 形态必须注入显式 * 且剥离伪造值"
     );
 }
 
-/// TDD-GW-021: cache 命中后第二次请求仍注入权威列授权
+/// TDD-GW-021: 同一 JWT 连续两次请求，standalone（无 PDP）口径一致且列授权恒为权威值
 ///
-/// Given:  NGAC_FAIL_OPEN=false，无 PDP 客户端（new_without_pool → 500 拒绝）
-/// 无法直接驱动缓存命中；本用例改为验证独立路径：同一 JWT 两次请求，
-/// 无 PDP 时均被拒绝（fail-close），不产生漏注入放行。
+/// Given:  standalone 形态（`new_without_pool` = 无 PDP 客户端；NGAC_SPEC §4.3 持
+///         有效 JWT 即放行——env 开关退役后这是唯一无 PDP 语义）
+/// When:   同一 JWT 携带伪造 `x-authorized-columns` 连续两次请求
+/// Then:   两次均 200 且每次都被注入权威 `*`（伪造值不可达、两次口径一致无漂移）。
 /// 缓存命中注入逻辑由单元层 + G5 端到端复现验证覆盖。
 #[actix_web::test]
-async fn tdd_gw_021_no_pdp_fail_close_consistent() {
+async fn tdd_gw_021_no_pdp_standalone_consistent_wildcard_injection() {
     use alioth_gateway::pep::NgacEnforcer;
 
-    std::env::set_var("NGAC_FAIL_OPEN", "false");
-
-    async fn protected() -> HttpResponse {
-        HttpResponse::Ok().json(json!({"data": "secret"}))
+    async fn echo_columns(req: actix_web::HttpRequest) -> HttpResponse {
+        let columns = req
+            .headers()
+            .get("x-authorized-columns")
+            .map(|v| v.to_str().unwrap_or("").to_string())
+            .unwrap_or_else(|| "<missing>".to_string());
+        HttpResponse::Ok().json(json!({"x_authorized_columns": columns}))
     }
 
     let app = test::init_service(
         App::new()
             .wrap(NgacEnforcer::new_without_pool())
-            .route("/api/protected", web::get().to(protected)),
+            .route("/api/echo-columns", web::get().to(echo_columns)),
     )
     .await;
 
-    // 无 PDP 客户端且非 FAIL_OPEN → 两个分支都应 fail-close（500/403），不得 200
+    // standalone（无 PDP）：两次请求都应放行且注入权威 `*`——不得出现「首次未注入」漂移
     for _ in 0..2 {
         let req = test::TestRequest::get()
-            .uri("/api/protected")
+            .uri("/api/echo-columns")
             .insert_header(("Authorization", format!("Bearer {}", pep_test_token("21"))))
+            .insert_header(("x-authorized-columns", "forged"))
             .to_request();
         let resp = test::call_service(&app, req).await;
-        assert_ne!(
+        assert_eq!(
             resp.status().as_u16(),
             200,
-            "无 PDP 且 FAIL_OPEN=false 时不得放行"
+            "standalone（无 PDP）持有效 JWT MUST 放行"
+        );
+        let body: serde_json::Value = test::read_body_json(resp).await;
+        assert_eq!(
+            body["x_authorized_columns"], "*",
+            "standalone 恒注入权威 `*` 且剥离伪造值（两次请求一致）"
         );
     }
 }
@@ -1107,8 +1117,6 @@ async fn tdd_gw_021_no_pdp_fail_close_consistent() {
 #[actix_web::test]
 async fn tdd_gw_022_invalid_token_rejected_after_strip() {
     use alioth_gateway::pep::NgacEnforcer;
-
-    std::env::set_var("NGAC_FAIL_OPEN", "true");
 
     async fn protected() -> HttpResponse {
         HttpResponse::Ok().json(json!({"data": "secret"}))

@@ -41,6 +41,8 @@ import {
 import { join, resolve } from "path";
 
 import { UnreachableError, login, runTurn } from "./appagent-client";
+import { effectiveScore, VISUAL_PASS_SCORE } from "../lib/layout-signals";
+import { yaml } from "../lib/parsers";
 
 const SCHEMA = "appagent-build-eval/v1";
 /**
@@ -161,6 +163,8 @@ type CaseResult = {
     status: string;
     sessionId?: string;
     elapsedMs?: number;
+    /** 未驱动/降级原因（如 `prd-blocked` 的具体缺口） */
+    reason?: string;
   } | null;
 };
 type RunReport = {
@@ -176,17 +180,39 @@ type RunReport = {
 
 // ── YAML（yq → JSON）────────────────────────────────────────────────────────
 
+// YAML 唯一解析器 = lib/parsers::yaml（js-yaml;2026-10-11 收敛,此前经 yq 子进程）
 function loadYamlFile(path: string): unknown {
-  const result = spawnSync("yq", ["eval", "-o=json", path], {
-    encoding: "utf8",
-  });
-  if (result.status !== 0) {
-    throw new Error(`yq 解析失败 ${path}: ${(result.stderr || "").trim()}`);
-  }
-  return JSON.parse(result.stdout);
+  return yaml.load(readFileSync(path, "utf8"));
 }
 
 // ── 任务集校验（非法即拒绝执行，exit 2）─────────────────────────────────────
+
+/**
+ * `--build` 前置：实例已批准需求数（PRD 门禁的输入）。
+ *
+ * 需求 store = `Pre-Proc/{ns}/Apps/.{app}.requirements.json`（兄弟点文件，见
+ * `app-agent/src/requirements.rs`）。`--build` 会以 case.app 绑定会话；无 approved 时
+ * 构建工具入口会 fail-closed ⇒ 提前判 degraded，MUST NOT 烧一轮 LLM 再报错。
+ */
+function approvedRequirementCount(namespace: string, app: string): number {
+  const path = join(
+    ROOT,
+    "Pre-Proc",
+    namespace,
+    "Apps",
+    `.${app}.requirements.json`,
+  );
+  if (!existsSync(path)) return 0;
+  try {
+    const doc = JSON.parse(readFileSync(path, "utf8")) as {
+      requirements?: Array<{ status?: string }>;
+    };
+    return (doc.requirements ?? []).filter((r) => r.status === "approved")
+      .length;
+  } catch {
+    return 0;
+  }
+}
 
 function loadTaskSet(): TaskSet {
   if (!existsSync(CASES_PATH)) {
@@ -572,12 +598,20 @@ function dimVisual(c: Case): DimResult {
       evidence: path,
     };
   }
-  const pass = doc.verdict === "PASS";
+  // 判据 MUST 用当前评分模型（`effectiveScore` + `VISUAL_PASS_SCORE`），MUST NOT 只读报告自记的
+  // `verdict` 串：旧模型报告（基数 90）verdict 是 PASS，但按 98/100 线应判不通过。
+  // 口径分账：机械口径（smoke-test）按报告内测量重算；人工口径（manual）用自记值——两者都与
+  // 98 线比，detail MUST 写明用的哪一套（否则「人工给 92 判 fail」看起来像 bug）。
+  const eff = effectiveScore(doc as Record<string, unknown>);
+  const pass = eff.score !== null && eff.score >= VISUAL_PASS_SCORE;
+  const basisLabel = eff.rederived
+    ? `${eff.basis}（自记 ${String(eff.stored)}）`
+    : `人工口径自记值`;
   return {
     dimension: "visual",
     status: pass ? "pass" : "fail",
     score: pass ? 1 : 0,
-    detail: `${latest} verdict=${String(doc.verdict)} overall_score=${String(doc.overall_score)}`,
+    detail: `${latest} verdict=${String(doc.verdict)} overall_score=${String(doc.overall_score)} → 判定 ${String(eff.score)}/${VISUAL_PASS_SCORE}（${basisLabel}）`,
     evidence: path,
   };
 }
@@ -747,13 +781,30 @@ async function cmdRun(): Promise<number> {
   const results: CaseResult[] = [];
   for (const c of selected) {
     if (BUILD) {
+      // PRD 门禁前置（2026-10-17 审计）：无已批准需求时构建工具入口 fail-closed。
+      // 提前判 degraded，不烧一轮 LLM；MUST NOT 伪造「已驱动」。
+      const approved = approvedRequirementCount(c.namespace, c.app);
+      if (approved === 0) {
+        const r = scoreCase(c, rubric, taskSet.pending_evidence);
+        r.degraded = true;
+        r.build = {
+          mode: "dialog",
+          status: "prd-blocked",
+          reason: `Pre-Proc/${c.namespace}/Apps/.${c.app}.requirements.json 无 approved 需求（PRD 门禁会拒绝构建）；先在实例「需求」页提交需求（提交即准入）`,
+        };
+        results.push(r);
+        continue;
+      }
       try {
         const { sessionId, outcome } = await runTurn(
           await login(),
           c.namespace,
           `eval:${c.id}:${Date.now()}`,
           c.goal,
-          Number(process.env.EVAL_TURN_TIMEOUT_MS ?? 900_000),
+          // 等待面 MUST ≥ turn 墙钟预算 + 收尾汇报预算（默认 1800+120=1920s）：
+          // 低于它会先于 turn 自身超时
+          Number(process.env.EVAL_TURN_TIMEOUT_MS ?? 1_920_000),
+          c.app,
         );
         const r = scoreCase(c, rubric, taskSet.pending_evidence);
         r.build = {
@@ -843,15 +894,18 @@ async function cmdRun(): Promise<number> {
           schema: SCHEMA,
           reasons: results
             .filter((r) => r.degraded)
-            .flatMap((r) =>
-              r.dimensions
+            .flatMap((r) => [
+              ...(r.build?.reason
+                ? [`${r.id} → build: ${r.build.status} (${r.build.reason})`]
+                : []),
+              ...r.dimensions
                 .filter(
                   (d) => d.status !== "pass" && d.status !== "unavailable",
                 )
                 .map(
                   (d) => `${r.id} → ${d.dimension}: ${d.status} (${d.detail})`,
                 ),
-            ),
+            ]),
           unavailable: results.flatMap((r) =>
             r.dimensions
               .filter((d) => d.status === "unavailable")

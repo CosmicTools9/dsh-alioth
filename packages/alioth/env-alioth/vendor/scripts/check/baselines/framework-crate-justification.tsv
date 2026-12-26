@@ -1,0 +1,14 @@
+# Framework/backend 模型数据链路基础设施**登记表**（ADR D-044 修订 / 用户裁决 2026-10-02）
+# 语义：本表 = 「两类闭包皆不达、但合法驻留 Framework」的 crate 集合——合法依据 = 用户裁决
+#   「Framework 中提供全部 Alioth 模型数据链路基础设施；各 NS 后端全部为 Framework-data-api 的组合薄壳」。
+# 门禁：bun scripts/check/check-framework-crate-justification.ts --fail（Check-All T1）
+# 规则：新增未登记 ⇒ 违规；登记项已移位/已删 ⇒ 登记过期 ⇒ 违规。**只减可自证，只增需裁决**。
+# 生成：2026-10-02（证据 = 逐 crate Cargo.toml path 依赖闭包 + ns 服务 Cargo.toml 消费面）
+after-sales-writer	模型数据链路基础设施（WZ：contract / transport-operations 消费）；裁决 2026-10-02
+authority	模型数据链路基础设施（NGAC/权限判定语义；AVIC/Alioth/CT/WZ 消费）；裁决 2026-10-02
+demand	模型数据链路基础设施（需求管理数据链路 zc_id_event；Alioth / Cosmic-Tools 服务壳消费，原两侧各持一份逐字相同实现）；裁决 2026-10-04（change extract-ns-service-kernels-demand-openapi）
+dict	模型数据链路基础设施（字典/维度数据链路；AVIC/Alioth/WZ 的 isahl-db 消费）；裁决 2026-10-02
+inventory	模型数据链路基础设施（库存数据链路；Alioth/inventory-balance、Cosmic-Tools/inventory_balance 消费）；裁决 2026-10-02
+measurement	模型数据链路基础设施（计量/单位数据链路；Alioth/measurement、WZ/measurement 消费）；裁决 2026-10-02
+openapi	模型数据链路基础设施（OpenAPI 数据服务产品链路 zc_id_prot-openapi_config / zc_id_prod-openapi-*；Alioth / WZ 服务壳消费，原两侧实现除文档头一行外逐字相同）；裁决 2026-10-04（change extract-ns-service-kernels-demand-openapi）
+audit-writer	模型数据链路基础设施（业务审计域 zc_id_audit 写链共享事务；WZ accounts-payable/receivable 消费；after-sales-writer 同款模式；change wire-business-audit-domain D1/D2）；裁决 2026-11-06

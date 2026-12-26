@@ -8,9 +8,12 @@
 //!   执行实例写 `zc_id_oper-planing`（同 oper-approve 写入范式）。
 //! - 调度状态内存态（重启丢失可接受——计划定义持久，丢失触发由下次到点补偿或幂等兜底）。
 //! - 执行以 SYSTEM_USER_ID 系统身份，写实例前经 NGAC 授权（对齐 sla_timeout 先例）。
-//! - 幂等：同分钟不重复触发；业务副作用由各 handler 自行幂等（code 唯一/事务+行锁）。
+//! - 幂等：抢到 plan advisory lock 后以确定性 code `plan-exec-{plan_id}-{epoch_minute}`
+//!   在 `zc_id_oper-planing` 持久认领（部分唯一索引强制），同分钟不重复认领/触发；
+//!   业务副作用仍由各 handler 自行幂等。失败/未注册 handler 都回填同一条执行记录。
 //! - 多副本安全：触发前以 `pg_try_advisory_lock`（key 由 plan_code 派生）抢占执行权，
 //!   未抢到即跳过本轮（scheduler-infra :: 调度执行多副本安全）。
+//! - 边界：仅承诺认领/记录层 exactly-once 记录语义，不承诺任意 handler 副作用或崩溃活性。
 
 mod cron;
 pub mod mv_refresh;
@@ -24,6 +27,7 @@ use async_trait::async_trait;
 use chrono::Utc;
 use sqlx::PgPool;
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use tokio::sync::RwLock;
 
@@ -110,25 +114,58 @@ impl PlanExecutionLock {
         }
     }
 
-    /// 显式释放锁并归还连接；unlock 失败仅 warn（连接关闭/重建时会话锁由 PG 自动回收）
+    /// 显式释放锁并归还连接
+    ///
+    /// `pg_advisory_unlock` 返回 `false`（本会话并未持有该锁）或 SQL 错误（连接状态未知）时，
+    /// 连接可能仍带会话级 advisory lock——MUST 关闭物理连接后再丢弃，由 PG 随会话终结回收锁，
+    /// MUST NOT 把可能带锁的连接归还连接池。
     async fn unlock(mut self) {
-        if let Err(e) = sqlx::query("SELECT pg_advisory_unlock($1, $2)")
+        match sqlx::query_scalar::<_, bool>("SELECT pg_advisory_unlock($1, $2)")
             .bind(ADVISORY_NS)
             .bind(self.key)
-            .execute(&mut *self.conn)
+            .fetch_one(&mut *self.conn)
             .await
         {
-            log::warn!("[scheduler] advisory unlock 失败（会话终结时锁自动释放）: {e}");
+            Ok(true) => { /* 锁已释放，连接随 self drop 归还池 */ }
+            Ok(false) => {
+                log::error!(
+                    "[scheduler] advisory unlock 返回 false（连接可能未持有锁或锁已丢失），关闭物理连接以防带锁回池: key={}",
+                    self.key
+                );
+                if let Err(e) = self.conn.close().await {
+                    log::warn!(
+                        "[scheduler] 关闭解锁异常连接失败（连接仍被丢弃，PG 随会话终结回收锁）: {e}"
+                    );
+                }
+            }
+            Err(e) => {
+                log::error!(
+                    "[scheduler] advisory unlock SQL 失败（关闭物理连接以防带锁回池）: key={}, err={e}",
+                    self.key
+                );
+                if let Err(close_err) = self.conn.close().await {
+                    log::warn!(
+                        "[scheduler] 关闭解锁异常连接失败（连接仍被丢弃，PG 随会话终结回收锁）: {close_err}"
+                    );
+                }
+            }
         }
     }
 }
+
+/// 进程内认领索引 ensure 串行化锁（避免同进程多实例并发跑 ensure）
+static CLAIM_INDEX_ENSURE_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 /// 通用调度服务
 pub struct SchedulerService {
     pool: PgPool,
     handlers: RwLock<HashMap<String, Arc<dyn ScheduledHandler>>>,
-    /// 上次触发分钟（幂等防重复：key=plan id，value=epoch 分钟）
+    /// 已持久认领分钟的进程内缓存（key=plan id，value=epoch 分钟）。
+    /// 仅在持久认领成功或确认冲突后写入；MUST NOT 先于持久认领写入/吞分钟，
+    /// 权威防重源 = `zc_id_oper-planing` 上的调度认领部分唯一索引。
     last_trigger_minute: RwLock<HashMap<i64, i64>>,
+    /// 分钟认领唯一索引已确认有效（进程内 once；失败不置位，下轮重试）
+    claim_index_ready: AtomicBool,
 }
 
 impl SchedulerService {
@@ -137,6 +174,7 @@ impl SchedulerService {
             pool,
             handlers: RwLock::new(HashMap::new()),
             last_trigger_minute: RwLock::new(HashMap::new()),
+            claim_index_ready: AtomicBool::new(false),
         }
     }
 
@@ -182,6 +220,9 @@ impl SchedulerService {
 
     /// 单轮扫描：查 cron 到点计划并触发
     pub async fn scan_once(&self) -> Result<(), SchedulerError> {
+        // 认领唯一索引是持久防重的硬前提：ensure 失败即 fail-closed（不运行任何 handler）
+        self.ensure_claim_index().await?;
+
         let plans: Vec<PlanRow> = sqlx::query_as(
             r#"
             SELECT id, code, cron::text AS cron
@@ -209,16 +250,8 @@ impl SchedulerService {
             if !schedule.matches(now.timestamp()) {
                 continue;
             }
-            // 幂等：同分钟不重复触发
-            {
-                let mut last = self.last_trigger_minute.write().await;
-                if last.get(&plan.id) == Some(&now_minute) {
-                    continue;
-                }
-                last.insert(plan.id, now_minute);
-            }
 
-            // 多副本安全：advisory lock 抢占执行权（进程内幂等 MUST NOT 作为唯一防重）
+            // 多副本安全：先抢 plan advisory lock，再持久认领分钟
             let lock = match PlanExecutionLock::try_acquire(&self.pool, &plan.code).await {
                 Ok(Some(l)) => l,
                 Ok(None) => continue, // 其他副本执行中，跳过本轮
@@ -232,65 +265,142 @@ impl SchedulerService {
                 }
             };
 
-            // 找 handler
-            let handler = {
-                let handlers = self.handlers.read().await;
-                handlers.get(&plan.code).cloned()
-            };
-            let ctx = SchedulerContext {
-                pool: self.pool.clone(),
-                plan_id: plan.id,
-                plan_code: plan.code.clone(),
-            };
-            let Some(handler) = handler else {
-                // 无注册 handler 的计划（如日程重复 cron）：仍写执行实例记录到点执行，
-                // 供业务查询（日程重复历史/审计）；不再 warn（个人日程无 handler 属常态）。
-                log::info!(
-                    "[scheduler] plan {} cron 到点（无业务 handler，写执行实例）",
-                    plan.code
-                );
-                let result = SchedulerResult {
-                    summary: "cron 到点（无业务 handler，仅记录执行）".to_string(),
-                    processed: 0,
-                };
-                if let Err(e) = self.record_execution(&ctx, &result).await {
-                    log::error!("[scheduler] plan {} 执行实例写入失败: {}", plan.code, e);
-                }
-                lock.unlock().await;
-                continue;
-            };
-
-            match handler.run(&ctx).await {
-                Ok(result) => {
-                    if let Err(e) = self.record_execution(&ctx, &result).await {
-                        log::error!("[scheduler] plan {} 执行实例写入失败: {}", plan.code, e);
-                    }
-                }
-                Err(e) => {
-                    log::error!("[scheduler] plan {} handler 执行失败: {}", plan.code, e);
-                }
-            }
+            let outcome = self.process_locked_plan(&plan, now_minute).await;
+            // 无论成功/失败/跳过，都显式释放会话级 advisory lock
             lock.unlock().await;
+            if let Err(e) = outcome {
+                log::error!("[scheduler] plan {} 本轮处理失败: {}", plan.code, e);
+            }
         }
         Ok(())
     }
 
-    /// 写执行实例（zc_id_oper-planing，operation 族）
-    async fn record_execution(
+    /// 进程内 once：确认调度分钟认领部分唯一索引有效（失败不置位，下轮重试）
+    async fn ensure_claim_index(&self) -> Result<(), SchedulerError> {
+        if self.claim_index_ready.load(Ordering::Acquire) {
+            return Ok(());
+        }
+        let _guard = CLAIM_INDEX_ENSURE_LOCK.lock().await;
+        if self.claim_index_ready.load(Ordering::Acquire) {
+            return Ok(());
+        }
+        common::plan_execution::ensure_plan_execution_claim_index(&self.pool).await?;
+        self.claim_index_ready.store(true, Ordering::Release);
+        Ok(())
+    }
+
+    /// 持锁后的单计划处理：缓存检查 → 持久认领 → 执行 handler / 标记无 handler → 回填同记录
+    async fn process_locked_plan(
         &self,
-        ctx: &SchedulerContext,
-        result: &SchedulerResult,
+        plan: &PlanRow,
+        epoch_minute: i64,
     ) -> Result<(), SchedulerError> {
-        // 公共 helper（P5 泛化）：与 schedule/contract/airworthiness 计划执行实例同源
-        common::plan_execution::record_plan_execution(
+        // 缓存只记录已持久认领的分钟（写入点在持久认领结果确定之后）；命中跳过不先于持久认领
+        {
+            let last = self.last_trigger_minute.read().await;
+            if last.get(&plan.id) == Some(&epoch_minute) {
+                return Ok(());
+            }
+        }
+
+        let claim = match common::plan_execution::claim_plan_execution(
             &self.pool,
-            ctx.plan_id,
-            &format!("计划执行：{} — {}", ctx.plan_code, result.summary),
-            None,
+            plan.id,
+            &plan.code,
+            epoch_minute,
             common::SYSTEM_USER_ID,
         )
-        .await
-        .map_err(SchedulerError::PlanExecution)?;
+        .await?
+        {
+            Some(claim) => claim,
+            None => {
+                // 冲突时本副本已持有 plan advisory lock：上一持锁执行已不在锁内。
+                // 仅当遗留认领仍为 started 时保守标为 interrupted_unknown（结果未知，
+                // 不冒充 failed）；成功/失败/no_handler 终态不改；本分钟仍不重跑 handler。
+                let marked = common::plan_execution::mark_interrupted_plan_execution(
+                    &self.pool,
+                    plan.id,
+                    &plan.code,
+                    epoch_minute,
+                )
+                .await?;
+                self.last_trigger_minute
+                    .write()
+                    .await
+                    .insert(plan.id, epoch_minute);
+                if marked {
+                    log::warn!(
+                        "[scheduler] plan {} 分钟 {} 遗留 started 认领已标记 interrupted_unknown（结果未知，本分钟不重跑）",
+                        plan.code,
+                        epoch_minute
+                    );
+                } else {
+                    log::info!(
+                        "[scheduler] plan {} 分钟 {} 已认领且非 started 终态，跳过本轮",
+                        plan.code,
+                        epoch_minute
+                    );
+                }
+                return Ok(());
+            }
+        };
+        // 认领已持久化后才更新进程内缓存
+        self.last_trigger_minute
+            .write()
+            .await
+            .insert(plan.id, epoch_minute);
+
+        let handler = {
+            let handlers = self.handlers.read().await;
+            handlers.get(&plan.code).cloned()
+        };
+        let ctx = SchedulerContext {
+            pool: self.pool.clone(),
+            plan_id: plan.id,
+            plan_code: plan.code.clone(),
+        };
+        let Some(handler) = handler else {
+            // 无注册 handler 的计划（如日程重复 cron）：保留到点记录但明确标记 no_handler，
+            // 不冒充成功执行。
+            log::info!(
+                "[scheduler] plan {} cron 到点（无业务 handler，记录 no_handler）",
+                plan.code
+            );
+            common::plan_execution::complete_plan_execution(
+                &self.pool,
+                &claim,
+                common::plan_execution::PlanExecutionOutcome::NoHandler,
+            )
+            .await?;
+            return Ok(());
+        };
+
+        match handler.run(&ctx).await {
+            Ok(result) => {
+                common::plan_execution::complete_plan_execution(
+                    &self.pool,
+                    &claim,
+                    common::plan_execution::PlanExecutionOutcome::Succeeded {
+                        summary: &result.summary,
+                        processed: result.processed,
+                    },
+                )
+                .await?;
+            }
+            Err(e) => {
+                let error_text = e.to_string();
+                log::error!(
+                    "[scheduler] plan {} handler 执行失败: {error_text}",
+                    plan.code
+                );
+                common::plan_execution::complete_plan_execution(
+                    &self.pool,
+                    &claim,
+                    common::plan_execution::PlanExecutionOutcome::Failed { error: &error_text },
+                )
+                .await?;
+            }
+        }
         Ok(())
     }
 }
@@ -358,5 +468,93 @@ mod tests {
             .expect("third acquire ok");
         assert!(third.is_some(), "unlock 后 MUST 可再次抢占");
         third.unwrap().unlock().await;
+    }
+
+    /// 轮询等待物理后端从 pg_stat_activity 消失（连接关闭有时间窗口）
+    async fn wait_backend_gone(pool: &PgPool, pid: i32) {
+        for _ in 0..100 {
+            let alive: i64 =
+                sqlx::query_scalar("SELECT COUNT(*) FROM pg_stat_activity WHERE pid = $1")
+                    .bind(pid)
+                    .fetch_one(pool)
+                    .await
+                    .expect("pg_stat_activity");
+            if alive == 0 {
+                return;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        panic!("backend {pid} 仍在 pg_stat_activity（物理连接未关闭）");
+    }
+
+    /// double-unlock（pg_advisory_unlock 返回 false）MUST 关闭物理连接，不得带锁回池
+    #[tokio::test]
+    async fn unlock_false_closes_physical_connection() {
+        let Some(pool) = common::testing::try_connect_test_db().await else {
+            return; // 测试库不可用则跳过
+        };
+        let code = format!("test-double-unlock-{}", std::process::id());
+        let mut lock = PlanExecutionLock::try_acquire(&pool, &code)
+            .await
+            .expect("acquire ok")
+            .expect("lock acquired");
+        let pid: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
+            .fetch_one(&mut *lock.conn)
+            .await
+            .expect("backend pid");
+        // 先手工释放锁，使 unlock 的 pg_advisory_unlock 返回 false（double-unlock 形态）
+        let manually_unlocked: bool = sqlx::query_scalar("SELECT pg_advisory_unlock($1, $2)")
+            .bind(ADVISORY_NS)
+            .bind(lock.key)
+            .fetch_one(&mut *lock.conn)
+            .await
+            .expect("manual unlock");
+        assert!(manually_unlocked, "manual unlock should release lock");
+
+        lock.unlock().await;
+        wait_backend_gone(&pool, pid).await;
+        let residual: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM pg_locks WHERE locktype = 'advisory' AND pid = $1",
+        )
+        .bind(pid)
+        .fetch_one(&pool)
+        .await
+        .expect("pg_locks");
+        assert_eq!(residual, 0, "关闭连接后 MUST 无残留 advisory lock");
+    }
+
+    /// unlock SQL 错误路径 MUST 关闭/丢弃物理连接，不 panic、无残留锁
+    #[tokio::test]
+    async fn unlock_sql_error_closes_physical_connection() {
+        let Some(pool) = common::testing::try_connect_test_db().await else {
+            return; // 测试库不可用则跳过
+        };
+        let code = format!("test-unlock-error-{}", std::process::id());
+        let mut lock = PlanExecutionLock::try_acquire(&pool, &code)
+            .await
+            .expect("acquire ok")
+            .expect("lock acquired");
+        let pid: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
+            .fetch_one(&mut *lock.conn)
+            .await
+            .expect("backend pid");
+        // 终止持有锁的物理后端：unlock 查询将返回 SQL 错误
+        let terminated: bool = sqlx::query_scalar("SELECT pg_terminate_backend($1)")
+            .bind(pid)
+            .fetch_one(&pool)
+            .await
+            .expect("terminate backend");
+        assert!(terminated, "terminate backend should succeed");
+
+        lock.unlock().await;
+        wait_backend_gone(&pool, pid).await;
+        let residual: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM pg_locks WHERE locktype = 'advisory' AND pid = $1",
+        )
+        .bind(pid)
+        .fetch_one(&pool)
+        .await
+        .expect("pg_locks");
+        assert_eq!(residual, 0, "异常断开后 MUST 无残留 advisory lock");
     }
 }

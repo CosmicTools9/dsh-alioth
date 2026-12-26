@@ -8,6 +8,7 @@
 
 mod common;
 
+use ::common::sql_dispatch::{SqlRegistry, StaticSql};
 use gateway_sso::ngac::ensure::ensure_ngac_extension_tables;
 use sqlx::PgPool;
 
@@ -23,6 +24,69 @@ const STATUS_DOMAIN: [&str; 6] = [
 const TYPE_DOMAIN: [&str; 4] = ["standard", "external", "service", "system"];
 const PROBE_PREFIX: &str = "au_schema_probe_";
 
+/// `atttypid = <类型>::regtype` 探测 SQL（列 → 语句；编译期固化，未知列 fail-visible）。
+const ATTTYPID_ENUM_SQL: SqlRegistry<StaticSql> = SqlRegistry {
+    label: "未知列枚举探测",
+    entries: &[
+        (
+            "status",
+            StaticSql::new(
+                "SELECT atttypid = 'isahl_auth.auth_user_status'::regtype FROM pg_attribute \
+                  WHERE attrelid = 'isahl_auth.auth_users'::regclass AND attname = 'status' AND NOT attisdropped",
+            ),
+        ),
+        (
+            "user_type",
+            StaticSql::new(
+                "SELECT atttypid = 'isahl_auth.auth_user_type'::regtype FROM pg_attribute \
+                  WHERE attrelid = 'isahl_auth.auth_users'::regclass AND attname = 'user_type' AND NOT attisdropped",
+            ),
+        ),
+    ],
+};
+
+/// 列默认值探测 SQL（列 → 语句）。
+const ATTRDEFAULT_SQL: SqlRegistry<StaticSql> = SqlRegistry {
+    label: "未知列默认值探测",
+    entries: &[
+        (
+            "status",
+            StaticSql::new(
+                "SELECT pg_get_expr(d.adbin, d.adrelid) FROM pg_attrdef d \
+                   JOIN pg_attribute a ON a.attrelid = d.adrelid AND a.attnum = d.adnum \
+                  WHERE d.adrelid = 'isahl_auth.auth_users'::regclass AND a.attname = 'status'",
+            ),
+        ),
+        (
+            "user_type",
+            StaticSql::new(
+                "SELECT pg_get_expr(d.adbin, d.adrelid) FROM pg_attrdef d \
+                   JOIN pg_attribute a ON a.attrelid = d.adrelid AND a.attnum = d.adnum \
+                  WHERE d.adrelid = 'isahl_auth.auth_users'::regclass AND a.attname = 'user_type'",
+            ),
+        ),
+    ],
+};
+
+/// 枚举值域探测 SQL（类型 → 语句）。
+const ENUM_LABELS_SQL: SqlRegistry<StaticSql> = SqlRegistry {
+    label: "未知枚举类型",
+    entries: &[
+        (
+            "isahl_auth.auth_user_status",
+            StaticSql::new(
+                "SELECT enumlabel FROM pg_enum WHERE enumtypid = 'isahl_auth.auth_user_status'::regtype ORDER BY enumsortorder",
+            ),
+        ),
+        (
+            "isahl_auth.auth_user_type",
+            StaticSql::new(
+                "SELECT enumlabel FROM pg_enum WHERE enumtypid = 'isahl_auth.auth_user_type'::regtype ORDER BY enumsortorder",
+            ),
+        ),
+    ],
+};
+
 async fn connect() -> PgPool {
     let pool = ::common::testing::connect_test_db().await;
     common::setup_schema(&pool).await.expect("setup_schema");
@@ -32,10 +96,11 @@ async fn connect() -> PgPool {
 }
 
 async fn cleanup(pool: &PgPool) {
-    let _ = sqlx::query("DELETE FROM isahl_auth.auth_users WHERE username LIKE $1")
-        .bind(format!("{PROBE_PREFIX}%"))
-        .execute(pool)
-        .await;
+    let _ = ::common::testing::cleanup_exec!(
+        pool,
+        "DELETE FROM isahl_auth.auth_users WHERE username LIKE $1",
+        format!("{PROBE_PREFIX}%")
+    );
 }
 
 #[tokio::test]
@@ -80,10 +145,12 @@ async fn auth_users_status_and_user_type_are_enums_with_exact_domains() {
         ("status", "isahl_auth.auth_user_status", "'active'"),
         ("user_type", "isahl_auth.auth_user_type", "'standard'"),
     ] {
-        let is_enum: bool = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
-            "SELECT atttypid = '{type_name}'::regtype FROM pg_attribute \
-              WHERE attrelid = 'isahl_auth.auth_users'::regclass AND attname = '{column}' AND NOT attisdropped"
-        )))
+        let is_enum: bool = sqlx::query_scalar(
+            ATTTYPID_ENUM_SQL
+                .get(column)
+                .expect("atttypid enum sql")
+                .as_str(),
+        )
         .fetch_one(&pool)
         .await
         .unwrap_or_else(|e| panic!("read {column} type: {e}"));
@@ -92,11 +159,12 @@ async fn auth_users_status_and_user_type_are_enums_with_exact_domains() {
             "`{column}` MUST 为原生枚举 {type_name}（MUST NOT 退化为 text）"
         );
 
-        let default_expr: String = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
-            "SELECT pg_get_expr(d.adbin, d.adrelid) FROM pg_attrdef d \
-               JOIN pg_attribute a ON a.attrelid = d.adrelid AND a.attnum = d.adnum \
-              WHERE d.adrelid = 'isahl_auth.auth_users'::regclass AND a.attname = '{column}'"
-        )))
+        let default_expr: String = sqlx::query_scalar(
+            ATTRDEFAULT_SQL
+                .get(column)
+                .expect("attrdefault sql")
+                .as_str(),
+        )
         .fetch_one(&pool)
         .await
         .unwrap_or_else(|e| panic!("read {column} default: {e}"));
@@ -110,9 +178,12 @@ async fn auth_users_status_and_user_type_are_enums_with_exact_domains() {
         ("isahl_auth.auth_user_status", STATUS_DOMAIN.to_vec()),
         ("isahl_auth.auth_user_type", TYPE_DOMAIN.to_vec()),
     ] {
-        let labels: Vec<String> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
-            "SELECT enumlabel FROM pg_enum WHERE enumtypid = '{type_name}'::regtype ORDER BY enumsortorder"
-        )))
+        let labels: Vec<String> = sqlx::query_scalar(
+            ENUM_LABELS_SQL
+                .get(type_name)
+                .expect("enum labels sql")
+                .as_str(),
+        )
         .fetch_all(&pool)
         .await
         .unwrap_or_else(|e| panic!("read {type_name} labels: {e}"));

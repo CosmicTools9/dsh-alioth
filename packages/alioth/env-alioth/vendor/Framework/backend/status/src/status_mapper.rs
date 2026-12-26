@@ -15,6 +15,8 @@ pub const STATUS_DELAYED: &str = "delayed";
 pub const STATUS_ACCIDENT: &str = "accident";
 pub const STATUS_ARRIVED: &str = "arrived";
 pub const STATUS_DELIVERED: &str = "delivered";
+/// 已卸货（第五块单据 `weighOut` 到场；与已签收 distinct——用户 2026-10-23）
+pub const STATUS_UNLOADED: &str = "unloaded";
 pub const STATUS_CANCELLED: &str = "cancelled";
 pub const STATUS_PENDING_PAYMENT: &str = "pending_payment";
 pub const STATUS_SETTLED: &str = "settled";
@@ -47,6 +49,7 @@ pub fn map_status(code: Option<&str>) -> String {
             | "accident"
             | "arrived"
             | "delivered"
+            | "unloaded"
             | "partially_arrived"
             | "cancelled"
             | "pending_payment"
@@ -64,11 +67,15 @@ pub fn map_status(code: Option<&str>) -> String {
             "ST-ACCEPTED" => STATUS_ACCEPTED,
             // 批注轮 75（60656c5d）：ST-DISPATCHED（刚派车分配车辆）≠ 在途——归待装车（前端 wait_load）；
             // ST-IN_TRANSIT（实际出发）才是在途
-            "ST-DISPATCHED" => STATUS_PENDING_REVIEW,
+            // 待装车：新码 ST-PENDING_LOAD（运单创建）；ST-DISPATCHED 为历史码（兼容读）
+            "ST-PENDING_LOAD" | "ST-DISPATCHED" => STATUS_PENDING_REVIEW,
             "ST-IN_TRANSIT" => STATUS_IN_TRANSIT,
             "ST-ACCIDENT" => STATUS_ACCIDENT,
             "ST-ARRIVED" => STATUS_ARRIVED,
-            "ST-SIGNED" | "ST-DELIVERED" => STATUS_DELIVERED,
+            // 2026-11-16 用户裁决「已送达 = 已到达，已卸货是另一状态」：
+            // ST-UNLOADED 才是已卸货；ST-DELIVERED 为历史“已送达”码，归 delivered。
+            "ST-UNLOADED" => STATUS_UNLOADED,
+            "ST-DELIVERED" | "ST-SIGNED" => STATUS_DELIVERED,
             "ST-COMPLETED" => STATUS_COMPLETED,
             "ST-CANCELLED" => STATUS_CANCELLED,
             "ST-SETTLED" => STATUS_SETTLED,

@@ -365,6 +365,7 @@ export const ADAPTER_SOP_SKILLS: Readonly<Record<string, readonly string[]>> = {
     "alioth-content-scroll-calibration",
     "css-prototype-debug",
   ],
+  "alioth-design-directions": ["css-prototype-debug"],
   "alioth-app": [
     "alioth-content-scroll-calibration",
     "css-prototype-debug",

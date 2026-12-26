@@ -221,13 +221,13 @@ async fn setup_pool() -> PgPool {
     ::common::testing::connect_test_db().await
 }
 
-/// 建 webauthn 测试用户（原 `name`/`username` 同值即 email；邮箱落 auth_user_emails）
-async fn create_user(pool: &PgPool, email: &str) -> i64 {
+/// 建 webauthn 测试用户（username 与 email 可不同；邮箱落 auth_user_emails）
+async fn create_user_with_identity(pool: &PgPool, username: &str, email: &str) -> i64 {
     let id: i64 = sqlx::query_scalar(
         "INSERT INTO isahl_auth.auth_users (username, password_hash, status, is_active, created_at, updated_at) \
          VALUES ($1, 'dummyhash', 'active', TRUE, NOW(), NOW()) RETURNING id",
     )
-    .bind(email)
+    .bind(username)
     .fetch_one(pool)
     .await
     .expect("Failed to create test user");
@@ -241,6 +241,27 @@ async fn create_user(pool: &PgPool, email: &str) -> i64 {
     .await
     .ok();
     id
+}
+
+/// 建 webauthn 测试用户（username 同值即 email）
+async fn create_user(pool: &PgPool, email: &str) -> i64 {
+    create_user_with_identity(pool, email, email).await
+}
+
+/// 清理测试用户自有 webauthn 行（credentials/challenges 无级联，避免残留阻止删号）
+async fn cleanup_webauthn_rows(pool: &PgPool, user_id: i64) {
+    ::common::testing::cleanup_exec!(
+        pool,
+        "DELETE FROM isahl_auth.webauthn_challenges WHERE user_id = $1",
+        user_id
+    )
+    .ok();
+    ::common::testing::cleanup_exec!(
+        pool,
+        "DELETE FROM isahl_auth.webauthn_credentials WHERE user_id = $1",
+        user_id
+    )
+    .ok();
 }
 
 /// 构建测试 app（返回 `impl Service`，类型由各调用点推断，避免显式命名 `actix_http::Request`）
@@ -322,7 +343,7 @@ async fn test_passkey_register_and_login_roundtrip() {
     eprintln!("[debug] my x b64 = {}", b64(&cx));
     eprintln!("[debug] my y b64 = {}", b64(&cy));
 
-    // DIAGNOSTIC: reload stored credential, ensure COSE key round-trips and validates.
+    // DIAGNOSTIC: reload stored credential, ensure COSE key round-trips and still verifies.
     {
         let stored: (Vec<u8>,) = sqlx::query_as(
             "SELECT public_key_cose FROM isahl_auth.webauthn_credentials WHERE credential_id = $1",
@@ -333,16 +354,28 @@ async fn test_passkey_register_and_login_roundtrip() {
         .expect("fetch stored credential");
         let pk: webauthn_rs::prelude::Passkey =
             serde_json::from_slice(&stored.0).expect("deserialize Passkey");
-        pk.get_public_key()
-            .get_openssl_pkey()
-            .expect("DIAGNOSTIC: stored COSE key failed to build OpenSSL key after round-trip");
+        // webauthn-rs-core 0.6 起加密后端 = RustCrypto（无 OpenSSL EVP 公钥句柄）⇒ 诊断改为
+        // 「存储公钥对探针数据验签」：签名用测试私钥生成（raw r||s，与浏览器断言同形态）。
+        let probe = b"cose-roundtrip-probe";
+        let sig: p256::ecdsa::Signature = {
+            use p256::ecdsa::signature::Signer as _;
+            fake.signing_key.sign(probe)
+        };
+        let ok = pk
+            .get_public_key()
+            .verify_signature(&sig.to_bytes(), probe)
+            .expect("DIAGNOSTIC: stored COSE key unusable");
+        assert!(
+            ok,
+            "DIAGNOSTIC: stored COSE key failed signature round-trip"
+        );
         eprintln!("DIAGNOSTIC: stored COSE key validates OK");
     }
 
-    // 3. 登录开始（按邮箱定位用户）
+    // 3. 登录开始（按账号标识定位用户）
     let login_begin_req = test::TestRequest::post()
         .uri("http://sso.localhost:8080/auth/webauthn/login/begin")
-        .set_json(json!({"email": email}))
+        .set_json(json!({"identifier": email}))
         .to_request();
     let login_begin_resp = test::call_service(&app, login_begin_req).await;
     assert_eq!(login_begin_resp.status(), 200, "login begin should succeed");
@@ -395,6 +428,130 @@ async fn test_passkey_register_and_login_roundtrip() {
     assert!(
         v["access_token"].as_str().is_some(),
         "login complete should return access_token"
+    );
+
+    common::cleanup_user_by_email(&pool, email).await.ok();
+}
+
+/// 通行密钥登录标识解析与密码登录对齐：username 精确、email 大小写不敏感、未知标识 fail-closed。
+#[tokio::test]
+async fn test_login_begin_identifier_parity() {
+    let pool = setup_pool().await;
+    common::setup_schema(&pool).await.expect("schema");
+    common::cleanup_test_users(&pool).await.ok();
+
+    let username = "webauthn-identifier-user";
+    let email = "webauthn-identifier@alioth.test";
+    common::cleanup_user_by_email(&pool, email).await.ok();
+    let user_id = create_user_with_identity(&pool, username, email).await;
+
+    let app = build_app!(pool.clone()).await;
+    let auth_state = common::test_auth_state();
+    let bearer = auth_header(user_id, &auth_state);
+    let fake = FakeAuth::new();
+
+    // 注册一个通行密钥
+    let begin_req = test::TestRequest::post()
+        .uri("http://sso.localhost:8080/auth/webauthn/register/begin")
+        .insert_header((header::AUTHORIZATION, bearer.clone()))
+        .set_json(json!({"credential_type": "passkey"}))
+        .to_request();
+    let begin_resp = test::call_service(&app, begin_req).await;
+    assert_eq!(begin_resp.status(), 200, "register begin should succeed");
+    let begin_body = test::read_body(begin_resp).await;
+    let challenge = challenge_from_options(&begin_body);
+    let complete_req = test::TestRequest::post()
+        .uri("http://sso.localhost:8080/auth/webauthn/register/complete")
+        .insert_header((header::AUTHORIZATION, bearer))
+        .set_json(fake.register_response(&challenge))
+        .to_request();
+    assert_eq!(
+        test::call_service(&app, complete_req).await.status(),
+        200,
+        "register complete should succeed"
+    );
+
+    // username（不含 @）⇒ IdentifierColumn::Username
+    let req = test::TestRequest::post()
+        .uri("http://sso.localhost:8080/auth/webauthn/login/begin")
+        .set_json(json!({"identifier": username}))
+        .to_request();
+    assert_eq!(
+        test::call_service(&app, req).await.status(),
+        200,
+        "username identifier must resolve"
+    );
+
+    // username 大小写敏感（detect 走 Username 分支，精确匹配）
+    let req = test::TestRequest::post()
+        .uri("http://sso.localhost:8080/auth/webauthn/login/begin")
+        .set_json(json!({"identifier": username.to_uppercase()}))
+        .to_request();
+    assert_eq!(
+        test::call_service(&app, req).await.status(),
+        400,
+        "username identifier must be case-sensitive"
+    );
+
+    // email 大小写不敏感
+    let req = test::TestRequest::post()
+        .uri("http://sso.localhost:8080/auth/webauthn/login/begin")
+        .set_json(json!({"identifier": email.to_uppercase()}))
+        .to_request();
+    assert_eq!(
+        test::call_service(&app, req).await.status(),
+        200,
+        "email identifier must be case-insensitive"
+    );
+
+    // 未知 identifier ⇒ 400 Unknown user
+    let req = test::TestRequest::post()
+        .uri("http://sso.localhost:8080/auth/webauthn/login/begin")
+        .set_json(json!({"identifier": "nobody@alioth.test"}))
+        .to_request();
+    let resp = test::call_service(&app, req).await;
+    assert_eq!(resp.status(), 400);
+    let body = test::read_body(resp).await;
+    let v: Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(v["error"], "Unknown user");
+
+    cleanup_webauthn_rows(&pool, user_id).await;
+    common::cleanup_user_by_email(&pool, email).await.ok();
+}
+
+/// 同一 email 命中多账号：fail-closed，不落 challenge。
+#[tokio::test]
+async fn test_login_begin_rejects_ambiguous_email() {
+    let pool = setup_pool().await;
+    common::setup_schema(&pool).await.expect("schema");
+    common::cleanup_test_users(&pool).await.ok();
+
+    let email = "webauthn-ambiguous@alioth.test";
+    common::cleanup_user_by_email(&pool, email).await.ok();
+    let a = create_user_with_identity(&pool, "webauthn-ambiguous-a", email).await;
+    let b = create_user_with_identity(&pool, "webauthn-ambiguous-b", email).await;
+
+    let app = build_app!(pool.clone()).await;
+    let req = test::TestRequest::post()
+        .uri("http://sso.localhost:8080/auth/webauthn/login/begin")
+        .set_json(json!({"identifier": email}))
+        .to_request();
+    let resp = test::call_service(&app, req).await;
+    assert_eq!(resp.status(), 400);
+    let body = test::read_body(resp).await;
+    let v: Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(v["error"], "Unknown user");
+
+    let challenges: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM isahl_auth.webauthn_challenges WHERE user_id = ANY($1)",
+    )
+    .bind(&[a, b][..])
+    .fetch_one(&pool)
+    .await
+    .expect("count challenges");
+    assert_eq!(
+        challenges, 0,
+        "ambiguous identifier MUST NOT persist a challenge"
     );
 
     common::cleanup_user_by_email(&pool, email).await.ok();
@@ -493,7 +650,7 @@ async fn test_unknown_credential_rejected() {
     // 登录开始（基于该用户凭据）
     let login_begin_req = test::TestRequest::post()
         .uri("http://sso.localhost:8080/auth/webauthn/login/begin")
-        .set_json(json!({"email": email}))
+        .set_json(json!({"identifier": email}))
         .to_request();
     let login_begin_body = test::read_body(test::call_service(&app, login_begin_req).await).await;
     let login_challenge = challenge_from_options(&login_begin_body);

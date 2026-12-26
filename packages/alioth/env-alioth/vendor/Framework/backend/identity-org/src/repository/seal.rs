@@ -167,11 +167,12 @@ impl SealRepository {
         // 叶表坐标（§6.12 声明即必须）：值经 ontology_binding 解析 code→ZUID，禁硬编码 ZUID
         let (dk_scene, dk_factor, dk_function) =
             ontology_binding::resolve(&self.pool, "Seal").await?;
+        let (form, layer) = ontology_binding::form_layer("Seal")?;
         let mut items = Vec::with_capacity(codes.len());
         for code in &codes {
             let item = sqlx::query_as::<_, Seal>(
-                    r#"INSERT INTO "isahl"."zc_id_devi-seal" (notice, code, comments, projection, ck_category, created_by_id, dk_scene, dk_factor, dk_function)
-                       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+                    r#"INSERT INTO "isahl"."zc_id_devi-seal" (notice, code, comments, projection, ck_category, created_by_id, dk_scene, dk_factor, dk_function, _f_, _t_)
+                       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
                        RETURNING id, notice, code, comments, ck_category, created_at, updated_at, deleted_at"#,
                 )
                 .bind(&req.notice)
@@ -183,6 +184,8 @@ impl SealRepository {
                 .bind(dk_scene)
                 .bind(dk_factor)
                 .bind(dk_function)
+                .bind(form)
+                .bind(layer)
                 .fetch_one(&mut *tx)
                 .await
                 .map_err(ApiError::from)?;
@@ -293,9 +296,10 @@ impl AliothRepository<Seal, CreateSealRequest, UpdateSealRequest, ApiError> for 
         };
         let (dk_scene, dk_factor, dk_function) =
             ontology_binding::resolve(&self.pool, "Seal").await?;
+        let (form, layer) = ontology_binding::form_layer("Seal")?;
         sqlx::query_as::<_, Seal>(
-            r#"INSERT INTO "isahl"."zc_id_devi-seal" (notice, code, comments, projection, ck_category, created_by_id, dk_scene, dk_factor, dk_function)
-               VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+            r#"INSERT INTO "isahl"."zc_id_devi-seal" (notice, code, comments, projection, ck_category, created_by_id, dk_scene, dk_factor, dk_function, _f_, _t_)
+               VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
                RETURNING id, notice, code, comments, ck_category, created_at, updated_at, deleted_at"#,
         )
         .bind(&req.notice)
@@ -307,6 +311,8 @@ impl AliothRepository<Seal, CreateSealRequest, UpdateSealRequest, ApiError> for 
         .bind(dk_scene)
         .bind(dk_factor)
         .bind(dk_function)
+        .bind(form)
+        .bind(layer)
         .fetch_one(&self.pool)
         .await
         .map_err(ApiError::from)
@@ -317,6 +323,13 @@ impl AliothRepository<Seal, CreateSealRequest, UpdateSealRequest, ApiError> for 
         req: UpdateSealRequest,
         user_id: i64,
     ) -> Result<Option<Seal>, ApiError> {
+        ontology_binding::backfill_entity(
+            &self.pool,
+            r#"UPDATE isahl."zc_id_devi-seal" SET dk_scene = COALESCE(dk_scene, $2), dk_factor = COALESCE(dk_factor, $3), dk_function = COALESCE(dk_function, $4), _f_ = COALESCE(_f_, $5), _t_ = COALESCE(_t_, $6), updated_at = NOW() WHERE id = $1 AND deleted_at IS NULL"#,
+            id,
+            "Seal",
+        )
+        .await?;
         let current = self.get(id).await?;
         let Some(mut entity) = current else {
             return Ok(None);

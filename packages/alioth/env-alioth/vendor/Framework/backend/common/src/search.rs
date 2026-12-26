@@ -45,6 +45,25 @@ pub fn escape_like(raw: &str) -> String {
     out
 }
 
+/// 容错检索的检索词归一：小写化 + 全角 ASCII（U+FF01..U+FF5E）→ 半角 + 剥离分隔符
+/// （空白含 U+3000、连字符、下划线）。与 SQL 侧列归一（lower + regexp_replace 剥离同款
+/// 分隔符）**配对使用**——两侧同规则才不漏配（如 `cta demo` ↔ `CTA-DEMO-SYS-01`）。
+pub fn fold_search_term(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    for ch in raw.chars() {
+        let half = if ('\u{FF01}'..='\u{FF5E}').contains(&ch) {
+            char::from_u32(ch as u32 - 0xFEE0).unwrap_or(ch)
+        } else {
+            ch
+        };
+        if half.is_whitespace() || half == '-' || half == '_' {
+            continue;
+        }
+        out.extend(half.to_lowercase());
+    }
+    out
+}
+
 /// 关键词 → ILIKE 绑定值 `%<转义>%`（含正则包裹剥离）。
 ///
 /// 调用方以 `ILIKE $n` 绑定该值即可；Postgres 的默认 LIKE 转义字符为 `\`，
@@ -56,6 +75,19 @@ pub fn like_pattern(query: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn fold_search_term_normalizes_variants() {
+        assert_eq!(fold_search_term("CTA-DEMO"), "ctademo");
+        assert_eq!(fold_search_term("cta demo"), "ctademo");
+        assert_eq!(fold_search_term("cta_demo 01"), "ctademo01");
+        assert_eq!(
+            fold_search_term("\u{FF23}\u{FF34}\u{FF21}\u{FF0D}demo"),
+            "ctademo"
+        );
+        assert_eq!(fold_search_term("　　"), "");
+        assert_eq!(fold_search_term("信用 信息"), "信用信息");
+    }
 
     #[test]
     fn regex_wrapper_roundtrip() {

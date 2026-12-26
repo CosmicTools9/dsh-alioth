@@ -12,6 +12,8 @@ use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use sqlx::PgPool;
 
+use common::sql_dispatch::{DynamicSql, SqlPart, StaticSql};
+
 use crate::ngac::pip::assign_ua_with_audit_tx;
 
 /// 本人发起申请请求体。
@@ -248,16 +250,25 @@ pub async fn list_access_requests(
     }
     let limit = query.limit.unwrap_or(50).clamp(1, 200);
     let offset = query.offset.unwrap_or(0).max(0);
-    let clause = status_clause(query.status.as_deref().unwrap_or("pending"));
+    let clause: &'static str = status_clause(query.status.as_deref().unwrap_or("pending"));
 
-    let sql = format!(
+    let sql = match DynamicSql::build(
         "SELECT id, fk_user, resource_type, action, reason, status, fk_assignee_ua, \
                 expires_at, reviewed_by, reviewed_at, created_at \
          FROM isahl_auth.ngac_access_request \
-         WHERE deleted_at IS NULL{clause} \
-         ORDER BY id DESC LIMIT $1 OFFSET $2"
-    );
-    let rows = sqlx::query_as::<_, AccessRequestRow>(sqlx::AssertSqlSafe(sql.as_str()))
+         WHERE deleted_at IS NULL{} \
+         ORDER BY id DESC LIMIT $1 OFFSET $2",
+        &[SqlPart::Static(StaticSql::new(clause))],
+    ) {
+        Ok(s) => s,
+        Err(e) => {
+            log::error!("list_access_requests: sql build error: {}", e);
+            return HttpResponse::InternalServerError().json(serde_json::json!({
+                "error": "Failed to list access requests"
+            }));
+        }
+    };
+    let rows = sqlx::query_as::<_, AccessRequestRow>(sql.sql_safe())
         .bind(limit)
         .bind(offset)
         .fetch_all(pool.get_ref())

@@ -49,10 +49,19 @@ probe_version() {
     [ "$rc" -eq 0 ] && [ -n "$out" ]
 }
 
-# probe_pkg <pkg> → 0 = npm 全局包存在
+# probe_pkg <pkg> → 0 = 全局包存在（npm 全局 **或** bun 全局——两条供给通道都算；
+# bun 通道供 `vscode-langservers-extracted`：node 前缀迁移后仍随 bun 全局常驻，
+# 其 bin 目录经 .mise.toml 的 _.path 进 PATH）
 probe_pkg() {
-    command -v npm >/dev/null 2>&1 || return 1
-    npm ls -g --depth=0 "$1" >/dev/null 2>&1
+    local pkg="$1"
+    if command -v npm >/dev/null 2>&1 && npm ls -g --depth=0 "$pkg" >/dev/null 2>&1; then
+        return 0
+    fi
+    if command -v bun >/dev/null 2>&1; then
+        # `bun pm ls -g` 行形如 `├── pkg@1.2.3` / `├── @scope/pkg@1.2.3`
+        bun pm ls -g 2>/dev/null | sed 's/^.* //' | sed -E 's/@[0-9][^@]*$//' | grep -qxF "$pkg" && return 0
+    fi
+    return 1
 }
 
 # tool_usable <cmd> [kind] [kind_arg]

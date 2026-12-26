@@ -9,15 +9,7 @@ use identity_org::handlers::subject_certificates::{acquire, held, AcquireCertifi
 use sqlx::PgPool;
 
 async fn test_pool() -> PgPool {
-    let url = std::env::var("DATABASE_URL")
-        .unwrap_or_else(|_| "postgres://isahl@localhost:5432/aliothstudio_test".to_string());
-    let pool = PgPool::connect(&url).await.expect("connect test db");
-    let db: String = sqlx::query_scalar("SELECT current_database()")
-        .fetch_one(&pool)
-        .await
-        .expect("current_database");
-    assert!(db.contains("_test"), "REFUSED: non-test db {db}");
-    pool
+    common::testing::connect_test_db().await
 }
 
 fn suffix() -> String {
@@ -205,18 +197,10 @@ async fn acquire_creates_title_association_and_list_aggregates() {
 /// `isahl."zc_id_prod-diploma-sales"`（按叶表名匹配/展示的消费方随即失效）。
 #[tokio::test]
 async fn held_kind_is_render_independent_of_search_path() {
-    let url = std::env::var("DATABASE_URL")
-        .unwrap_or_else(|_| "postgres://isahl@localhost:5432/aliothstudio_test".to_string());
-    let pool = sqlx::postgres::PgPoolOptions::new()
-        .max_connections(1)
-        .connect(&url)
-        .await
-        .expect("connect test db");
-    let db: String = sqlx::query_scalar("SELECT current_database()")
-        .fetch_one(&pool)
-        .await
-        .expect("current_database");
-    assert!(db.contains("_test"), "REFUSED: non-test db {db}");
+    let pool = common::testing::connect_test_db_with_options(
+        sqlx::postgres::PgPoolOptions::new().max_connections(1),
+    )
+    .await;
     sqlx::query("SET search_path = public")
         .execute(&pool)
         .await

@@ -7,8 +7,15 @@
  * 所有函数返回纯 HTML 字符串（构建期由 prototype-tool.js 通过 bun import 调用），
  * 不进入浏览器运行时，因此可在 TS 中直接用模板字符串拼装。
  */
+import { NATIVE_DEVICE_CSS_RAW } from '../native-device-css';
 
 const VENDOR_BASE = '.agents/skills/alioth-design/references/vendor/';
+
+/** 共享壳 bundle 注入(候选 2「烘焙」收敛):在模块 bundle 之前加载,全局 AliothGatewayShell。 */
+export function sharedShellScript(rootPath: string): string {
+  const base = rootPath.replace(/\/$/, '') + '/' + VENDOR_BASE;
+  return `<script src="${base}gateway-shell.bundle.js"></script>`;
+}
 
 /** 本地 React 19 UMD vendor（禁止 CDN）。rootPath 为到 references/ 的相对路径。 */
 export function vendorScripts(rootPath: string): string {
@@ -585,4 +592,138 @@ export function gatewayBridge(opts: {
         }, 1000);
       })();
     </script>`;
+}
+
+/** 设计产物机器元数据（构建期写入 HTML 注释，消费方为宿主检查/证据门禁）。 */
+export type DesignHost = 'gateway' | 'openactivity' | 'dubhe-agent' | 'none';
+export type DesignPlatform = 'web' | 'android' | 'ios';
+export interface DesignArtifactMetadata {
+  host: DesignHost;
+  platform: DesignPlatform;
+  profile: string;
+  evidence_kind: 'design';
+  targetFingerprint: string;
+}
+
+export function escapeHtml(value: string): string {
+  return value
+    .replaceAll('&', '&amp;')
+    .replaceAll('<', '&lt;')
+    .replaceAll('>', '&gt;')
+    .replaceAll('"', '&quot;');
+}
+
+/** 非 Gateway 宿主的静态壳预览；Gateway 返回 null（调用方保留既有字节结构）。 */
+export interface NativeScreenSpec {
+  id: string;
+  title: string;
+}
+
+export function hostPreviewHTML(opts: {
+  design: DesignArtifactMetadata;
+  name: string;
+  nativeScreens?: NativeScreenSpec[];
+  /** 宿主内容槽（Block/Module 业务根）；缺省显示设计占位。 */
+  content?: string;
+}): string | null {
+  if (opts.design.profile === 'openactivity')
+    return `<div class="flex h-screen flex-col overflow-hidden bg-background" data-activity-shell-preview="openactivity">
+  <header class="h-14 border-b flex items-center justify-between px-6 bg-background shrink-0">
+    <div class="flex items-center gap-2.5 min-w-0">
+      <span class="flex h-8 w-8 items-center justify-center rounded-lg bg-primary text-sm font-bold text-primary-foreground">${escapeHtml(opts.name.slice(0, 1).toUpperCase())}</span>
+      <span class="text-lg font-bold truncate">${escapeHtml(opts.name)}</span>
+      <span class="text-xs text-muted-foreground">OpenActivity</span>
+    </div>
+    <span class="text-xs text-muted-foreground">场景入口</span>
+  </header>
+  <main class="flex-1 min-h-0 overflow-hidden bg-muted/30 p-6">
+    ${opts.content ?? '<div class="h-full rounded-xl border border-border bg-card p-5 text-sm text-muted-foreground">场景内容区（Scene Registry 适配；无 Gateway 微前端装载器）</div>'}
+  </main>
+  <footer class="hidden md:flex h-10 border-t items-center justify-between px-6 text-xs text-muted-foreground bg-card shrink-0">
+    <span>© 2026 Alioth</span><span>OpenActivity</span>
+  </footer>
+</div>`;
+  if (opts.design.profile === 'dubhe-agent' || opts.design.profile === 'dubhe-command')
+    return dubhePreviewMarkup(
+      opts.design.profile === 'dubhe-command' ? 'command' : 'standard',
+      opts.name,
+      opts.content,
+    );
+  if (opts.design.platform === 'android' || opts.design.platform === 'ios')
+    return nativeFramesMarkup(
+      opts.design.platform,
+      opts.nativeScreens?.length ? opts.nativeScreens : [{ id: 'home', title: opts.name }],
+      opts.content,
+    );
+  return null;
+}
+
+
+function dubhePreviewMarkup(mode: 'standard' | 'command', name: string, content?: string): string {
+  const command = mode === 'command';
+  const sidebar = command
+    ? ''
+    : `<aside data-slot="dubhe-sidebar" class="flex w-60 shrink-0 flex-col border-r border-border bg-card">
+  <nav class="flex flex-1 flex-col gap-4 overflow-y-auto px-3 py-4">
+    <div>
+      <div class="px-2 pb-1 text-[10px] font-bold uppercase tracking-[0.06em] text-muted-foreground/60">工作区</div>
+      <div class="flex flex-col gap-0.5">
+        <div class="flex items-center gap-2.5 rounded-md bg-primary/10 px-2.5 py-2 text-sm font-semibold text-primary">
+          <span class="flex h-6 w-6 items-center justify-center rounded-md bg-foreground/5 text-[11px] font-bold">${escapeHtml(name.slice(0, 1).toUpperCase())}</span>
+          <span class="truncate">${escapeHtml(name)}</span>
+        </div>
+        <div class="flex items-center gap-2.5 rounded-md px-2.5 py-2 text-sm text-muted-foreground"><span class="truncate">知识库</span></div>
+        <div class="flex items-center gap-2.5 rounded-md px-2.5 py-2 text-sm text-muted-foreground"><span class="truncate">智能问数</span></div>
+      </div>
+    </div>
+  </nav>
+</aside>`;
+  const dock = command
+    ? `<aside data-slot="ai-command-dock" aria-label="AI 指挥 Dock" class="flex w-80 shrink-0 flex-col gap-3 border-l border-border bg-card p-4">
+  <div class="text-sm font-semibold">AI 指挥</div>
+  <div class="rounded-md border border-input bg-background p-3 text-sm text-muted-foreground" style="min-height:8rem">向 DubheAgent 下达指挥…</div>
+  <div class="rounded-md bg-primary px-4 py-2 text-center text-sm font-medium text-primary-foreground">执行指挥</div>
+</aside>`
+    : '';
+  return `<div class="flex h-screen min-h-0 w-full bg-background text-foreground" data-dubhe-mode="${mode}">
+${sidebar}
+  <div class="flex min-w-0 flex-1 flex-col overflow-hidden">
+    <header class="flex h-14 shrink-0 items-center justify-between border-b border-border bg-background px-5">
+      <span class="truncate text-sm font-semibold">${escapeHtml(name)}</span>
+      <span class="text-xs text-muted-foreground">DubheAgent</span>
+    </header>
+    <main class="flex min-h-0 flex-1 overflow-hidden bg-muted/30">
+      <div class="flex-1 p-6">${content ?? '<div class="rounded-xl border border-border bg-card p-5 text-sm text-muted-foreground">工作区内容区</div>'}</div>
+    </main>
+  </div>
+${dock}
+</div>`;
+}
+
+function nativeFramesMarkup(platform: 'android' | 'ios', screens: NativeScreenSpec[], content?: string): string {
+  const frames = screens
+    .map(
+      (screen) => `<figure class="native-design-figure" data-native-platform="${platform}" data-native-device="${platform}">
+  <div class="native-device native-device-${platform}" data-native-screen="${escapeHtml(screen.id)}">
+    <div class="native-device-statusbar"><span>9:41</span><span>100%</span></div>
+    <div class="native-device-safe-area">
+      <div class="native-device-title">${escapeHtml(screen.title)}</div>
+      <div class="native-device-content">${content ?? '原生屏幕内容视口（安全区内布局）'}</div>
+    </div>
+    <div class="native-device-${platform === 'ios' ? 'home-indicator' : 'navbar'}">${platform === 'ios' ? '' : '<span></span><span></span><span></span>'}</div>
+  </div>
+  <figcaption class="native-device-caption">${escapeHtml(screen.title)}</figcaption>
+</figure>`,
+    )
+    .join('\n');
+  return `<section class="native-design-stage" data-native-platform="${platform}" data-native-screen-count="${screens.length}">\n${frames}\n</section>`;
+}
+
+
+
+/** 宿主专属预览样式元素；仅 native 设备框需要额外 CSS（独立 <style>，不得嵌套）。 */
+export function hostPreviewStyle(design?: DesignArtifactMetadata): string {
+  return design?.platform === 'android' || design?.platform === 'ios'
+    ? `<style>${NATIVE_DEVICE_CSS_RAW}</style>`
+    : '';
 }

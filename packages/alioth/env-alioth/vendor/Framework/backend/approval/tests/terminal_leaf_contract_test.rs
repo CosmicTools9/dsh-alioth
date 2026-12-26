@@ -271,5 +271,11 @@ async fn scope_options_event_leaves_include_approval_subtree() {
                 .is_some_and(|t| t.starts_with("zc_id_even-"))
         })
         .count();
-    assert_eq!(even, 8, "even 直叶 8 项");
+    // 期望值按模型清单派生（context_meta::EVENT_LEAVES 单源）——模型新增 even 叶
+    // （如 zc_id_even-damage）时契约随之演进，不再硬编码漂移（2026-10-26 实测 9≠8 假红）。
+    let expected = approval::context_meta::EVENT_LEAVES
+        .iter()
+        .filter(|m| m.table.starts_with("zc_id_even-"))
+        .count();
+    assert_eq!(even, expected, "even 直叶 = 模型清单派生（{expected} 项）");
 }

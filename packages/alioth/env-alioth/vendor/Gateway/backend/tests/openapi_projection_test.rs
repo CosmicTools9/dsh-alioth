@@ -155,10 +155,11 @@ async fn insert_product(pool: &PgPool, marker: &str, projection: &str) -> i64 {
 }
 
 async fn cleanup_product(pool: &PgPool, marker: &str) {
-    let _ = sqlx::query("DELETE FROM isahl.\"zc_id_prod-openapi-sales\" WHERE code = $1")
-        .bind(marker)
-        .execute(pool)
-        .await;
+    let _ = ::common::testing::cleanup_exec!(
+        pool,
+        "DELETE FROM isahl.\"zc_id_prod-openapi-sales\" WHERE code = $1",
+        marker
+    );
 }
 
 /// PROJ-005：产品行 ⇒ 投影集含该前缀；清除后 ⇒ 不再含（**marker 作用域**——
@@ -247,15 +248,17 @@ async fn cleanup_fixture(pool: &PgPool, client_id: &str) {
     .fetch_optional(pool)
     .await
     .unwrap_or(None);
-    let _ = sqlx::query("DELETE FROM isahl_auth.api_clients WHERE client_id = $1")
-        .bind(client_id)
-        .execute(pool)
-        .await;
+    let _ = ::common::testing::cleanup_exec!(
+        pool,
+        "DELETE FROM isahl_auth.api_clients WHERE client_id = $1",
+        client_id
+    );
     if let Some(uid) = svc {
-        let _ = sqlx::query("DELETE FROM isahl_auth.auth_users WHERE id = $1")
-            .bind(uid)
-            .execute(pool)
-            .await;
+        let _ = ::common::testing::cleanup_exec!(
+            pool,
+            "DELETE FROM isahl_auth.auth_users WHERE id = $1",
+            uid
+        );
     }
 }
 
@@ -273,8 +276,7 @@ async fn proj_006_pep_denies_outside_projection() {
     let (client_id, _client_row, svc_user) = create_fixture(&pool, &marker).await;
     insert_product(&pool, &marker, "measurement/units").await;
     global_cache().invalidate();
-    // 授权透传（PDP 无端点形态；与治理套件同法）
-    std::env::set_var("NGAC_FAIL_OPEN", "true");
+    // 授权透传（standalone 形态：sso_service_url 空 ⇒ 无 PDP 客户端；与治理套件同法）
 
     let app = awtest::init_service(
         App::new().service(
@@ -337,5 +339,4 @@ async fn proj_006_pep_denies_outside_projection() {
     cleanup_product(&pool, &marker).await;
     cleanup_fixture(&pool, &client_id).await;
     global_cache().invalidate();
-    std::env::remove_var("NGAC_FAIL_OPEN");
 }

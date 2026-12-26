@@ -29,27 +29,29 @@ async fn open_test_pool() -> Option<PgPool> {
 }
 
 async fn cleanup(pool: &PgPool) {
-    let _ = sqlx::query(
+    let _ = ::common::testing::cleanup_exec!(
+        pool,
         "DELETE FROM isahl_auth.ngac_association a USING isahl_auth.ngac_object_attribute oa \
          WHERE a.fk_object_attribute = oa.id AND oa.resource_type = $1",
-    )
-    .bind(RT)
-    .execute(pool)
-    .await;
-    let _ = sqlx::query("DELETE FROM isahl_auth.ngac_object_attribute WHERE resource_type = $1")
-        .bind(RT)
-        .execute(pool)
-        .await;
-    let _ =
-        sqlx::query("DELETE FROM isahl_auth.ngac_user_rr_attribute WHERE o_name LIKE 'zz-cond%'")
-            .execute(pool)
-            .await;
-    let _ = sqlx::query("DELETE FROM isahl_auth.ngac_user_attribute WHERE o_name LIKE 'zz-cond%'")
-        .execute(pool)
-        .await;
-    let _ = sqlx::query("DELETE FROM isahl_auth.auth_users WHERE username LIKE 'zz-cond%'")
-        .execute(pool)
-        .await;
+        RT
+    );
+    let _ = ::common::testing::cleanup_exec!(
+        pool,
+        "DELETE FROM isahl_auth.ngac_object_attribute WHERE resource_type = $1",
+        RT
+    );
+    let _ = ::common::testing::cleanup_exec!(
+        pool,
+        "DELETE FROM isahl_auth.ngac_user_rr_attribute WHERE o_name LIKE 'zz-cond%'"
+    );
+    let _ = ::common::testing::cleanup_exec!(
+        pool,
+        "DELETE FROM isahl_auth.ngac_user_attribute WHERE o_name LIKE 'zz-cond%'"
+    );
+    let _ = ::common::testing::cleanup_exec!(
+        pool,
+        "DELETE FROM isahl_auth.auth_users WHERE username LIKE 'zz-cond%'"
+    );
 }
 
 /// 夹具：用户 + 直派 UA（闭包含该 UA）+ 行 OA + 一条带 `conditions` 的 association（`read`）。

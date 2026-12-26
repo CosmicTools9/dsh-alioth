@@ -1,8 +1,0 @@
-{
-  "version": "1.0.0",
-  "note": "判据自测覆盖棘轮（SPEC_ENFORCEMENT_SUBSTRATE R1，只减不增）：带基线或含豁免/白名单判据、但尚未提供 --self-test 的门禁在此登记；补齐自测后 MUST 移除本行。元门禁 scripts/check/check-gate-hygiene.ts 校验。",
-  "acknowledged": [
-    "scripts/check/check-namespace-schema-drift.sh",
-    "scripts/check/check-openspec.sh"
-  ]
-}

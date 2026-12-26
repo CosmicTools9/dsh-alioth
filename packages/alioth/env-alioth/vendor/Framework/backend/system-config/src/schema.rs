@@ -94,16 +94,16 @@ fn llm_category() -> ConfigCategory {
                 Some(llm_preset(
                     "https://api.deepseek.com",
                     "deepseek-v4-pro",
-                    "deepseek-v4-flash",
+                    "deepseek-flash",
                 )),
             ),
             llm_provider(
                 "kimi",
                 "Kimi (月之暗面)",
-                "Moonshot Kimi API 接入",
+                "Kimi Code API 接入（Coding Plan 端点）",
                 Some(llm_preset(
                     "https://api.kimi.com/coding",
-                    "k3-256k",
+                    "k3.1-pro",
                     "kimi-for-coding",
                 )),
             ),
@@ -113,7 +113,7 @@ fn llm_category() -> ConfigCategory {
                 "智谱 GLM Coding Plan / 开放平台 API 接入",
                 Some(llm_preset(
                     "https://open.bigmodel.cn/api/coding/paas/v4",
-                    "glm-5.3",
+                    "glm-5.4",
                     "glm-5.3-flash",
                 )),
             ),
@@ -122,9 +122,20 @@ fn llm_category() -> ConfigCategory {
                 "MiniMax",
                 "MiniMax 开放平台 API 接入",
                 Some(llm_preset(
-                    "https://api.minimaxi.com",
-                    "MiniMax-M3",
-                    "MiniMax-M2.7",
+                    "https://api.minimax.cn",
+                    "MiniMax-M4",
+                    "MiniMax-M3.1-Flash",
+                )),
+            ),
+            // 阿里云百炼（Bailian / DashScope）按量计费 OpenAI 兼容端点
+            llm_provider(
+                "bailian",
+                "阿里云百炼",
+                "阿里云百炼（DashScope）按量计费 OpenAI 兼容接入",
+                Some(llm_preset(
+                    "https://dashscope.aliyuncs.com/compatible-mode/v1",
+                    "qwen4-max",
+                    "qwen3.8-flash",
                 )),
             ),
             // OpenAI 官方端点（OpenAI 兼容协议，后端经通用兼容层接入）
@@ -134,8 +145,8 @@ fn llm_category() -> ConfigCategory {
                 "OpenAI API 接入",
                 Some(serde_json::json!({
                     "base_url": "https://api.openai.com/v1",
-                    "model": "gpt-4o",
-                    "flash_model": "gpt-4o-mini",
+                    "model": "gpt-6.3-astra",
+                    "flash_model": "gpt-6-luna",
                 })),
             ),
             // Anthropic Messages API 与 OpenAI 兼容层协议不同，不给预设（防静默配错）
@@ -160,15 +171,18 @@ fn llm_common_schema() -> Vec<ConfigFieldSchema> {
             "服务商提供的 API Key",
         ),
         with_help(
-            with_placeholder(field("model", "默认模型", "text", false), "gpt-4o"),
-            "默认使用的模型名称",
+            with_placeholder(
+                field("flash_model", "默认模型（Flash）", "text", false),
+                "gpt-6-luna",
+            ),
+            "常规任务默认使用的 Flash 模型（轻量、快速、低成本）",
         ),
         with_help(
             with_placeholder(
-                field("flash_model", "快速模型", "text", false),
-                "gpt-4o-mini",
+                field("model", "旗舰模型（复杂任务）", "text", false),
+                "gpt-6.3-astra",
             ),
-            "轻量级快速模型名称，用于非推理类任务",
+            "复杂推理/长程规划等复杂任务使用的旗舰模型（Gateway 深度档 / Slow 角色）",
         ),
         with_help(
             with_default(
@@ -190,6 +204,15 @@ fn llm_common_schema() -> Vec<ConfigFieldSchema> {
                 serde_json::json!(0.7),
             ),
             "生成随机性参数 (0-2)",
+        ),
+        // provider 专属参数（不同 provider 参数表不同）：原样 JSON 下传，
+        // 由对应 provider 接入代码自行解析，未识别键忽略。
+        with_help(
+            with_placeholder(
+                field("provider_params", "Provider 专属参数 (JSON)", "textarea", false),
+                "{\"thinking_budget\": 16384}",
+            ),
+            "按 provider 参数表填写；仅该 provider 的接入代码会解析（如百炼 thinking_budget），未识别键忽略。仅放非敏感参数——API Key 等凭据只能用「API 密钥」字段（本 JSON 明文入库）",
         ),
     ]
 }

@@ -1,0 +1,5 @@
+# ns 点名技能基线（SKILL.md 命中 ns 专名词表的技能冻结集；ratchet，只减不增）
+# 再生：bun scripts/check/check-openspec-index-drift.ts --dump-ns-skills > scripts/check/baselines/ns-business-skills.txt
+# 规约引用：openspec/specs/spec-governance（platform-capability-admission）
+alioth-wz-box-remote-deploy
+wz-e2e-test-pattern

@@ -555,7 +555,7 @@ pub async fn ldap_login(
         &user_id.to_string(),
         "",
         false,
-        state.jwt_access_expiry_secs,
+        crate::auth::token_ttl::access_secs(),
     );
     claims.sid = session.session_token.clone();
 
@@ -571,7 +571,7 @@ pub async fn ldap_login(
     let refresh_token = match encode_refresh_token(
         &claims,
         &state.jwt_private_key,
-        state.jwt_refresh_expiry_secs,
+        crate::auth::token_ttl::refresh_secs(),
     ) {
         Ok(t) => t,
         Err(_) => {
@@ -596,7 +596,7 @@ pub async fn ldap_login(
     let response = set_refresh_cookie(
         response,
         &refresh_token,
-        state.jwt_refresh_expiry_secs,
+        crate::auth::token_ttl::refresh_secs(),
         None,
     );
     // 会话自举同批签发 CSRF（scope 命名 = 请求头 x-auth-cookie-scope，与令牌同规则）

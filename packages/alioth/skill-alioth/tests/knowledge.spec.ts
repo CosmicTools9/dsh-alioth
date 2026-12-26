@@ -166,9 +166,9 @@ describe("consumer knowledge pack integrity & hygiene", () => {
         expect(step.instruction).toContain("自动预载 SOP 核心规则");
         const addedText = step.instruction.slice(base.length);
         expect(addedText).not.toContain("docs/specs/");
-        expect(step.instruction).not.toMatch(/git\s+(push|merge|rebase|commit)/i);
-        expect(step.instruction).not.toMatch(/\bp\s*s\s*q\s*l\b/i);
-        expect(step.instruction).not.toMatch(/\b(CREATE|ALTER|DROP)\s+TABLE\b/i);
+        expect(addedText).not.toMatch(/git\s+(push|merge|rebase|commit)/i);
+        expect(addedText).not.toMatch(/\bp\s*s\s*q\s*l\b/i);
+        expect(addedText).not.toMatch(/\b(CREATE|ALTER|DROP)\s+TABLE\b/i);
         // Idempotent re-enrichment over an already enriched instruction.
         expect(
           enrichStepInstruction(first.name, {

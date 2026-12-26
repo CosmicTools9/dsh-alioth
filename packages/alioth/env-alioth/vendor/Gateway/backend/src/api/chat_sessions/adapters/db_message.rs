@@ -1,4 +1,5 @@
 use async_trait::async_trait;
+use common::sql_dispatch::{DynamicSql, SqlPart, StaticSql};
 use sqlx::PgPool;
 
 use crate::api::chat_sessions::adapters::db_message_meta;
@@ -88,7 +89,7 @@ impl MessageStorePort for SqlxMessageAdapter {
         user_id: i64,
         limit: i64,
     ) -> Result<Vec<MessageRow>, String> {
-        let sql = format!(
+        let sql = DynamicSql::build(
             r#"SELECT m.id, m.content, m."fk_sender-addr", m.created_at,
                       {}
                FROM isahl."zc_id_msgs-chat_ai" m
@@ -97,9 +98,13 @@ impl MessageStorePort for SqlxMessageAdapter {
                WHERE m.fk_thread = $1 AND s.created_by_id = $2 AND m.deleted_at IS NULL
                ORDER BY m.created_at DESC
                LIMIT $3"#,
-            META_SELECT, META_JOIN
-        );
-        let mut rows = sqlx::query_as::<_, MessageRow>(sqlx::AssertSqlSafe(sql.as_str()))
+            &[
+                SqlPart::Static(StaticSql::new(META_SELECT)),
+                SqlPart::Static(StaticSql::new(META_JOIN)),
+            ],
+        )
+        .map_err(|e| e.to_string())?;
+        let mut rows = sqlx::query_as::<_, MessageRow>(sql.sql_safe())
             .bind(session_id)
             .bind(user_id)
             .bind(limit)
@@ -118,7 +123,7 @@ impl MessageStorePort for SqlxMessageAdapter {
         // 用户侧判定：发送方不是智能体侧联系方式（`agent-<code>` 前缀 ∪ 历史 `llm-agent`，
         // 单一事实源见 memory_scope 常量）。共享联系人 llm-agent 不再新建，但历史行仍须排除。
         let agent_prefix = super::super::memory_scope::subject_contact_code_prefix_like();
-        let sql = format!(
+        let sql = DynamicSql::build(
             r#"SELECT m.id, m.content, m."fk_sender-addr", m.created_at,
                       {}
                FROM isahl."zc_id_msgs-chat_ai" m
@@ -132,9 +137,13 @@ impl MessageStorePort for SqlxMessageAdapter {
                         AND (ci.code LIKE $2 OR ci.code = $3)
                  )
                ORDER BY m.created_at DESC, m.id DESC LIMIT 1"#,
-            META_SELECT, META_JOIN
-        );
-        let row = sqlx::query_as::<_, MessageRow>(sqlx::AssertSqlSafe(sql.as_str()))
+            &[
+                SqlPart::Static(StaticSql::new(META_SELECT)),
+                SqlPart::Static(StaticSql::new(META_JOIN)),
+            ],
+        )
+        .map_err(|e| e.to_string())?;
+        let row = sqlx::query_as::<_, MessageRow>(sql.sql_safe())
             .bind(session_id)
             .bind(agent_prefix)
             .bind(super::super::memory_scope::LEGACY_SHARED_AI_CONTACT_CODE)
@@ -152,7 +161,7 @@ impl MessageStorePort for SqlxMessageAdapter {
         offset: i64,
         limit: i64,
     ) -> Result<Vec<MessageRow>, String> {
-        let sql = format!(
+        let sql = DynamicSql::build(
             r#"SELECT m.id, m.content, m."fk_sender-addr", m.created_at,
                       {}
                FROM isahl."zc_id_msgs-chat_ai" m
@@ -161,9 +170,13 @@ impl MessageStorePort for SqlxMessageAdapter {
                WHERE m.fk_thread = $1 AND s.created_by_id = $2 AND m.deleted_at IS NULL
                ORDER BY m.created_at ASC
                OFFSET $3 LIMIT $4"#,
-            META_SELECT, META_JOIN
-        );
-        let rows = sqlx::query_as::<_, MessageRow>(sqlx::AssertSqlSafe(sql.as_str()))
+            &[
+                SqlPart::Static(StaticSql::new(META_SELECT)),
+                SqlPart::Static(StaticSql::new(META_JOIN)),
+            ],
+        )
+        .map_err(|e| e.to_string())?;
+        let rows = sqlx::query_as::<_, MessageRow>(sql.sql_safe())
             .bind(session_id)
             .bind(user_id)
             .bind(offset)

@@ -60,23 +60,26 @@ async fn setup_approval_fixtures(pool: &PgPool) {
 async fn cleanup_approval_fixtures(pool: &PgPool) {
     let ids = [APPR_OPERATOR_A, APPR_CREATED_A, APPR_OTHER];
     // 意见链
-    sqlx::query(r#"DELETE FROM isahl."zc_id_deta-opinion" WHERE fk_list = ANY($1)"#)
-        .bind(&ids[..])
-        .execute(pool)
-        .await
-        .ok();
+    ::common::testing::cleanup_exec!(
+        pool,
+        r#"DELETE FROM isahl."zc_id_deta-opinion" WHERE fk_list = ANY($1)"#,
+        &ids[..]
+    )
+    .ok();
     // 主状态关系
-    sqlx::query(r#"DELETE FROM isahl."zc_id_lifecycle_r_primary-status" WHERE ref_left = ANY($1)"#)
-        .bind(&ids[..])
-        .execute(pool)
-        .await
-        .ok();
+    ::common::testing::cleanup_exec!(
+        pool,
+        r#"DELETE FROM isahl."zc_id_lifecycle_r_primary-status" WHERE ref_left = ANY($1)"#,
+        &ids[..]
+    )
+    .ok();
     // 审批单
-    sqlx::query(r#"DELETE FROM isahl."zc_id_oper-approve" WHERE id = ANY($1)"#)
-        .bind(&ids[..])
-        .execute(pool)
-        .await
-        .ok();
+    ::common::testing::cleanup_exec!(
+        pool,
+        r#"DELETE FROM isahl."zc_id_oper-approve" WHERE id = ANY($1)"#,
+        &ids[..]
+    )
+    .ok();
 }
 
 fn req_with_user(user_id: i64) -> actix_web::HttpRequest {
@@ -162,10 +165,8 @@ async fn t1_4_overview_scoped_to_user_with_mine() {
     let body = to_bytes(resp.into_body()).await.expect("body bytes");
     let json: serde_json::Value = serde_json::from_slice(&body).expect("overview json");
     let pending_total = json["data"]["counts"]["pending_total"]
-        .as_str()
-        .and_then(|s| s.parse::<i64>().ok())
-        .or_else(|| json["data"]["counts"]["pending_total"].as_i64())
-        .expect("counts.pending_total");
+        .as_i64()
+        .expect("counts.pending_total must be a JSON number");
     assert!(
         pending_total >= 2,
         "pending_total 应 >= 2（两个待办 fixture），got {}",
@@ -944,7 +945,7 @@ async fn t1_11_registration_approval_activates_user_via_fk_subject() {
     .expect("insert registration instance");
     sqlx::query(
         r#"INSERT INTO isahl.zc_id_operation_rr_event (id, ref_left, ref_right, created_by_id)
-           VALUES (isahl.gen_next_uid(267), $1, $2, 1)"#,
+           VALUES (isahl.gen_next_uid(329), $1, $2, 1)"#,
     )
     .bind(REG_OPER_11)
     .bind(REG_EVENT_11)

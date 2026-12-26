@@ -94,30 +94,34 @@ async fn cleanup(pool: &PgPool, vehicles: &[i64], plate: &str) {
             .await
             .expect("select period ids"),
         );
-        sqlx::query(r#"DELETE FROM isahl."zc_id_entity_rr_identity" WHERE ref_left = $1"#)
-            .bind(vehicle_id)
-            .execute(pool)
-            .await
-            .expect("delete plate bridges");
+        ::common::testing::cleanup_exec!(
+            pool,
+            r#"DELETE FROM isahl."zc_id_entity_rr_identity" WHERE ref_left = $1"#,
+            vehicle_id
+        )
+        .expect("delete plate bridges");
     }
     for period_id in periods {
-        sqlx::query(r#"DELETE FROM isahl."zc_id_segm-date" WHERE id = $1"#)
-            .bind(period_id)
-            .execute(pool)
-            .await
-            .expect("delete period");
+        ::common::testing::cleanup_exec!(
+            pool,
+            r#"DELETE FROM isahl."zc_id_segm-date" WHERE id = $1"#,
+            period_id
+        )
+        .expect("delete period");
     }
-    sqlx::query(r#"DELETE FROM isahl."zc_id_identity" WHERE upper(identity) = upper($1)"#)
-        .bind(plate)
-        .execute(pool)
-        .await
-        .expect("delete plate identity");
+    ::common::testing::cleanup_exec!(
+        pool,
+        r#"DELETE FROM isahl."zc_id_identity" WHERE upper(identity) = upper($1)"#,
+        plate
+    )
+    .expect("delete plate identity");
     for vehicle_id in vehicles {
-        sqlx::query(r#"DELETE FROM isahl."zc_id_stor-ctn-vehicle" WHERE id = $1"#)
-            .bind(vehicle_id)
-            .execute(pool)
-            .await
-            .expect("delete test vehicle");
+        ::common::testing::cleanup_exec!(
+            pool,
+            r#"DELETE FROM isahl."zc_id_stor-ctn-vehicle" WHERE id = $1"#,
+            vehicle_id
+        )
+        .expect("delete test vehicle");
     }
 }
 

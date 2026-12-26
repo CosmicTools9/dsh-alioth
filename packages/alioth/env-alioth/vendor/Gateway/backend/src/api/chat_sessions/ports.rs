@@ -168,6 +168,14 @@ pub trait LlmConfigPort: Send + Sync {
     async fn max_history_messages(&self) -> i64 {
         50
     }
+
+    /// 按能力加载独立 provider（插件式路由；change add-capability-routed-llm-providers）。
+    ///
+    /// 默认 `None`——仅 DB 实现按 provider 能力在生效行中挑选。能力缺失/装配失败
+    /// MUST 返回 `None`，消费方保持既有降级语义（语音 503 / 工具不注入 / OCR 回落本地链）。
+    async fn load_for_capability(&self, _capability: llm::Capability) -> Option<llm::LlmService> {
+        None
+    }
 }
 
 #[async_trait]

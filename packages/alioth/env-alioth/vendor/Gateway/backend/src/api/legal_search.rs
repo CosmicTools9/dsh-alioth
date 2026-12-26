@@ -86,6 +86,7 @@ pub async fn legal_search(
             level: None,
             limit: max_results,
             offset: 0,
+            visibility: None, // 法域 = 公共知识（模型级），不参与组织行级过滤
         },
     )
     .await

@@ -1,112 +1,79 @@
 [package]
 name = "alioth-gateway"
-version = "0.1.0"
-edition = "2021"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
 
 [dependencies]
-# 裁决（2026-09-27）：本 crate 自身不消费 openssl API；声明 openssl-sys vendored 只为在本 workspace
-# 构建图中钉住 vendored feature（lettre native-tls / vendored webauthn-rs-core 两个实际消费者的
-# 静态链接保障，裁决见根 Cargo.toml workspace.dependencies 注释）。
-openssl-sys = { version = "0.9.117", features = ["vendored"] }
-actix-web = "4.13"
-actix-multipart = "0.8"
-awc = "3"
+# 裁决（2026-09-27；2026-11-03 复核）：本 crate 自身不消费 openssl API；声明 openssl-sys vendored 只为在
+# 本 workspace 构建图中钉住 vendored feature（实际消费者 = lettre native-tls；静态链接保障，
+# 裁决见根 Cargo.toml workspace.dependencies 注释）。
+openssl-sys = { workspace = true }
+actix-web = { workspace = true }
+actix-multipart = { workspace = true }
 tokio = { workspace = true, features = ["full"] }
 sqlx = { workspace = true, features = ["postgres", "runtime-tokio", "chrono", "uuid", "json"] }
 serde = { workspace = true, features = ["derive"] }
 serde_json = { workspace = true }
-yaml_serde = { workspace = true }
-walkdir = { workspace = true }
 uuid = { workspace = true, features = ["v4", "serde"] }
 chrono = { workspace = true, features = ["serde"] }
 
 # Utilities
 thiserror = { workspace = true }
 anyhow = { workspace = true }
-env_logger = { workspace = true }
 log = { workspace = true }
 async-trait = { workspace = true }
 futures = { workspace = true }
-hex = { workspace = true }
-rand = { workspace = true }
 regex = { workspace = true }
-dotenvy = { workspace = true }
 
 # Cryptography
-argon2 = { workspace = true }
-aes-gcm = { workspace = true }
-base32 = { workspace = true }
 base64 = { workspace = true }
 sha2 = { workspace = true }
+hmac = { workspace = true }
 
-# 附件文档解析（chat 附件：pdf / xlsx / docx）
-pdf-extract = { workspace = true }
-lopdf = { workspace = true }
-calamine = { workspace = true }
-quick-xml = { workspace = true }
-zip = { workspace = true }
-
-# TOTP and QR code
-totp-rs = { workspace = true }
+# 附件文档解析已迁出（change add-sandboxed-external-source-execution）：
+# Gateway MUST NOT 解压/解析外源字节（lopdf/calamine/quick-xml/zip 依赖已移除）。
 
 # WebSocket
 actix-web-actors = { workspace = true }
 actix = { workspace = true }
-dashmap = { workspace = true }
 
 # JWT
 jsonwebtoken = { workspace = true }
-p256 = { workspace = true, features = ["pkcs8"] }
-
-# CORS 支持
-actix-cors = { workspace = true }
 
 # OAuth2/OIDC
 reqwest = { workspace = true, features = ["json", "stream"] }
-urlencoding = { workspace = true }
 url = { workspace = true }
 
 # NGAC contract (解耦 Gateway ↔ SSO 编译依赖)
 ngac-contract = { path = "../../Framework/backend/ngac-contract" }
-
-# JSONC 解析（JSON5 支持）
-json5 = { workspace = true }
-
-# Token 计数
-tiktoken-rs = "0.12"
-
-# JSON Schema 生成
-schemars = "1.2"
+# 判决参数合并语义单源（add-ngac-decision-params；纯函数 crate）
+ngac-decision = { path = "../../Framework/backend/ngac-decision" }
 
 # Prometheus metrics
 prometheus = { workspace = true }
 
-# LDAP
-ldap3 = { version = "0.12", features = ["tls-native"] }
-
-mime_guess = "2"
-
-# 安全相关
-zeroize = "1"
-secrecy = "0.10"
-
 rust_decimal = { workspace = true }
 
 # Framework modules (local paths)
-common = { path = "../../Framework/backend/common" }
-audit-writer = { path = "../../Framework/backend/audit-writer" }
+common = { path = "../../Framework/backend/common", features = ["email"] }
 # NGAC 主体/组织/身份共享内核（岗位任职桥写归口，M226/ADR A-3）
 identity-org = { path = "../../Framework/backend/identity-org" }
 outbound-client = { path = "../../Framework/backend/outbound-client" }
 # OpenAPI 计费聚合单源（`openapi-billing`）：发起收款端 `openapi::payment` 的权威金额来源
 # （与 SSO admin 计费报表共用同一份计价 SQL；change `add-openapi-payment-channel`）。
-openapi-billing = { path = "../../Framework/backend/openapi-billing" }
+openapi-billing = { path = "../../Framework/backend/openapi-billing", optional = true }
 # 微信支付协议面（平台共享适配器，≥2 ns 复用）：下单签名/验签/流水写径/自愈建表。
 # 依赖方向「消费方 → 适配器」为明示允许（适配器 MUST NOT 反向依赖 Gateway）。
-wechat-pay-adapter = { path = "../../Ext-adapter/wechat-pay/backend" }
+# D-052 装载语义补全（2026-10-12 用户裁决）：平台 crate 对适配器的编译依赖 MUST
+# optional + feature 门控（下方 `adapter-wechat-pay`）；未启用的构建不链接本适配器，
+# ns 组合根 feature `<ns>-adapter-wechat-pay` 经 instantiate-ns-host.ts 传递启用。
+wechat-pay-adapter = { path = "../../Ext-adapter/wechat-pay/backend", optional = true }
 i18n = { path = "../../Framework/backend/i18n" }
 llm = { path = "../../Framework/backend/llm" }
 doc-recognition = { path = "../../Framework/backend/doc-recognition" }
+ocr = { path = "../../Framework/backend/ocr" }
 ai-agent = { path = "../../Framework/backend/ai-agent" }
 version = { path = "../../Framework/backend/version" }
 encoding = { path = "../../Framework/backend/encoding" }
@@ -119,18 +86,28 @@ framework-inbox = { path = "../../Framework/backend/inbox" }
 framework-contacts = { path = "../../Framework/backend/contacts" }
 framework-presence = { path = "../../Framework/backend/presence" }
 framework-workspace-approval = { path = "../../Framework/backend/workspace-approval" }
-framework-file-manager = { path = "../../Framework/backend/file-manager", features = ["s3"] }
+framework-file-manager = { path = "../../Framework/backend/file-manager" }
 approval = { path = "../../Framework/backend/approval" }
 ontology-binding = { path = "../../Framework/backend/ontology-binding" }
 framework-scheduler = { path = "../../Framework/backend/scheduler" }
 gateway-sso = { path = "../../SSO/backend", optional = true }
 
 [dev-dependencies]
-actix-rt = { workspace = true }
+env_logger = { workspace = true }
 tempfile = { workspace = true }
+# 以下三项仅集成测试消费（生产代码零引用，2026-11-09 收敛：自 [dependencies] 下沉）：
+# openapi_payment_test（AES-256-GCM 回调解密）、pep_csrf_test（ES256 密钥对生成）、
+# gateway_auth_tdd_test / health_integration_test（测试服务器 CORS）。
+aes-gcm = { workspace = true }
+p256 = { workspace = true, features = ["pkcs8"] }
+actix-cors = { workspace = true }
 sqlx = { workspace = true, features = ["postgres", "runtime-tokio", "chrono", "uuid", "json", "macros"] }
 
 [features]
+# 微信支付协议消费面（openapi::payment 发起收款/到账回调，整模块 cfg 门控）：
+# 由 ns 组合根的 `<ns>-adapter-wechat-pay` feature 传递启用；未启用的 ns 构建不链接
+# 适配器 crate、无 /openapi/billing/* 路由（404，fail-closed）。
+adapter-wechat-pay = ["dep:wechat-pay-adapter", "dep:openapi-billing"]
 # preproc-proxy：Pre-Proc 未认证透明反代（/preproc/*、/api/pre_proc/*）——dev 形态默认开启；
 # 生产构建（scripts/build-ns.sh --no-default-features）不含 → 生产二进制无此路由（404）。
 sso = ["gateway-sso"]
@@ -145,3 +122,11 @@ sso-remote = []
 # 加入 default features 保持 dev 行为；生产构建（build-ns.sh --no-default-features）
 # 与 no-sso 形态不启用 → 路由完全不注册（404）。见 openspec change fix-gateway-proxy-standalone-auth。
 preproc-proxy = []
+
+# S3 对象存储后端（`framework-file-manager[s3]`）——dev 构建默认关（省 29 crate：aws-config /
+# aws-sdk-s3 / smithy 族）；部署构建（`scripts/build-ns.sh`）显式 `--features s3` 打开。
+s3 = ["framework-file-manager/s3"]
+
+# 继承平台根 [workspace.lints.cargo]（cargo 1.100 目录 manifest 裁决，见根 Cargo.toml）。
+[lints]
+workspace = true

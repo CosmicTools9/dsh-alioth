@@ -24,7 +24,7 @@ export interface Finding {
   ns: string;
   table: string;
   /** `layer-only` = 该层独有（仅平台层用；属预期差异，MUST 入基线而非报「不一致」） */
-  kind: 'mismatch' | 'unregistered' | 'unparsable' | 'layer-only';
+  kind: 'mismatch' | 'unregistered' | 'unparsable' | 'layer-only' | 'lifecycle-residual';
   detail: string;
 }
 
@@ -144,11 +144,11 @@ export function platformUrl(root: string): string {
   return entry?.default ?? 'postgres://localhost:5432/aliothstudio_dev';
 }
 
-/** 读平台登记：table_name → table_code（仅含带键者） */
+/** 读平台登记：table_name → table_code（仅 uid 类；生命周期链表 MUST NOT 携带 table_code） */
 export function collectRegistry(root: string): { registry: Registry; rows: number } | null {
   const rows = psqlRows(
     platformUrl(root),
-    "SELECT table_name, config->>'table_code' FROM isahl_meta.meta_collections WHERE config ? 'table_code' ORDER BY 1",
+    "SELECT c.table_name, c.config->>'table_code' FROM isahl_meta.meta_collections c WHERE c.config ? 'table_code' AND NOT EXISTS (SELECT 1 FROM isahl.gf_uid_table_order() o WHERE o.table_name = c.table_name AND o.is_lifecycle) ORDER BY 1",
   );
   if (rows === null) return null;
   const registry: Registry = {};
@@ -158,6 +158,28 @@ export function collectRegistry(root: string): { registry: Registry; rows: numbe
     if (Number.isSafeInteger(n)) registry[table] = n;
   }
   return { registry, rows: rows.length };
+}
+
+/** 生命周期链成员（DB 设施 `gf_uid_table_order().is_lifecycle`；读取失败返回 null）。 */
+export function collectLifecycleTables(root: string): Set<string> | null {
+  const rows = psqlRows(
+    platformUrl(root),
+    "SELECT table_name FROM isahl.gf_uid_table_order() WHERE is_lifecycle ORDER BY 1",
+  );
+  if (rows === null) return null;
+  return new Set(rows.map(([table]) => table).filter((t): t is string => Boolean(t)));
+}
+
+/** 生命周期链表携带 `config.table_code` 的残留（设计禁止；读取失败返回 null）。 */
+export function collectLifecycleTableCodeResiduals(root: string): Array<{ table: string; code: string }> | null {
+  const rows = psqlRows(
+    platformUrl(root),
+    "SELECT c.table_name, c.config->>'table_code' FROM isahl_meta.meta_collections c JOIN isahl.gf_uid_table_order() o ON o.table_name = c.table_name AND o.is_lifecycle WHERE c.config ? 'table_code' ORDER BY 1",
+  );
+  if (rows === null) return null;
+  return rows
+    .filter(([table]) => Boolean(table))
+    .map(([table, code]) => ({ table, code: code ?? '' }));
 }
 
 /** 平台库中登记是否含该表的行（缺行 ≠ 缺键） */

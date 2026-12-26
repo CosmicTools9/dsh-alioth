@@ -15,6 +15,7 @@ pub mod org_scheme;
 pub mod plates;
 pub mod repository;
 pub mod service;
+pub mod subject_binding;
 pub mod subject_status;
 
 pub use handlers::identities::configure_identities;

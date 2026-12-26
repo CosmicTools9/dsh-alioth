@@ -1,11 +1,12 @@
 {
   "version": "1.0.0",
-  "note": "clippy 棘轮清单（只增不减）：已清零 crate 逐批以 `-D warnings` 全 crate 面复核。owner = scripts/check/check-rust-clippy-ratchet.ts；接线于 scripts/pre/gates.ts push 阶段，check-all.sh SKIP_NOTES 登记。",
+  "note": "clippy 棘轮清单（只增不减）：已清零 crate 逐批以 `-D warnings` 全 crate 面复核。owner = scripts/check/check-rust-clippy-ratchet.ts；接线于 scripts/pre/gates.ts push 阶段，run-gates t1 SKIP_NOTES 登记。",
   "workspaces": [
     {
       "id": "root",
       "dir": ".",
       "packages": [
+        "agent-capability-adapter",
         "after-sales-writer",
         "ai-agent",
         "alioth-gateway",
@@ -43,7 +44,8 @@
         "system-config",
         "trigger-registry",
         "version",
-        "waybill-writer"
+        "waybill-writer",
+        "wechat-pay-adapter"
       ]
     },
     {

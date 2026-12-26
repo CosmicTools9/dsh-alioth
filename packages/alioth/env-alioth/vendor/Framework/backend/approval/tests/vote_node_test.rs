@@ -324,7 +324,7 @@ async fn vote_abstain_triggers_auto_reject_when_quorum_unmet() {
     let pool = connect_test_db().await;
     setup_test_schema(&pool).await.unwrap();
     seed_voters(&pool, "abs").await;
-    grant_user_access(&pool, VOTER_1, "approval-instances", &["approve"])
+    grant_user_access(&pool, VOTER_1, "approval_instances", &["approve"])
         .await
         .unwrap();
     let bus: Arc<dyn DomainEventBus> = Arc::new(InMemoryEventBus::new());
@@ -518,7 +518,7 @@ async fn vote_quorum_config_mutual_exclusion_and_range() {
 async fn abstain_rejected_on_non_vote_instance() {
     let pool = connect_test_db().await;
     setup_test_schema(&pool).await.unwrap();
-    grant_user_access(&pool, USER_ID, "approval-instances", &["approve"])
+    grant_user_access(&pool, USER_ID, "approval_instances", &["approve"])
         .await
         .unwrap();
     let bus: Arc<dyn DomainEventBus> = Arc::new(InMemoryEventBus::new());
@@ -612,7 +612,7 @@ async fn vote_weighted_sources_quorum_advances_on_weight_sum() {
             .unwrap();
         }
     }
-    grant_user_access(&pool, USER_ID, "approval-instances", &["approve"])
+    grant_user_access(&pool, USER_ID, "approval_instances", &["approve"])
         .await
         .unwrap();
     let bus: Arc<dyn DomainEventBus> = Arc::new(InMemoryEventBus::new());
@@ -684,7 +684,7 @@ async fn vote_quorum_gate_advances_after_quorum_met() {
     setup_test_schema(&pool).await.unwrap();
     seed_voters(&pool, "gate").await;
     // VOTER_1 以审批人身份执行 approve（NGAC 资源级 approve 授权即可，无 operator 强校验）
-    grant_user_access(&pool, VOTER_1, "approval-instances", &["approve"])
+    grant_user_access(&pool, VOTER_1, "approval_instances", &["approve"])
         .await
         .unwrap();
     let bus: Arc<dyn DomainEventBus> = Arc::new(InMemoryEventBus::new());
@@ -752,5 +752,131 @@ async fn vote_quorum_gate_advances_after_quorum_met() {
         conclusion_count(&pool, flow_id).await,
         1,
         "quorum 达标应推进到 end 并物化结论"
+    );
+}
+
+/// 回归（avic-vote-quorum-materialized）：**无 rr_approve 桥**的 vote 节点（CCB 票源形态）
+/// 众数口径 MUST 取已物化实例数。旧口径 assignees.len()=0 ⇒ threshold=0 ⇒ 首票即推进
+/// （先到先得、余票被取消）——本用例以 3 张人工票锁死「未达标必须等待」。
+#[tokio::test]
+async fn vote_quorum_counts_materialized_instances_without_bridge() {
+    let pool = connect_test_db().await;
+    setup_test_schema(&pool).await.unwrap();
+    let bus: Arc<dyn DomainEventBus> = Arc::new(InMemoryEventBus::new());
+    let app = build_app!(pool, bus);
+    let (scope_id, entity_id) = seed_task_commission(&pool).await;
+
+    // 无 role 的 vote 节点 ⇒ publish 不落岗位桥 ⇒ resolve_node_assign 恒空（CCB 形态）
+    let mut g = vote_graph(3);
+    g["nodes"][1].as_object_mut().unwrap().remove("role");
+    // 缺省 quorum（CCB 票源真实形态：timeline 只有 voteSourcesCcb，无 quorum/quorumPct）
+    // ⇒ 阈值走 total_weight = 众数（voters_total）路径——本用例的判定面
+    g["nodes"][1].as_object_mut().unwrap().remove("quorum");
+    let flow_id = create_flow(&pool, "NoBridge", Some(scope_id), &g).await;
+    let (s, b) = post_json!(
+        &app,
+        &format!("/test/approval-flows/{flow_id}/publish"),
+        json!({})
+    );
+    assert_eq!(s, 200, "publish 应 200: {b}");
+
+    // initiate：无岗位桥 ⇒ 单张 NULL 操作人兜底票；软删后人工物化 3 张委员会票
+    let (s, _b) = post_json!(
+        &app,
+        &format!("/test/approval-flows/{flow_id}/initiate"),
+        json!({"entity_table": "zc_id_task-commission", "entity_id": entity_id})
+    );
+    assert_eq!(s, 200);
+    sqlx::query(
+        r#"UPDATE isahl."zc_id_oper-approve" SET deleted_at = NOW()
+           WHERE fk_subject = $1 AND deleted_at IS NULL"#,
+    )
+    .bind(VOTER_1)
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    let (op_id, carrier_id): (i64, i64) = sqlx::query_as(
+        r#"SELECT rro.ref_right, oe.ref_right
+           FROM isahl."zc_id_process_rr_operation" rro
+           JOIN isahl.zc_id_operation_rr_event oe
+             ON oe.ref_left = rro.ref_right AND oe.deleted_at IS NULL
+           WHERE rro.ref_left = $1 AND rro.code = 'v' AND rro.deleted_at IS NULL
+           LIMIT 1"#,
+    )
+    .bind(flow_id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    let (dk_scene, dk_factor, dk_function) =
+        ontology_binding::resolve(&pool, ("JE", "FMA", "↓_CH"))
+            .await
+            .unwrap();
+    let mut ids: Vec<i64> = Vec::new();
+    for _ in 0..3 {
+        let iid: i64 = sqlx::query_scalar(
+            r#"INSERT INTO isahl."zc_id_oper-approve"
+               (id, notice, code, fk_subject, fk_operator, created_by_id, tpl_id, _f_, _t_, dk_scene, dk_factor, dk_function)
+               VALUES (isahl.gen_next_zuid(), 'CCB 投票', 'CCB 投票', $1, $1, $1, $2, '实现', '实例', $3, $4, $5)
+               RETURNING id"#,
+        )
+        .bind(VOTER_1)
+        .bind(op_id)
+        .bind(dk_scene)
+        .bind(dk_factor)
+        .bind(dk_function)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            r#"INSERT INTO isahl.zc_id_operation_rr_event (id, ref_left, ref_right, created_by_id)
+               VALUES (isahl.gen_next_uid(329), $1, $2, $3)"#,
+        )
+        .bind(iid)
+        .bind(carrier_id)
+        .bind(VOTER_1)
+        .execute(&pool)
+        .await
+        .unwrap();
+        ids.push(iid);
+    }
+
+    // 第 1 票：quorum=3 未达 ⇒ MUST 等待（旧口径 threshold=0 会立刻推进）
+    let (s, b) = post_json!(
+        &app,
+        &format!("/test/approval-instances/{}/approve", ids[0]),
+        json!({"opinion": "同意"})
+    );
+    assert_eq!(s, 200, "approve 应 200: {b}");
+    assert_eq!(
+        conclusion_count(&pool, flow_id).await,
+        0,
+        "quorum=3 仅 1 票 —— 众数口径失效（首票即推进）"
+    );
+
+    // 第 2 票：仍未达 ⇒ 等待
+    let (s, _b) = post_json!(
+        &app,
+        &format!("/test/approval-instances/{}/approve", ids[1]),
+        json!({"opinion": "同意"})
+    );
+    assert_eq!(s, 200);
+    assert_eq!(
+        conclusion_count(&pool, flow_id).await,
+        0,
+        "2/3 票未达 quorum 应继续等待"
+    );
+
+    // 第 3 票：达标 ⇒ 推进到 end 并物化结论
+    let (s, _b) = post_json!(
+        &app,
+        &format!("/test/approval-instances/{}/approve", ids[2]),
+        json!({"opinion": "同意"})
+    );
+    assert_eq!(s, 200);
+    assert_eq!(
+        conclusion_count(&pool, flow_id).await,
+        1,
+        "3/3 达标应推进并物化结论"
     );
 }

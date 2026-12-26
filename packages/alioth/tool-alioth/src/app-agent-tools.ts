@@ -498,8 +498,8 @@ export function registerAppAgentTools(
         steps: {
           type: "array",
           required: true,
-          description:
-            '顺序调试步骤列表（自动前置 debug_start、末尾补 debug_stop；params.session 省略时桥自动填当前会话 id。断点典型顺序：debug_breakpoint → wait_paused → debug_stack/debug_resume；注意 debug_eval 走全局 Runtime.evaluate 读全局变量/globalThis，函数局部变量用 debug_stack 查看）',
+        description:
+          '顺序调试步骤列表（自动前置 debug_start、末尾补 debug_stop；params.session 省略时桥自动填当前会话 id）。脚本以非暂停模式启动，代码请用 setInterval 反复调用目标函数保持存活（例如函数内计算 + setInterval(() => target(), 120)），随后在函数体行下断点由周期执行命中。debug_breakpoint 的 line 为 0-based 行号（源码第 N 行填 N-1），file 省略或 "$SCRIPT" 自动填本次脚本名；wait_paused 超参为 timeout_ms（兼容 camelCase timeoutMs）。典型顺序：debug_breakpoint → wait_paused → debug_stack（读当前帧局部变量 locals）→ debug_resume。注意 debug_eval 走全局 Runtime.evaluate 只读全局变量/globalThis',
           items: {
             type: "object",
             additionalProperties: true,
@@ -575,6 +575,13 @@ export function registerAppAgentTools(
             )
             .map((step) => {
               const params = { ...step.params };
+              if (
+                step.tool === "wait_paused" &&
+                typeof params.timeoutMs === "number" &&
+                params.timeout_ms === undefined
+              ) {
+                params.timeout_ms = params.timeoutMs;
+              }
               if (
                 step.tool === "debug_breakpoint" &&
                 (params.file === undefined || params.file === "$SCRIPT")

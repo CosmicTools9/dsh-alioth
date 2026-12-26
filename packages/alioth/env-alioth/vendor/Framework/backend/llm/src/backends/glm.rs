@@ -5,9 +5,9 @@
 //!   与 DeepSeek backend 的 `/v1/chat/completions` 不同，故独立 backend 而非复用）
 //! - 默认端点：Coding Plan `https://open.bigmodel.cn/api/coding/paas/v4`；
 //!   通用 API 经 base_url 覆盖为 `https://open.bigmodel.cn/api/paas/v4`
-//! - Bearer token 认证；`thinking` 仅发送 `{"type":"enabled"}`——GLM-5.3 不支持
+//! - Bearer token 认证；`thinking` 仅发送 `{"type":"enabled"}`——GLM-5.3/5.4 不支持
 //!   禁用思考，请求中的 `disabled` 值剔除不发送（发送即 400，API 默认始终思考）
-//! - `reasoning_effort`: low/high/max（GLM-5.3 官方档位；经 `ReasoningEffort`
+//! - `reasoning_effort`: low/high/max（GLM-5.3/5.4 官方档位；经 `ReasoningEffort`
 //!   统一映射，Medium 省略走 API 默认 max 并保持前缀缓存）
 //! - Streaming via SSE（`stream: true`，复用共享 SSE 解析器）
 
@@ -19,7 +19,7 @@ use serde::{Deserialize, Serialize};
 use super::{BackendError, CompletionRequest, CompletionResponse, LlmBackend, ToolCallResult};
 
 const DEFAULT_BASE_URL: &str = "https://open.bigmodel.cn/api/coding/paas/v4";
-const DEFAULT_MODEL: &str = "glm-5.3";
+const DEFAULT_MODEL: &str = "glm-5.4";
 const DEFAULT_FLASH_MODEL: &str = "glm-5.3-flash";
 
 /// GLM 请求体（OpenAI-compatible；reasoning_effort 走 GLM-5.3 官方档位 low/high/max）。
@@ -386,6 +386,11 @@ impl LlmBackend for GlmBackend {
             usage,
             finish_reason: choice.finish_reason.clone(),
             raw,
+            reasoning_content: None,
+            server_tool_calls: None,
+            annotations: vec![],
+            title: None,
+            usage_details: Default::default(),
         })
     }
 
@@ -402,32 +407,12 @@ impl LlmBackend for GlmBackend {
         let url = self.endpoint();
         let headers = self.build_headers();
         let timeout = self.timeout_seconds;
-        let model = self.default_model.clone();
-        let system = req.system.clone();
-        let prompt = req.prompt.clone();
-        let history = req.history.clone();
         let finish_slot = std::sync::Arc::new(std::sync::Mutex::new(None));
         let slot_task = finish_slot.clone();
 
         let stream = futures_util::stream::once(async move {
-            let mut messages: Vec<serde_json::Value> = Vec::new();
-            if let Some(sys) = &system {
-                if !sys.is_empty() {
-                    messages.push(serde_json::json!({"role": "system", "content": sys}));
-                }
-            }
-            for (role, content) in &history {
-                messages.push(serde_json::json!({"role": role, "content": content}));
-            }
-            messages.push(serde_json::json!({"role": "user", "content": prompt}));
-            let body = serde_json::json!({
-                "model": model,
-                "messages": messages,
-                "stream": true,
-                "temperature": req.temperature,
-                "max_tokens": req.max_tokens,
-                "top_p": req.top_p,
-            });
+            // 与 build_body 同口径（model_override / reasoning_effort / max_completion_tokens 等）。
+            let body = self.build_body(&req, true);
 
             let response = match client.post(&url).headers(headers).json(&body).send().await {
                 Ok(r) => r,
@@ -587,6 +572,15 @@ mod tests {
             thinking: None,
             service_tier: None,
             reasoning_split: None,
+            safety_check: None,
+            history_rich: vec![],
+            web_tools: Default::default(),
+            title: false,
+            user_tag: None,
+            reminder: None,
+            response_schema: None,
+            strict_tools: false,
+            prefix_completion: false,
         };
         let body = backend.build_body(&req, false);
         let json = serde_json::to_value(&body).expect("serialize");
@@ -599,6 +593,52 @@ mod tests {
         assert!(json.get("thinking").is_none());
         assert!(json.get("frequency_penalty").is_none());
         assert_eq!(json["stream"], false);
+    }
+
+    #[test]
+    fn stream_body_uses_request_model_and_reasoning_effort() {
+        let backend = GlmBackend::new(
+            "k".to_string(),
+            None,
+            "glm-5.3".to_string(),
+            "glm-5.3".to_string(),
+            30,
+        )
+        .expect("backend");
+        let req = CompletionRequest {
+            model: "glm-5.3-flash".to_string(),
+            system: None,
+            history: vec![],
+            prompt: "ping".to_string(),
+            images: vec![],
+            tools: vec![],
+            temperature: 1.0,
+            max_tokens: 16384,
+            top_p: 1.0,
+            frequency_penalty: 0.0,
+            presence_penalty: 0.0,
+            reasoning_effort: Some(crate::types::ReasoningEffort::High),
+            response_format: None,
+            thinking: None,
+            service_tier: None,
+            reasoning_split: None,
+            safety_check: None,
+            history_rich: vec![],
+            web_tools: Default::default(),
+            title: false,
+            user_tag: None,
+            reminder: None,
+            response_schema: None,
+            strict_tools: false,
+            prefix_completion: false,
+        };
+        let json = serde_json::to_value(backend.build_body(&req, true)).expect("serialize");
+        assert_eq!(
+            json["model"], "glm-5.3-flash",
+            "stream MUST honor model_override"
+        );
+        assert_eq!(json["stream"], true);
+        assert_eq!(json["reasoning_effort"], "high");
     }
 
     #[test]
@@ -628,6 +668,15 @@ mod tests {
             thinking: None,
             service_tier: None,
             reasoning_split: None,
+            safety_check: None,
+            history_rich: vec![],
+            web_tools: Default::default(),
+            title: false,
+            user_tag: None,
+            reminder: None,
+            response_schema: None,
+            strict_tools: false,
+            prefix_completion: false,
         };
         let json = serde_json::to_value(backend.build_body(&base, false)).expect("serialize");
         assert_eq!(json["reasoning_effort"], "max");
@@ -668,6 +717,15 @@ mod tests {
             thinking: Some("disabled".to_string()),
             service_tier: None,
             reasoning_split: None,
+            safety_check: None,
+            history_rich: vec![],
+            web_tools: Default::default(),
+            title: false,
+            user_tag: None,
+            reminder: None,
+            response_schema: None,
+            strict_tools: false,
+            prefix_completion: false,
         };
         let json = serde_json::to_value(backend.build_body(&base, false)).expect("serialize");
         // GLM-5.3 不支持 disabled（发送即 400）——剔除走 API 默认（始终思考）

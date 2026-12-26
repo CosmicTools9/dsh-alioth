@@ -173,7 +173,7 @@ async fn approve_one(pool: &PgPool, flow_id: i64, code: &str) -> i64 {
 async fn condition_exclusive_first_match_wins() {
     let pool = connect_test_db().await;
     setup_test_schema(&pool).await.unwrap();
-    grant_user_access(&pool, USER_ID, "approval-instances", &["approve"])
+    grant_user_access(&pool, USER_ID, "approval_instances", &["approve"])
         .await
         .unwrap();
     let bus: Arc<dyn DomainEventBus> = Arc::new(InMemoryEventBus::new());
@@ -314,7 +314,7 @@ async fn condition_invalid_routing_rejected() {
 async fn branch_local_join_does_not_wait_other_region() {
     let pool = connect_test_db().await;
     setup_test_schema(&pool).await.unwrap();
-    grant_user_access(&pool, USER_ID, "approval-instances", &["approve"])
+    grant_user_access(&pool, USER_ID, "approval_instances", &["approve"])
         .await
         .unwrap();
     let bus: Arc<dyn DomainEventBus> = Arc::new(InMemoryEventBus::new());

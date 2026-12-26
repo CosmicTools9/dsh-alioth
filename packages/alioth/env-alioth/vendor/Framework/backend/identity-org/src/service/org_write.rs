@@ -12,6 +12,7 @@
 
 use actix_web::HttpResponse;
 use common::data::ApiResponse;
+use common::sql_dispatch::{DynamicSql, Ident, SqlPart, StaticSql};
 use common::AliothError as ApiError;
 use sqlx::{AssertSqlSafe, PgPool};
 
@@ -228,13 +229,14 @@ pub async fn create_position(
 
     write_position_bridges(&mut tx, base.0, &body.org_ids, &body.sub_org_ids, user_id).await?;
 
-    let full: PositionRow = sqlx::query_as::<_, PositionRow>(AssertSqlSafe(
-        format!(
+    let full: PositionRow = sqlx::query_as::<_, PositionRow>(
+        DynamicSql::build(
             "{} WHERE p.id = $1 AND p.deleted_at IS NULL",
-            POSITION_SELECT
+            &[SqlPart::Static(StaticSql::new(POSITION_SELECT))],
         )
-        .as_str(),
-    ))
+        .map_err(|e| ApiError::Internal(e.to_string()))?
+        .sql_safe(),
+    )
     .bind(base.0)
     .fetch_one(&mut *tx)
     .await
@@ -308,13 +310,14 @@ pub async fn update_position(
 
     write_position_bridges(&mut tx, base.0, &body.org_ids, &body.sub_org_ids, user_id).await?;
 
-    let full: PositionRow = sqlx::query_as::<_, PositionRow>(AssertSqlSafe(
-        format!(
+    let full: PositionRow = sqlx::query_as::<_, PositionRow>(
+        DynamicSql::build(
             "{} WHERE p.id = $1 AND p.deleted_at IS NULL",
-            POSITION_SELECT
+            &[SqlPart::Static(StaticSql::new(POSITION_SELECT))],
         )
-        .as_str(),
-    ))
+        .map_err(|e| ApiError::Internal(e.to_string()))?
+        .sql_safe(),
+    )
     .bind(id)
     .fetch_one(&mut *tx)
     .await
@@ -844,9 +847,12 @@ pub async fn create_department(
 
     // 组织叶表选择（白名单字面量，无注入）：department（默认）/ non_banking_legal；
     // legal → 400（法人中间层禁写，须指定具体叶表）；bank-commercial → 400（走银行专属通道）；未知值 → 400
+    // 值 = **裸表名**（schema 由 SQL 字面量 `isahl.` 承担）：`Ident` 是单标识符校验器，
+    // 传「schema.表」或带引号形态会被整体再引号化（`"isahl.""t"""`）⇒ 42P01。
+    // 2026-11-10 实证：74877afa2 的 sql-dispatch 迁移传入 `isahl."t"` ⇒ 建部门 500。
     let target = match body.leaf.as_deref().unwrap_or("department") {
-        "department" => "isahl.\"zc_id_orga-department\"",
-        "non_banking_legal" => "isahl.\"zc_id_orga-non-banking-legal\"",
+        "department" => "zc_id_orga-department",
+        "non_banking_legal" => "zc_id_orga-non-banking-legal",
         // 叶表写入规则（2026-08-29 裁决）：法人中间层 zc_id_orga-legal 禁写——
         // "legal" 曾映射中间层，违规源头已掐灭；法人须明确叶表。
         "legal" => {
@@ -868,13 +874,16 @@ pub async fn create_department(
         }
     };
     // 最小列集 INSERT（+ created_by_id 落 owner 槽）：orga-non-banking-legal 有 fk_representative 可空列（缺省不写）
-    let sql = format!(
-        r#"INSERT INTO {} (notice, code, comments, created_by_id)
+    let sql = DynamicSql::build(
+        r#"INSERT INTO isahl.{} (notice, code, comments, created_by_id)
             VALUES ($1, $2, $3, $4)
             RETURNING id, notice::text, COALESCE(code, ''), comments"#,
-        target
-    );
-    let row: (i64, String, String, String) = sqlx::query_as(AssertSqlSafe(sql.as_str()))
+        &[SqlPart::Ident(
+            Ident::parse(target).map_err(|e| ApiError::Internal(e.to_string()))?,
+        )],
+    )
+    .map_err(|e| ApiError::Internal(e.to_string()))?;
+    let row: (i64, String, String, String) = sqlx::query_as(sql.sql_safe())
         .bind(&body.name)
         .bind(&code)
         .bind(&body.comments)
@@ -963,13 +972,14 @@ pub async fn update_department(
     }
 
     // 重查（父 id 经桥派生，保证响应与桥一致）
-    let row: Option<DepartmentRow> = sqlx::query_as(AssertSqlSafe(
-        format!(
+    let row: Option<DepartmentRow> = sqlx::query_as(
+        DynamicSql::build(
             "{} WHERE d.id = $1 AND d.deleted_at IS NULL",
-            DEPARTMENT_SELECT
+            &[SqlPart::Static(StaticSql::new(DEPARTMENT_SELECT))],
         )
-        .as_str(),
-    ))
+        .map_err(|e| ApiError::Internal(e.to_string()))?
+        .sql_safe(),
+    )
     .bind(id)
     .fetch_optional(pool)
     .await

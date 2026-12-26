@@ -24,6 +24,9 @@ pub mod governance;
 pub mod idempotency;
 pub mod metering;
 pub mod outbound_admin;
+// 微信支付协议消费面：整模块 feature 门控（D-052 2026-10-12 裁决）——未启用
+// `adapter-wechat-pay` 的构建不链接 wechat-pay-adapter，billing 两端点不存在（404）。
+#[cfg(feature = "adapter-wechat-pay")]
 pub mod payment;
 pub mod projection;
 
@@ -167,18 +170,17 @@ pub fn configure_routes(cfg: &mut web::ServiceConfig, pool: sqlx::PgPool) {
         .route(
             "/openapi/provider-catalog",
             web::get().to(get_provider_catalog),
-        )
-        // 发起收款（change add-openapi-payment-channel）：金额取自计费聚合单源
-        .route(
-            "/openapi/billing/pay",
-            web::post().to(payment::post_billing_pay),
-        )
-        // 到账回调（第二阶段）：公开路径 + 服务侧验签补偿（无 JWT；见 host 公开路径白名单）
-        .route(
-            "/openapi/billing/notify",
-            web::post().to(payment::post_billing_notify),
-        )
-        .service(web::scope("/openapi").configure(outbound_admin::register))
+        );
+
+    // 发起收款/到账回调（change add-openapi-payment-channel）：整面 feature 门控
+    // （`adapter-wechat-pay`；ns 组合根按适配器面传递启用）——金额取自计费聚合单源，
+    // 到账回调为公开路径 + 服务侧验签补偿（无 JWT；见 host 公开路径白名单）。
+    // MUST 注册于下方 `/openapi` scope service **之前**：actix 按注册序匹配，前缀 scope
+    // 会先吞掉 `/openapi/billing/*` 再由内层 404（门控化首轮实测）。
+    #[cfg(feature = "adapter-wechat-pay")]
+    payment::configure_routes(cfg);
+
+    cfg.service(web::scope("/openapi").configure(outbound_admin::register))
         .app_data(web::Data::new(pool));
 }
 
@@ -623,7 +625,20 @@ mod route_registration_tests {
                 resp.status()
             );
         }
-        // POST 端点（发起收款）：路由存在即非 404（无注册行时为 503，方法不匹配为 405）
+    }
+
+    /// billing 两端点仅存在于启用 `adapter-wechat-pay` 的构建（D-052 门控化）：
+    /// 路由存在即非 404（pay 无注册行时 503；notify 无签名头时 400）。
+    #[actix_web::test]
+    #[cfg(feature = "adapter-wechat-pay")]
+    async fn payment_routes_are_registered() {
+        let pool =
+            sqlx::PgPool::connect_lazy("postgres://localhost/nonexistent").expect("lazy pool");
+        let app = test::init_service(
+            App::new()
+                .service(web::scope("/api").configure(|cfg| configure_routes(cfg, pool.clone()))),
+        )
+        .await;
         let req = test::TestRequest::post()
             .uri("/api/openapi/billing/pay")
             .set_json(serde_json::json!({ "client_id": "c1", "month": "2026-01" }))
@@ -636,7 +651,7 @@ mod route_registration_tests {
             resp.status()
         );
 
-        // POST 端点（到账回调，公开路径）：路由存在即非 404（无签名头时为 400，无注册行时为 503）
+        // 到账回调（公开路径）：无签名头时 400，无注册行时 503
         let req = test::TestRequest::post()
             .uri("/api/openapi/billing/notify")
             .set_json(serde_json::json!({}))

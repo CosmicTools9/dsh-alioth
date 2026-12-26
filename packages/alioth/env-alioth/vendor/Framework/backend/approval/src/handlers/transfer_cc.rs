@@ -4,7 +4,8 @@
 //! 记录审批意见明细（zc_id_deta-opinion）并更新实例审批人（transfer）。
 //!
 //! ## NGAC 说明
-//! 当前复用已注册的 "approve" action；待 ngac_access_right 注册 "transfer"/"cc" 后替换。
+//! 使用专用动作位 "transfer"/"cc"（词表 seed-ngac-01 已注册；user UA 集合授予见
+//! ngac_seed 4b3）；行级 OA 缺失时 PDP 按集合关联放行。
 //!
 //! ## 路由
 //! - `POST /approval-instances/{id}/transfer` — 转交
@@ -31,6 +32,9 @@ pub struct TargetBody {
     #[serde(with = "common::serde_zuid")]
     pub target_id: i64,
     pub opinion: Option<String>,
+    /// 意见附件（opinion-attachments；zuid 字符串序列化；悬空引用 400 不落）
+    #[serde(default, with = "common::serde_zuid::seq")]
+    pub attachment_ids: Vec<i64>,
 }
 
 const TRANSFER_NOTICE: &str = "审批转交";
@@ -57,6 +61,7 @@ pub async fn transfer(
     )
     .await?;
     let opinion = body.opinion.as_deref().unwrap_or("");
+    super::approve_reject::assert_files_exist(pool.get_ref(), &body.attachment_ids).await?;
     let target_id = body.target_id;
 
     // 校验实例存在（转交/加签意见挂实例 id，非事件 id——fk_index 契约）
@@ -89,14 +94,15 @@ pub async fn transfer(
             .map_err(|e| ApiError::Database(e.to_string()))?;
     sqlx::query(
         r#"INSERT INTO isahl."zc_id_deta-opinion"
-           (id, notice, opinion, fk_list, fk_biller, ak_forwarding, qk_date, created_at, dk_scene, dk_factor, dk_function)
-           VALUES (isahl.gen_next_zuid(), $1, $2, $3, $4, $5, $6, NOW(), $7, $8, $9)"#,
+           (id, notice, opinion, fk_list, fk_biller, ak_forwarding, ak_attachment, qk_date, created_at, dk_scene, dk_factor, dk_function)
+           VALUES (isahl.gen_next_zuid(), $1, $2, $3, $4, $5, $6, $7, NOW(), $8, $9, $10)"#,
     )
     .bind(TRANSFER_NOTICE)
     .bind(opinion)
     .bind(instance_id)
     .bind(user_id)
     .bind(vec![target_id]) // ak_forwarding 为 bigint[]
+    .bind(&body.attachment_ids) // ak_attachment（opinion-attachments）
     .bind(date_anchor)
     .bind(dk_scene)
     .bind(dk_factor)
@@ -144,6 +150,7 @@ pub async fn cc(
     )
     .await?;
     let opinion = body.opinion.as_deref().unwrap_or("");
+    super::approve_reject::assert_files_exist(pool.get_ref(), &body.attachment_ids).await?;
     let target_id = body.target_id;
 
     // 校验实例存在（加签意见挂实例 id，非事件 id——fk_index 契约）
@@ -165,14 +172,15 @@ pub async fn cc(
             .map_err(|e| ApiError::Database(e.to_string()))?;
     sqlx::query(
         r#"INSERT INTO isahl."zc_id_deta-opinion"
-           (id, notice, opinion, fk_list, fk_biller, ak_addition, qk_date, created_at, dk_scene, dk_factor, dk_function)
-           VALUES (isahl.gen_next_zuid(), $1, $2, $3, $4, $5, $6, NOW(), $7, $8, $9)"#,
+           (id, notice, opinion, fk_list, fk_biller, ak_addition, ak_attachment, qk_date, created_at, dk_scene, dk_factor, dk_function)
+           VALUES (isahl.gen_next_zuid(), $1, $2, $3, $4, $5, $6, $7, NOW(), $8, $9, $10)"#,
     )
     .bind(CC_NOTICE)
     .bind(opinion)
     .bind(instance_id)
     .bind(user_id)
     .bind(vec![target_id]) // ak_addition 为 bigint[]
+    .bind(&body.attachment_ids) // ak_attachment（opinion-attachments）
     .bind(date_anchor)
     .bind(dk_scene)
     .bind(dk_factor)

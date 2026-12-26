@@ -10,14 +10,27 @@
 //!
 //! Routes: /api/chat-sessions/*
 
+mod action_visibility;
 pub mod adapters;
 mod attachment_parse;
+mod background_jobs;
 pub mod context_envelope;
+pub mod external_source_db;
+pub mod external_source_grant;
+pub mod external_source_requests;
+pub mod external_source_status;
+pub mod folder_approval;
+mod form_surface;
+mod generation;
+pub mod linked_work;
 pub mod memory_scope;
 pub mod memory_store;
 mod orchestrator;
 pub mod ports;
+mod surface_validation;
+mod surface_validation_allowlist;
 pub mod turn;
+pub mod voice;
 pub mod ws_handler;
 
 use actix_web::{web, HttpMessage, HttpRequest, HttpResponse, Result};
@@ -26,9 +39,7 @@ use i18n::Locale;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sqlx::PgPool;
-use std::collections::HashMap;
 use std::sync::{Arc, OnceLock};
-use tokio::sync::RwLock;
 
 use crate::i18n::I18nManagerRef;
 
@@ -41,8 +52,8 @@ use self::adapters::{
 };
 use self::context_envelope::ChatContextEnvelope;
 use self::orchestrator::{
-    CreateSessionInput, DbTurnEnvironment, DefaultSessionOrchestrator, SessionOrchestrator,
-    TokioBackgroundScheduler, TurnDependencies, TurnInput,
+    CreateSessionInput, DbTurnEnvironment, DefaultSessionOrchestrator, NewMessage,
+    SessionOrchestrator, TokioBackgroundScheduler, TurnDependencies, TurnInput,
 };
 use self::ports::{LlmConfigPort, MessageStorePort, SessionStorePort};
 // ============================================
@@ -52,80 +63,10 @@ use self::ports::{LlmConfigPort, MessageStorePort, SessionStorePort};
 // 前端通过 polling 接口获取生成结果。
 // ============================================
 
-/// 后台生成任务的状态
-#[derive(Debug, Clone)]
-enum GenerationStatus {
-    Processing,
-    Completed(ChatMessageResponse),
-    Failed(String),
-}
-
-/// 失败/完成条目保留时长（防前端丢帧后重读 None → 202 假象；写时 GC 过期项）
-const GENERATION_ENTRY_TTL: std::time::Duration = std::time::Duration::from_secs(300);
-
-/// 缓存条目：状态 + 写入时间戳（TTL 判定）+ 取消信号（D2.9：watch<bool>，
-/// 零新依赖；cancel 端点 / WS cancel 帧置位，process_turn 检查点消费）
-#[derive(Debug, Clone)]
-struct GenerationEntry {
-    status: GenerationStatus,
-    created_at: std::time::Instant,
-    cancel_tx: tokio::sync::watch::Sender<bool>,
-}
-
-impl GenerationEntry {
-    fn new(status: GenerationStatus) -> Self {
-        let (cancel_tx, _) = tokio::sync::watch::channel(false);
-        Self {
-            status,
-            created_at: std::time::Instant::now(),
-            cancel_tx,
-        }
-    }
-    fn expired(&self) -> bool {
-        self.created_at.elapsed() > GENERATION_ENTRY_TTL
-    }
-}
-
-/// 生成条目映射：(session_id, generation_id) → Entry。
-type GenerationMap = HashMap<(i64, i64), GenerationEntry>;
-
-/// 全局生成状态缓存：(session_id, generation_id) → Entry（D2.13 多轮并存；
-/// generation_id = 本轮用户消息 id）。generation_id 精度：202 body/轮询参数
-/// 字符串化（serde_zuid），内部 i64。
-static GENERATION_CACHE: std::sync::LazyLock<Arc<RwLock<GenerationMap>>> =
-    std::sync::LazyLock::new(|| Arc::new(RwLock::new(HashMap::new())));
-
-fn generation_cache() -> &'static Arc<RwLock<GenerationMap>> {
-    &GENERATION_CACHE
-}
-
-/// 写入新条目并顺带 GC 过期项（防内存膨胀；写路径单点调用）。
-/// 返回该条目的取消接收端（供 generate_response 注入 TurnInput）。
-async fn cache_insert(
-    session_id: i64,
-    generation_id: i64,
-    status: GenerationStatus,
-) -> tokio::sync::watch::Receiver<bool> {
-    let cache = generation_cache().clone();
-    let mut guard = cache.write().await;
-    guard.retain(|_, entry| !entry.expired());
-    let entry = GenerationEntry::new(status);
-    let rx = entry.cancel_tx.subscribe();
-    guard.insert((session_id, generation_id), entry);
-    rx
-}
-
-/// 该 session 最新条目 key（无参轮询/取消用；created_at 最新）。
-fn latest_generation_key(
-    guard: &tokio::sync::RwLockReadGuard<'_, GenerationMap>,
-    session_id: i64,
-) -> Option<(i64, i64)> {
-    guard
-        .iter()
-        .filter(|((sid, _), _)| *sid == session_id)
-        .max_by_key(|(_, entry)| entry.created_at)
-        .map(|(key, _)| *key)
-}
+// ============================================
+// 回合生成登记：单源在 `generation`（2026-10-25 收敛——原进程级 GENERATION_CACHE
+// 及其 TTL/entries/insert/latest 原语迁入 `generation.rs`，WS 与 HTTP 同经它开轮结轮）
+// ============================================
 
 // ============================================
 // Request / Response Types
@@ -150,6 +91,10 @@ pub struct CreateMessageRequest {
     pub knowledge_context: Option<String>,
     /// Agent 路由提示（顶层兄弟字段，wire 规范，D5）
     pub suggested_agent: Option<String>,
+    /// 本轮业务对象引用 `{table, id}`（顶层兄弟字段；归一与落库见
+    /// `linked_work` 模块，规约 = `gateway-chat-context ::
+    /// linked-work-reference-durable-per-message`）。MUST NOT 内嵌 `context`。
+    pub linked_work: Option<Value>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -229,6 +174,65 @@ pub struct ChatMessageResponse {
     /// 命中的知识引用 [{key,title}]（随用户消息注入并回显，见 fix-chat-ai-feature-gaps D2.15）
     #[serde(skip_serializing_if = "Option::is_none")]
     pub knowledge_refs: Option<Value>,
+    /// 工具调用记录（assistant 消息；落库 4 键 {name,arguments,success,output}，
+    /// output 为 4000 字符截断版。响应/UI 透出面——LLM 历史重建仍走有界注记，
+    /// 见 chat-ai :: chat-ai-tool-result-persistence；旧消息无 meta → 缺省省略）
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tool_calls: Option<Value>,
+}
+
+/// 消息行 → 响应投影的附加 meta（行外活值由调用方供给；缺省 = 全空档）。
+#[derive(Debug, Default, Clone)]
+pub(crate) struct MessageMeta {
+    pub agent_code: Option<String>,
+    pub structured: Option<Value>,
+    pub requires_input: bool,
+    pub suggested_actions: Vec<String>,
+    pub usage: Option<Value>,
+    pub knowledge_refs: Option<Value>,
+    pub tool_calls: Option<Value>,
+}
+
+/// 消息投影单源（2026-10-25 收敛：persist / add_message / get_messages 三处组装合一）。
+/// 规则：发送方 ∈ 智能体侧联系方式集合 → assistant；用户消息恒 `agent_code=""` 且不携带
+/// structured / requires_input / suggested_actions / usage；assistant 缺 agent_code 回退
+/// `"general"`。knowledge_refs / tool_calls 不按角色门控（用户消息的命中引用需回显）。
+pub(crate) fn render_message(
+    id: i64,
+    sender_addr: Option<i64>,
+    content: Option<String>,
+    created_at: DateTime<Utc>,
+    agent_contacts: &std::collections::HashSet<i64>,
+    meta: MessageMeta,
+) -> ChatMessageResponse {
+    let is_assistant = sender_addr
+        .map(|sender| agent_contacts.contains(&sender))
+        .unwrap_or(false);
+    ChatMessageResponse {
+        id,
+        role: if is_assistant { "assistant" } else { "user" }.to_string(),
+        content: content.unwrap_or_default(),
+        created_at,
+        agent_code: if is_assistant {
+            meta.agent_code.unwrap_or_else(|| "general".to_string())
+        } else {
+            String::new()
+        },
+        structured: if is_assistant { meta.structured } else { None },
+        requires_input: if is_assistant {
+            meta.requires_input
+        } else {
+            false
+        },
+        suggested_actions: if is_assistant {
+            meta.suggested_actions
+        } else {
+            vec![]
+        },
+        usage: if is_assistant { meta.usage } else { None },
+        knowledge_refs: meta.knowledge_refs,
+        tool_calls: meta.tool_calls,
+    }
 }
 
 #[derive(Debug, Serialize)]
@@ -591,6 +595,11 @@ pub struct FeedbackResponse {
     pub comment: Option<String>,
 }
 
+/// 反馈审计元数据（纯函数，单测覆盖）：rating 与 toggle 撤销语义可机检。
+fn feedback_audit_metadata(rating: &str, revoked: bool) -> serde_json::Value {
+    serde_json::json!({ "rating": rating, "revoked": revoked })
+}
+
 pub async fn message_feedback(
     pool: web::Data<PgPool>,
     req: HttpRequest,
@@ -636,10 +645,28 @@ pub async fn message_feedback(
         .set_message_feedback(msg_id, user_id, &rating, comment.as_deref())
         .await
     {
-        Ok(current) => Ok(success(FeedbackResponse {
-            rating: current,
-            comment,
-        })),
+        Ok(current) => {
+            // 反馈变更落审计（与 knowledge_maintain 同一审计面 isahl_audit.audit_events）；
+            // 审计失败只告警不阻断反馈写入（record_audit_event 契约：错误不传播）。
+            let revoked = current.is_none();
+            if let Err(e) = common::audit::record_audit_event_with_metadata(
+                pool.get_ref(),
+                user_id,
+                &format!("user:{user_id}"),
+                &format!("chat:message:{msg_id}"),
+                "chat.feedback",
+                &common::audit::Decision::Permit,
+                feedback_audit_metadata(&rating, revoked),
+            )
+            .await
+            {
+                common::telemetry::warn!("message feedback audit failed: {}", e);
+            }
+            Ok(success(FeedbackResponse {
+                rating: current,
+                comment,
+            }))
+        }
         Err(e) => {
             common::telemetry::error!("Failed to save message feedback: {}", e);
             Ok(internal_error("DB_ERROR", GENERIC_INTERNAL_MSG))
@@ -671,10 +698,13 @@ pub async fn add_message(
     match orchestrator
         .add_message(
             session_id,
-            &req.content,
-            context,
-            req.attachments.clone(),
-            req.knowledge_refs.clone(),
+            NewMessage {
+                content: req.content.clone(),
+                context,
+                attachments: req.attachments.clone(),
+                knowledge_refs: req.knowledge_refs.clone(),
+                linked_work: req.linked_work.clone(),
+            },
             user_id,
         )
         .await
@@ -703,11 +733,9 @@ pub async fn get_messages(
     let offset = query.offset.unwrap_or(0);
     let limit = query.limit.unwrap_or(50).min(100);
 
-    // 角色推导与 orchestrator.derive_role 同语义：发送方 ∈ 智能体侧联系方式集合 →
-    // assistant，其余（含 NULL sender）→ user。历史里用户消息此前被硬编码成 "unknown"，
-    // 前端一律按 AI 气泡渲染。
-    // 智能体侧联系方式集合（`agent-<code>` 前缀 ∪ 历史 `llm-agent`）：角色判定唯一依据。
-    // 查询失败降级为空集（全部按 user 渲染），不让历史接口因该查询失败 500。
+    // 角色推导与投影单源 = `render_message`（发送方 ∈ 智能体侧联系方式集合 → assistant，
+    // 其余含 NULL sender → user）。查询失败降级为空集（全部按 user 渲染），
+    // 不让历史接口因该查询失败 500。
     let agent_contacts =
         crate::api::chat_sessions::memory_scope::agent_contact_id_set(pool.get_ref())
             .await
@@ -722,34 +750,24 @@ pub async fn get_messages(
             let messages: Vec<ChatMessageResponse> = rows
                 .into_iter()
                 .map(|r| {
-                    let is_assistant = r
-                        .fk_sender_addr
-                        .map(|sender| agent_contacts.contains(&sender))
-                        .unwrap_or(false);
-                    ChatMessageResponse {
-                        id: r.id,
-                        role: if is_assistant { "assistant" } else { "user" }.to_string(),
-                        content: r.content.unwrap_or_default(),
-                        created_at: r.created_at,
-                        // meta JOIN 恢复真实 agent_code/structured（旧消息无 meta →
-                        // assistant 回退 general 与既有硬编码同值；user 恒空串）
-                        agent_code: if is_assistant {
-                            r.agent_code
-                                .clone()
-                                .unwrap_or_else(|| "general".to_string())
-                        } else {
-                            String::new()
+                    // meta JOIN 恢复真实 agent_code/structured（旧消息无 meta → assistant
+                    // 回退 general 与既有硬编码同值；user 恒空串——门控在 render_message）
+                    render_message(
+                        r.id,
+                        r.fk_sender_addr,
+                        r.content,
+                        r.created_at,
+                        &agent_contacts,
+                        MessageMeta {
+                            agent_code: r.agent_code,
+                            structured: r.structured,
+                            requires_input: false,
+                            suggested_actions: vec![],
+                            usage: r.usage,
+                            knowledge_refs: r.knowledge_refs,
+                            tool_calls: r.tool_calls,
                         },
-                        structured: if is_assistant {
-                            r.structured.clone()
-                        } else {
-                            None
-                        },
-                        requires_input: false,
-                        suggested_actions: vec![],
-                        usage: r.usage.clone(),
-                        knowledge_refs: r.knowledge_refs.clone(),
-                    }
+                    )
                 })
                 .collect();
             Ok(success(MessagesListResponse {
@@ -766,8 +784,8 @@ pub async fn get_messages(
 }
 
 /// 触发一轮后台生成（generate-response / regenerate 共用）：解析本轮用户消息
-/// id 为 generation_id → cache Processing → spawn process_turn → 202。
-/// Err("NO_USER_MESSAGE") / DB 类错误由调用方映射 HTTP。
+/// id 为 generation_id → registry 开轮（在途 409 单飞）→ spawn process_turn → 202。
+/// Err("NO_USER_MESSAGE") / Err("GENERATION_IN_PROGRESS") / DB 类错误由调用方映射 HTTP。
 async fn launch_generation(
     pool: PgPool,
     i18n: I18nManagerRef,
@@ -779,7 +797,7 @@ async fn launch_generation(
     let locale_str = locale.to_string();
     // LLM 未配置前置探测（fix-llm-unconfigured-visibility）：未配置时本轮**必然失败**，
     // 不进入 202 异步 → 前端在触发时即拿到 LLM_NOT_CONFIGURED（而非 30-60s 后的英文失败）。
-    // 其余 load 失败（DB 故障等）维持既有异步语义（错误经 turn 落 GenerationStatus::Failed）。
+    // 其余 load 失败（DB 故障等）维持既有异步语义（错误经 turn 落 Failed 终态）。
     if let Some(rejection) = llm_preflight(&pool).await {
         return Ok(rejection);
     }
@@ -794,7 +812,12 @@ async fn launch_generation(
         Err(e) => return Err(format!("DB_ERROR: {}", e)),
     };
 
-    let cancel_rx = cache_insert(session_id, generation_id, GenerationStatus::Processing).await;
+    // 单飞（跨传输统一）：该会话已有在途回合（HTTP 或 WS 开轮均算）→ 409。
+    if generation::has_in_flight(session_id).await {
+        return Err("GENERATION_IN_PROGRESS".to_string());
+    }
+
+    let cancel_rx = generation::start(session_id, generation_id).await;
 
     // Spawn background task — do NOT block the HTTP worker
     tokio::spawn(async move {
@@ -812,10 +835,10 @@ async fn launch_generation(
 
         match result {
             Ok(turn_result) => {
-                cache_insert(
+                generation::finish(
                     session_id,
                     generation_id,
-                    GenerationStatus::Completed(turn_result.message),
+                    generation::GenerationStatus::Completed(Box::new(turn_result.message)),
                 )
                 .await;
             }
@@ -826,10 +849,12 @@ async fn launch_generation(
                     e
                 );
                 // 用户可见文本剥离内部哨兵（MUST NOT 泄漏 llm-unconfigured: 标记）
-                cache_insert(
+                generation::finish(
                     session_id,
                     generation_id,
-                    GenerationStatus::Failed(db_llm_config::visible_message(&e).to_string()),
+                    generation::GenerationStatus::Failed(
+                        db_llm_config::visible_message(&e).to_string(),
+                    ),
                 )
                 .await;
             }
@@ -876,6 +901,16 @@ pub async fn generate_response(
             "NO_USER_MESSAGE",
             "generate-response 前必须先在会话中发送一条用户消息",
         )),
+        // 单飞（跨传输统一）：已有在途回合（含 WS 开轮）→ 409（语义同 regenerate）
+        Err(e) if e == "GENERATION_IN_PROGRESS" => {
+            Ok(HttpResponse::Conflict().json(serde_json::json!({
+                "success": false,
+                "error": {
+                    "code": "GENERATION_IN_PROGRESS",
+                    "message": "该会话已有生成进行中，请等待完成或先取消"
+                }
+            })))
+        }
         Err(e) => {
             common::telemetry::error!(
                 "Failed to launch generation for session {}: {}",
@@ -906,23 +941,16 @@ pub async fn regenerate_response(
     let user_id = extract_user_id(&req)?;
 
     // 并发防护（P3）：该 session 已有进行中生成时拒绝重复 regenerate
-    // （409 明确语义；前端 regenerate 与轮询并发/双击由 polling 收敛）
-    {
-        let cache = generation_cache().clone();
-        let guard = cache.read().await;
-        let in_flight = guard.iter().any(|((sid, _), entry)| {
-            *sid == session_id && matches!(entry.status, GenerationStatus::Processing)
-        });
-        drop(guard);
-        if in_flight {
-            return Ok(HttpResponse::Conflict().json(serde_json::json!({
-                "success": false,
-                "error": {
-                    "code": "GENERATION_IN_PROGRESS",
-                    "message": "该会话已有生成进行中，请等待完成或先取消"
-                }
-            })));
-        }
+    // （409 明确语义；判定单源 = generation::has_in_flight——WS 开轮的在途回合同样计入；
+    // launch_generation 内含同判据，此处前置拦截以免白软删旧回复）
+    if generation::has_in_flight(session_id).await {
+        return Ok(HttpResponse::Conflict().json(serde_json::json!({
+            "success": false,
+            "error": {
+                "code": "GENERATION_IN_PROGRESS",
+                "message": "该会话已有生成进行中，请等待完成或先取消"
+            }
+        })));
     }
     // LLM 未配置前置探测（fix-llm-unconfigured-visibility）：MUST 在软删旧回复**之前**——
     // 否则未配置时旧 assistant 消息已被软删而新回复永不产生（用户净损失一条回复）。
@@ -952,6 +980,16 @@ pub async fn regenerate_response(
             "NO_USER_MESSAGE",
             "regenerate 前必须先在会话中发送一条用户消息",
         )),
+        // 竞态兜底（前置检查后 WS/HTTP 又开轮）：与前置拦截同语义
+        Err(e) if e == "GENERATION_IN_PROGRESS" => {
+            Ok(HttpResponse::Conflict().json(serde_json::json!({
+                "success": false,
+                "error": {
+                    "code": "GENERATION_IN_PROGRESS",
+                    "message": "该会话已有生成进行中，请等待完成或先取消"
+                }
+            })))
+        }
         Err(e) => {
             common::telemetry::error!(
                 "Failed to launch regeneration for session {}: {}",
@@ -1028,15 +1066,12 @@ pub async fn get_response_status(
         }
     }
 
-    let cache = generation_cache().clone();
-    let guard = cache.read().await;
-
     // key 解析：显式 generation_id 精确查；缺省 → session 最新条目
-    let key = match query.generation_id {
-        Some(gid) => Some((session_id, gid)),
-        None => latest_generation_key(&guard, session_id),
+    let snap = match query.generation_id {
+        Some(gid) => generation::snapshot(session_id, gid).await,
+        None => generation::latest(session_id).await,
     };
-    let Some(key) = key else {
+    let Some(snap) = snap else {
         return Ok(accepted(GenerationStatusResponse {
             status: "processing".to_string(),
             message: None,
@@ -1044,49 +1079,42 @@ pub async fn get_response_status(
         }));
     };
 
-    match guard.get(&key) {
-        Some(GenerationEntry {
-            status: GenerationStatus::Completed(msg),
-            ..
-        }) => {
-            let response = msg.clone();
-            drop(guard);
-            // Clean up cache entry after successful delivery
-            let mut write_guard = cache.write().await;
-            write_guard.remove(&key);
+    match snap {
+        generation::GenerationSnapshot::Completed(msg) => {
+            // Clean up registry entry after successful delivery
+            //（显式轮询可删；无参路径按最新 key 清理——None 态不受影响）
+            let gid = match query.generation_id {
+                Some(gid) => gid,
+                None => {
+                    // latest 命中 Completed ⇒ 必有最新条目；重新解析其 id 供清理
+                    generation::latest_generation_id(session_id)
+                        .await
+                        .unwrap_or_default()
+                }
+            };
+            generation::remove(session_id, gid).await;
             Ok(success(GenerationStatusResponse {
                 status: "completed".to_string(),
-                message: Some(response),
+                message: Some(*msg),
                 error: None,
             }))
         }
-        Some(GenerationEntry {
-            status: GenerationStatus::Failed(err),
-            ..
-        }) => {
+        generation::GenerationSnapshot::Failed(err) => {
             // 失败：200 + status:"failed"（前端轮询已处理该分支立即终止）。
             // 不读后即删——保留至 TTL，防并发/重试轮询拿到 None → 202 假象
             // （2026-09-01 实证：500 被 ApiClient 重试拦截器吞掉后失败证据消失）。
-            // 过期条目由 cache_insert 的 GC 清理。
-            let err_msg = err.clone();
+            // 过期条目由 generation::start 的 GC 清理。
             Ok(success(GenerationStatusResponse {
                 status: "failed".to_string(),
                 message: None,
-                error: Some(err_msg),
+                error: Some(err),
             }))
         }
-        Some(GenerationEntry {
-            status: GenerationStatus::Processing,
-            ..
-        })
-        | None => {
-            // None means no generation has been triggered yet — treat as processing
-            Ok(accepted(GenerationStatusResponse {
-                status: "processing".to_string(),
-                message: None,
-                error: None,
-            }))
-        }
+        generation::GenerationSnapshot::Processing => Ok(accepted(GenerationStatusResponse {
+            status: "processing".to_string(),
+            message: None,
+            error: None,
+        })),
     }
 }
 
@@ -1129,23 +1157,9 @@ pub async fn cancel_generation(
         }
     }
 
-    let cache = generation_cache().clone();
-    let guard = cache.read().await;
-    // D2.13：cancel 无 generation_id 参数 → 取消该 session 最新一条生成
-    let key = latest_generation_key(&guard, session_id);
-    let cancelled = match key.and_then(|k| guard.get(&k)) {
-        Some(GenerationEntry {
-            status: GenerationStatus::Processing,
-            cancel_tx,
-            ..
-        }) => {
-            let sent = cancel_tx.send(true);
-            sent.is_ok()
-        }
-        // 已完成/失败/无条目：无可取消对象（前端按钮态由 polling 决定）
-        _ => false,
-    };
-    drop(guard);
+    // D2.13：cancel 无 generation_id 参数 → 取消该 session 最新在途回合
+    //（判定/置位单源 = generation::cancel_latest；WS 开轮的在途回合同样可取消）
+    let cancelled = generation::cancel_latest(session_id).await;
 
     Ok(success(serde_json::json!({
         "session_id": session_id.to_string(),
@@ -1287,6 +1301,209 @@ pub async fn execute_action(
 // Route Configuration
 // ============================================
 
+#[derive(serde::Deserialize)]
+pub struct ExternalSourceConfirmRequest {
+    pub kind: String,
+    pub target: String,
+}
+
+/// 外源人工确认留痕（isahl_audit.audit_events）；失败仅告警，不回滚业务动作。
+async fn audit_external_source(
+    pool: &PgPool,
+    req: &HttpRequest,
+    user_id: i64,
+    kind: &str,
+    target: &str,
+    operation: &str,
+    decision: common::audit::Decision,
+) {
+    let username = common::context::extract_username(req).unwrap_or_default();
+    let subject = common::audit::resolve_subject(&username, user_id);
+    let metadata = serde_json::json!({
+        "actor": {
+            "user_id": user_id.to_string(),
+            "username": username,
+            "email": common::context::extract_user_email(req),
+        },
+        "kind": kind,
+        "target": target,
+    });
+    if let Err(e) = common::audit::record_audit_event_with_metadata(
+        pool,
+        user_id,
+        &subject,
+        &format!("external_source:{kind}"),
+        operation,
+        &decision,
+        metadata,
+    )
+    .await
+    {
+        common::telemetry::warn!("external source audit failed: {e}");
+    }
+}
+
+/// POST `/chat-sessions/{id}/external-source-confirm` —— 签发**一次性**外源授权。
+///
+/// 唯一确认入口 = 用户点击（HTTP）；LLM 工具参数里的 `confirmed:true` 永不采信（change D10）。
+pub async fn confirm_external_source(
+    pool: web::Data<PgPool>,
+    req: HttpRequest,
+    path: web::Path<i64>,
+    body: web::Json<ExternalSourceConfirmRequest>,
+) -> Result<HttpResponse> {
+    let session_id = path.into_inner();
+    let user_id = extract_user_id(&req)?;
+    let session_store = SqlxSessionAdapter::new(pool.get_ref().clone());
+    match session_store.get_session(session_id, user_id).await {
+        Ok(Some(_)) => {}
+        Ok(None) => return Ok(not_found("SESSION_NOT_FOUND", "会话不存在")),
+        Err(e) => return Ok(internal_error("SESSION_LOOKUP_FAILED", &e.to_string())),
+    }
+    match external_source_grant::issue(user_id, session_id, &body.kind, &body.target) {
+        Ok(view) => {
+            audit_external_source(
+                pool.get_ref(),
+                &req,
+                user_id,
+                &body.kind,
+                &body.target,
+                "external_source.confirm",
+                common::audit::Decision::Permit,
+            )
+            .await;
+            external_source_requests::clear(user_id, session_id, &body.kind, &body.target);
+            Ok(success(view))
+        }
+        Err(e) => Ok(bad_request("INVALID_EXTERNAL_SOURCE", &e)),
+    }
+}
+
+/// GET `/chat-sessions/external-sources/capability` —— 外源能力状态（UI 置灰/API 前置共用判据）。
+pub async fn external_sources_capability() -> Result<HttpResponse> {
+    Ok(success(external_source_status::probe().await))
+}
+
+/// GET `/chat-sessions/{id}/external-source-requests` —— 待人工确认的外源请求。
+pub async fn list_external_source_requests(
+    pool: web::Data<PgPool>,
+    req: HttpRequest,
+    path: web::Path<i64>,
+) -> Result<HttpResponse> {
+    let session_id = path.into_inner();
+    let user_id = extract_user_id(&req)?;
+    let session_store = SqlxSessionAdapter::new(pool.get_ref().clone());
+    match session_store.get_session(session_id, user_id).await {
+        Ok(Some(_)) => {}
+        Ok(None) => return Ok(not_found("SESSION_NOT_FOUND", "会话不存在")),
+        Err(e) => return Ok(internal_error("SESSION_LOOKUP_FAILED", &e.to_string())),
+    }
+    Ok(success(external_source_requests::list(user_id, session_id)))
+}
+
+#[derive(serde::Deserialize)]
+pub struct DismissExternalSourceRequest {
+    pub kind: String,
+    pub target: String,
+}
+
+/// POST `/chat-sessions/{id}/external-source-requests/dismiss` —— 用户拒绝（仅清展示条目）。
+pub async fn dismiss_external_source_request(
+    pool: web::Data<PgPool>,
+    req: HttpRequest,
+    path: web::Path<i64>,
+    body: web::Json<DismissExternalSourceRequest>,
+) -> Result<HttpResponse> {
+    let session_id = path.into_inner();
+    let user_id = extract_user_id(&req)?;
+    let session_store = SqlxSessionAdapter::new(pool.get_ref().clone());
+    match session_store.get_session(session_id, user_id).await {
+        Ok(Some(_)) => {}
+        Ok(None) => return Ok(not_found("SESSION_NOT_FOUND", "会话不存在")),
+        Err(e) => return Ok(internal_error("SESSION_LOOKUP_FAILED", &e.to_string())),
+    }
+    audit_external_source(
+        pool.get_ref(),
+        &req,
+        user_id,
+        &body.kind,
+        &body.target,
+        "external_source.dismiss",
+        common::audit::Decision::Deny,
+    )
+    .await;
+    external_source_requests::clear(user_id, session_id, &body.kind, &body.target);
+    Ok(success(serde_json::json!({ "dismissed": true })))
+}
+
+#[derive(serde::Deserialize)]
+pub struct DbQueryRequest {
+    /// outbound_client 注册行 code（DSN 唯一来源）
+    pub code: String,
+    pub query: String,
+}
+
+/// POST `/chat-sessions/external-sources/db-query` —— 经注册行代理只读 DB 查询。
+///
+/// 沙箱不可用 ⇒ 立即 `SANDBOX_UNAVAILABLE`（fail-closed，无进程内回落）。
+pub async fn external_source_db_query(
+    pool: web::Data<PgPool>,
+    body: web::Json<DbQueryRequest>,
+) -> Result<HttpResponse> {
+    let capability = external_source_status::probe().await;
+    if !capability.available {
+        return Ok(internal_error(
+            "SANDBOX_UNAVAILABLE",
+            capability.reason.as_deref().unwrap_or("沙箱不可用"),
+        ));
+    }
+    match external_source_db::run(pool.get_ref(), &body.code, &body.query).await {
+        Ok(text) => Ok(success(serde_json::json!({ "text": text }))),
+        Err(e) => Ok(bad_request("EXTERNAL_DB_QUERY_FAILED", &e)),
+    }
+}
+
+#[derive(serde::Deserialize)]
+pub struct FolderApprovalRequest {
+    pub paths: Vec<String>,
+}
+
+/// POST `/chat-sessions/{id}/folder-approval` —— 人在回路审批签发（一次性，LLM 不可自批）。
+pub async fn confirm_folder_access(
+    pool: web::Data<PgPool>,
+    req: HttpRequest,
+    path: web::Path<i64>,
+    body: web::Json<FolderApprovalRequest>,
+) -> Result<HttpResponse> {
+    let session_id = path.into_inner();
+    let user_id = extract_user_id(&req)?;
+    let session_store = SqlxSessionAdapter::new(pool.get_ref().clone());
+    match session_store.get_session(session_id, user_id).await {
+        Ok(Some(_)) => {}
+        Ok(None) => return Ok(not_found("SESSION_NOT_FOUND", "会话不存在")),
+        Err(e) => return Ok(internal_error("SESSION_LOOKUP_FAILED", &e.to_string())),
+    }
+    match folder_approval::issue(user_id, session_id, &body.paths) {
+        Ok(view) => {
+            for path in &body.paths {
+                audit_external_source(
+                    pool.get_ref(),
+                    &req,
+                    user_id,
+                    "folder",
+                    path,
+                    "external_source.folder_approve",
+                    common::audit::Decision::Permit,
+                )
+                .await;
+                external_source_requests::clear(user_id, session_id, "folder", path);
+            }
+            Ok(success(view))
+        }
+        Err(e) => Ok(bad_request("INVALID_FOLDER_APPROVAL", &e)),
+    }
+}
+
 pub fn configure_routes(cfg: &mut web::ServiceConfig) {
     // EmpAgent admin/agents 管理面已下沉 gateway-sso crate（move-chat-admin-agents-to-sso）：
     // embedded 形态经 host 组合根 gateway_sso::facade::routes::configure_protected_routes 挂载，remote 形态
@@ -1297,6 +1514,22 @@ pub fn configure_routes(cfg: &mut web::ServiceConfig) {
             .route("", web::get().to(list_sessions))
             .route("/agents", web::get().to(list_agents))
             .route("/model-options", web::get().to(model_options))
+            .route(
+                "/external-sources/capability",
+                web::get().to(external_sources_capability),
+            )
+            .route(
+                "/external-sources/db-query",
+                web::post().to(external_source_db_query),
+            )
+            .route(
+                "/{id}/external-source-requests",
+                web::get().to(list_external_source_requests),
+            )
+            .route(
+                "/{id}/external-source-requests/dismiss",
+                web::post().to(dismiss_external_source_request),
+            )
             .route("/{id}", web::delete().to(delete_session))
             .route("/{id}", web::patch().to(rename_session))
             .route("/{id}/messages", web::post().to(add_message))
@@ -1312,7 +1545,19 @@ pub fn configure_routes(cfg: &mut web::ServiceConfig) {
             .route("/{id}/response", web::get().to(get_response_status))
             .route("/{id}/switch-agent", web::post().to(switch_agent))
             .route("/{id}/execute-action", web::post().to(execute_action))
-            .route("/{id}/ws", web::get().to(ws_handler::ws_connect)),
+            .route(
+                "/{id}/external-source-confirm",
+                web::post().to(confirm_external_source),
+            )
+            .route(
+                "/{id}/folder-approval",
+                web::post().to(confirm_folder_access),
+            )
+            .route("/{id}/ws", web::get().to(ws_handler::ws_connect))
+            // AI-Chat 语音（能力路由 DeepSeek / active provider OpenAI 兼容音频端点）
+            .app_data(web::JsonConfig::default().limit(1024 * 1024))
+            .route("/voice/asr", web::post().to(voice::asr))
+            .route("/voice/tts", web::post().to(voice::tts)),
     );
 }
 
@@ -1320,69 +1565,53 @@ pub fn configure_routes(cfg: &mut web::ServiceConfig) {
 mod tests {
     use super::*;
 
-    /// 进程级静态 generation cache 为两个测试共享 —— 并行执行时互相 clear 会假失败
-    /// （既有隔离缺陷）。以互斥守卫串行化同一 cache 的测试。
-    static CACHE_TEST_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
-
-    /// D2.13：多轮并存 key 精确轮询语义（cache 层，无 DB）
-    #[tokio::test]
-    async fn generation_cache_exact_and_latest_polling() {
-        let _serial = CACHE_TEST_LOCK.lock().await;
-        // 清场（静态缓存跨测试进程内共享）
-        generation_cache().write().await.clear();
-
-        let s = 335424851373000i64;
-        let g1 = 335424851373001i64;
-        let g2 = 335424851373002i64;
-        let _rx1 = cache_insert(s, g1, GenerationStatus::Processing).await;
-        let _rx2 = cache_insert(s, g2, GenerationStatus::Processing).await;
-
-        // 精确轮询 g1 → Processing
-        {
-            let guard = generation_cache().read().await;
-            let key = (s, g1);
-            assert!(matches!(
-                guard.get(&key).map(|e| &e.status),
-                Some(GenerationStatus::Processing)
-            ));
-            // 无参 → session 最新 = g2
-            let latest = latest_generation_key(&guard, s);
-            assert_eq!(latest, Some((s, g2)));
-        }
-
-        // g2 完成后仅删精确 key；g1 仍在（多轮并存互不干扰）
-        {
-            let mut guard = generation_cache().write().await;
-            guard.remove(&(s, g2));
-        }
-        {
-            let guard = generation_cache().read().await;
-            assert!(guard.get(&(s, g1)).is_some(), "g1 不得被 g2 完成删除波及");
-            assert!(guard.get(&(s, g2)).is_none());
-            // 删除后无参轮询回落 g1
-            assert_eq!(latest_generation_key(&guard, s), Some((s, g1)));
-        }
-        generation_cache().write().await.clear();
-    }
-
-    /// D2.9：cancel 置位后接收端可见（取消语义 cache 层）
-    #[tokio::test]
-    async fn generation_cache_cancel_flag() {
-        let _serial = CACHE_TEST_LOCK.lock().await;
-        let s = 335424851373100i64;
-        let g = 335424851373101i64;
-        let mut rx = cache_insert(s, g, GenerationStatus::Processing).await;
-        assert!(!*rx.borrow(), "初始未取消");
-
-        let cache = generation_cache().clone();
-        let guard = cache.read().await;
-        let entry = guard.get(&(s, g)).expect("entry");
-        assert!(entry.cancel_tx.send(true).is_ok());
-        drop(guard);
-
-        rx.changed().await.expect("signal");
-        assert!(*rx.borrow(), "cancel 置位必须可见");
-        generation_cache().write().await.clear();
+    /// 投影单源默认值（E 收敛判据）：user 恒空 agent_code/无 structured/usage；
+    /// assistant 缺 agent_code 回退 general；knowledge_refs 不按角色门控。
+    #[test]
+    fn render_message_role_defaults_converge() {
+        let contacts: std::collections::HashSet<i64> = [7i64].into();
+        let now = chrono::Utc::now();
+        let live_meta = MessageMeta {
+            agent_code: Some("flow-design".to_string()),
+            structured: Some(serde_json::json!({})),
+            requires_input: true,
+            suggested_actions: vec!["a".to_string()],
+            usage: Some(serde_json::json!({"total": 1})),
+            knowledge_refs: Some(serde_json::json!([{"key": "k"}])),
+            tool_calls: Some(serde_json::json!([])),
+        };
+        // assistant（sender ∈ contacts）：活值透传
+        let a = render_message(
+            1,
+            Some(7),
+            Some("hi".to_string()),
+            now,
+            &contacts,
+            live_meta.clone(),
+        );
+        assert_eq!(a.role, "assistant");
+        assert_eq!(a.agent_code, "flow-design");
+        assert!(a.requires_input && a.structured.is_some() && a.usage.is_some());
+        // assistant 缺 agent_code → general 回退
+        let meta_general = MessageMeta {
+            knowledge_refs: Some(serde_json::json!([])),
+            ..Default::default()
+        };
+        let g = render_message(2, Some(7), None, now, &contacts, meta_general);
+        assert_eq!(g.agent_code, "general");
+        assert_eq!(g.content, "");
+        // user（sender 不在集合）：即便 meta 带活值也按角色门控；knowledge_refs 保留回显
+        let u = render_message(3, Some(9), Some("q".to_string()), now, &contacts, live_meta);
+        assert_eq!(u.role, "user");
+        assert_eq!(u.agent_code, "");
+        assert!(u.structured.is_none() && u.usage.is_none() && u.suggested_actions.is_empty());
+        assert!(
+            u.knowledge_refs.is_some(),
+            "用户消息命中引用需回显（不门控）"
+        );
+        // NULL sender → user
+        let n = render_message(4, None, None, now, &contacts, MessageMeta::default());
+        assert_eq!(n.role, "user");
     }
 
     /// R2：internal_error 响应结构不变（success/error.code/error.message），
@@ -1411,7 +1640,7 @@ mod tests {
     async fn llm_unconfigured_preflight_returns_503_with_code() {
         let raw = format!(
             "{} LLM_API_KEY not configured. Add an LLM provider in System Config > LLM",
-            approval::llm_assist::LLM_UNCONFIGURED_MARKER
+            llm::assist::LLM_UNCONFIGURED_MARKER
         );
         let resp = llm_unconfigured_rejection(&raw).expect("未配置 MUST 前置拒绝");
         assert_eq!(
@@ -1428,7 +1657,7 @@ mod tests {
         assert!(parsed.get("error").is_none(), "MUST NOT 使用 error 包装");
         // 用户可见文案 MUST NOT 含内部哨兵
         let msg = parsed["message"].as_str().unwrap();
-        assert!(!msg.contains(approval::llm_assist::LLM_UNCONFIGURED_MARKER));
+        assert!(!msg.contains(llm::assist::LLM_UNCONFIGURED_MARKER));
     }
 
     /// 非未配置类失败不前置拒绝（DB 故障维持既有异步失败语义）。
@@ -1443,7 +1672,7 @@ mod tests {
     fn llm_failure_visible_text_strips_marker() {
         let raw = format!(
             "{} LLM_API_KEY not configured.",
-            approval::llm_assist::LLM_UNCONFIGURED_MARKER
+            llm::assist::LLM_UNCONFIGURED_MARKER
         );
         assert_eq!(
             db_llm_config::visible_message(&raw),
@@ -1453,6 +1682,19 @@ mod tests {
         assert_eq!(
             db_llm_config::visible_message("plain failure"),
             "plain failure"
+        );
+    }
+
+    #[test]
+    fn feedback_audit_metadata_marks_rating_and_revocation() {
+        let set = feedback_audit_metadata("up", false);
+        assert_eq!(set["rating"], "up");
+        assert_eq!(set["revoked"], false);
+        let revoked = feedback_audit_metadata("down", true);
+        assert_eq!(revoked["rating"], "down");
+        assert_eq!(
+            revoked["revoked"], true,
+            "toggle 撤销 MUST 在审计元数据中可见"
         );
     }
 }

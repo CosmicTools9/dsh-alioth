@@ -13,9 +13,9 @@
  * 用法:
  *   bun scripts/lib/prototype-active-versions.ts [--root <repo>] [--ns <ns>]
  */
-import { existsSync, readdirSync, readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
-import { unitFiles } from "./preproc-artifacts";
+import { unitFiles, listNamespaces } from "./preproc-artifacts";
 
 /** 原型类别 → 活动指针所在的单元配置文件（Apps 无 `prototypeVersion` 字段，故不参与） */
 const KIND_CONFIG: Record<string, string> = { Modules: "module.json", Blocks: "block.json" };
@@ -23,19 +23,11 @@ const KIND_CONFIG: Record<string, string> = { Modules: "module.json", Blocks: "b
 /** 原型文件名前缀（`module.json#prototypeVersion: "v{N}"` 形指针需补此前缀） */
 const KIND_PREFIX: Record<string, string> = { Modules: "m", Blocks: "b" };
 
-/** ns 目录枚举：**必须**容忍符号链接——`Pre-Proc/{ns}` 在平台仓是指向 ns 仓的 symlink，
- *  而 `Dirent.isDirectory()` 对 symlink 恒 false（`listNamespaces()` 因此对它们失明 ⇒
- *  不带 `--ns` 时会得到空保护集，等于无保护）。 */
+/** ns 目录枚举：**单源** = `preproc-artifacts.listNamespaces`（→ `ns-mounts.mountedNs`，
+ *  symlink 感知 + 面形态判据；2026-10-25 G 收敛——原本地实现是第四套成员判据，
+ *  无 `Cargo.toml` 的暂存目录亦入列，与单源判据分叉）。 */
 function namespacesOf(root: string): string[] {
-  return readdirSync(join(root, "Pre-Proc"), { withFileTypes: true })
-    .filter(
-      (e) =>
-        (e.isDirectory() || e.isSymbolicLink()) &&
-        !e.name.startsWith(".") &&
-        !e.name.endsWith(".bak"),
-    )
-    .map((e) => e.name)
-    .sort();
+  return listNamespaces(root);
 }
 
 function parseArgs(argv: string[]): { root: string; ns: string } {

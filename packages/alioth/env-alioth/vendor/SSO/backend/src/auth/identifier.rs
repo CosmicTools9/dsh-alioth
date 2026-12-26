@@ -15,7 +15,8 @@ use sqlx::PgPool;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum IdentifierColumn {
     /// 登录/重置标识推断出的 email（唯一存储 = `auth_user_emails`，
-    /// 取 `deleted_at IS NULL` 的全部行——账号级候选，非主邮箱投影）
+    /// 取 `deleted_at IS NULL` 的全部行——账号级候选，非主邮箱投影）。
+    /// 匹配大小写不敏感（email 语义）；username 分支保持精确匹配。
     Email,
     /// 账号（唯一身份基点，大小恒 ≤ 1）
     Username,
@@ -39,7 +40,7 @@ impl IdentifierColumn {
             IdentifierColumn::Email => {
                 "SELECT id FROM isahl_auth.auth_users \
                  WHERE id IN (SELECT fk_user FROM isahl_auth.auth_user_emails \
-                              WHERE email = $1 AND deleted_at IS NULL) \
+                              WHERE LOWER(email) = LOWER($1) AND deleted_at IS NULL) \
                  ORDER BY id"
             }
             IdentifierColumn::Username => {

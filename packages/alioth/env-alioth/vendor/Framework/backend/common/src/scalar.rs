@@ -23,6 +23,7 @@ use rust_decimal::Decimal;
 use sqlx::{PgPool, Postgres, Transaction};
 
 use crate::error::AliothError;
+use crate::sql_dispatch::SqlRegistry;
 
 // ---------------------------------------------------------------------------
 // 标量值对象类型 — DTO 层统一使用，由 ScalarService 转换为标量引用 ID
@@ -81,6 +82,7 @@ pub struct ScalarService {
 
 /// 标量表的三条通用语句（`mark` 列族）。表名在**编译期**由 `concat!` 固化，
 /// 运行期不拼串、无需 `AssertSqlSafe`。SQL 正文单一来源（宏内一处）。
+#[derive(Clone, Copy)]
 struct ScalarTableSql {
     /// `SELECT id FROM <table> WHERE mark = $1 LIMIT 1`
     find_mark_id: &'static str,
@@ -120,22 +122,21 @@ macro_rules! scalar_table_sqls {
     };
 }
 
-const SCALAR_TABLE_SQLS: &[(&str, ScalarTableSql)] = scalar_table_sqls![
-    "zc_id_scal-amount",
-    "zc_id_scal-price",
-    "zc_id_scal-common",
-    "zc_id_scal-data",
-    "zc_id_scal-duration",
-    "zc_id_scal-weight",
-];
+const SCALAR_TABLE_SQLS: SqlRegistry<ScalarTableSql> = SqlRegistry {
+    label: "未登记的标量表",
+    entries: scalar_table_sqls![
+        "zc_id_scal-amount",
+        "zc_id_scal-price",
+        "zc_id_scal-common",
+        "zc_id_scal-data",
+        "zc_id_scal-duration",
+        "zc_id_scal-weight",
+    ],
+};
 
 /// 解析标量表静态句柄（未登记 → fail-visible）。
-fn scalar_table_sql(table: &str) -> Result<&'static ScalarTableSql, AliothError> {
-    SCALAR_TABLE_SQLS
-        .iter()
-        .find(|(t, _)| *t == table)
-        .map(|(_, sql)| sql)
-        .ok_or_else(|| AliothError::Internal(format!("未登记的标量表: {table}")))
+fn scalar_table_sql(table: &str) -> Result<ScalarTableSql, AliothError> {
+    SCALAR_TABLE_SQLS.get(table).map_err(AliothError::from)
 }
 
 impl ScalarService {
@@ -646,12 +647,25 @@ impl ScalarService {
                 .map_err(|e| AliothError::Database(format!("Failed to find scalar date: {}", e)))?;
 
         if let Some(id) = id {
+            // 存量回填：早期写径不落 mark（yyyymmdd 真值），读径（风险锚/交易链日期）依赖
+            // mark——按 id 幂等补写，缺失才写（已是 find 命中行，无并发新建竞争）。
+            sqlx::query(
+                r#"UPDATE isahl."zc_id_scal-date"
+                      SET mark = to_char(date, 'YYYYMMDD')::numeric, updated_at = NOW()
+                    WHERE id = $1 AND mark IS NULL"#,
+            )
+            .bind(id)
+            .execute(&mut **tx)
+            .await
+            .map_err(|e| {
+                AliothError::Database(format!("Failed to backfill scalar date mark: {}", e))
+            })?;
             return Ok(id);
         }
 
         let id: i64 = sqlx::query_scalar(
-            r#"INSERT INTO isahl."zc_id_scal-date" (notice, date, created_by_id)
-               VALUES ($1, $2, 1) RETURNING id"#,
+            r#"INSERT INTO isahl."zc_id_scal-date" (notice, date, mark, created_by_id)
+               VALUES ($1, $2, to_char($2, 'YYYYMMDD')::numeric, 1) RETURNING id"#,
         )
         .bind(date_text)
         .bind(date)

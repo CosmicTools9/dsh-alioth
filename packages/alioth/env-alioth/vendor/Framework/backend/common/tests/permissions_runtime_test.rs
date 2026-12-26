@@ -33,13 +33,7 @@ const ADMIN_USER_ID: i64 = 1002;
 const FOREIGN_TRADE_OA_FK_RESOURCE: i64 = 1;
 
 async fn connect() -> PgPool {
-    {
-        let database_url =
-            std::env::var("DATABASE_URL").unwrap_or_else(|_| common::testing::test_database_url());
-        sqlx::PgPool::connect(&database_url)
-            .await
-            .expect("connect_test_db failed")
-    }
+    common::testing::connect_test_db().await
 }
 
 #[tokio::test]

@@ -25,6 +25,9 @@ export PROJECT_ROOT
 source "${PROJECT_ROOT}/scripts/lib/src-fingerprint.sh"
 # shellcheck source=scripts/lib/cargo-run.sh
 source "${PROJECT_ROOT}/scripts/lib/cargo-run.sh"
+# shellcheck source=scripts/lib/disk-headroom.sh
+source "${PROJECT_ROOT}/scripts/lib/disk-headroom.sh"
+alioth_require_disk_headroom "cargo check"
 
 cd "${PROJECT_ROOT}"
 cargo_run_guarded check "$@"

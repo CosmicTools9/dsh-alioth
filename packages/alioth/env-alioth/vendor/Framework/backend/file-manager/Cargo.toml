@@ -18,7 +18,7 @@ serde = { workspace = true }
 chrono = { workspace = true }
 tokio = { workspace = true, features = ["fs"] }
 sha2 = { workspace = true }
-hex = "0.4"
+hex = { workspace = true }
 thiserror = { workspace = true }
 async-trait = { workspace = true }
 common = { path = "../common" }
@@ -30,3 +30,7 @@ aws-config = { workspace = true, optional = true }
 [dev-dependencies]
 tokio = { workspace = true, features = ["full"] }
 tempfile = { workspace = true }
+
+# 继承平台根 [workspace.lints.cargo]（cargo 1.100 目录 manifest 裁决，见根 Cargo.toml）。
+[lints]
+workspace = true

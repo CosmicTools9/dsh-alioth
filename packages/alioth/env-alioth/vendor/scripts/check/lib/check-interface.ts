@@ -28,11 +28,40 @@ import {
   statSync,
 } from "node:fs";
 import { dirname, join, relative, resolve } from "node:path";
-import { isExcludedDirName } from "./gate-kit";
+import { isExcludedDirName, nsFaceNarrowed } from "./gate-kit";
+import { nsSourcesTracked } from "../../lib/ns-surface";
 import * as baseline from "./baseline";
 import * as baselineStore from "./baseline-store";
 
 /** 判据返回的违规条目（结构化：检查只描述事实，不决定退出码/输出格式）。 */
+/**
+ * **退出状态 = 闭集 `0 | 1 | 2`**（2026-10-17 收窄；实测补第三态）：基座三处
+ * （`selfTest` / `onFlag` / `report`）的返回值只接受 `0`（通过）、`1`（违规/失败）、
+ * `2`（**判据面失效/无法判定**——如 `check-app-frontend-isolation` 双源皆空时 fail-loud）或 `void`。`number` 类型在 TS 里包含 `NaN` / 小数 / 负数 / 超出 2^53 的大数
+ * （后者对 id 语义是灾难——见 `docs/specs/ID_JSON_PRECISION.md`），故**不得**把 `number` 当作
+ * 「状态码」的宽松容器：非 `0|1` 一律 fail-loud。
+ */
+export type ExitStatus = 0 | 1 | 2;
+
+/** 状态码校验（三处共用；`where` 用于定位是哪个钩子） */
+export function assertExitStatus(code: unknown, where: string): void {
+  if (code === undefined) return;
+  if (typeof code !== "number" || (code !== 0 && code !== 1 && code !== 2)) {
+    const shown =
+      typeof code === "number"
+        ? Number.isFinite(code)
+          ? String(code)
+          : String(code) // NaN/Infinity 直接 String
+        : Array.isArray(code)
+          ? "array"
+          : typeof code;
+    throw new Error(
+      `${where}: 退出状态 MUST 为 0|1|2（或 void——0 通过 / 1 违规 / 2 判据面失效）；实测 ${shown}——` +
+        "非状态值（数组 / NaN / 小数 / 负数 / 大整数）一律拒绝（状态码 MUST NOT 当 number 宽松容器；id 语义见 ID_JSON_PRECISION）",
+    );
+  }
+}
+
 export interface Violation {
   /** 仓库相对路径（或逻辑位置标识） */
   path: string;
@@ -79,6 +108,21 @@ export interface CheckContext {
    * 归属仓判定：路径实体自深向浅取最近的含 `.git` 祖先（`Pre-Proc/{ns}` 挂载各 ns 仓，平台不跟踪其内容）。
    */
   walkTracked(ext: readonly string[]): string[];
+  /**
+   * **本仓自有面**：同 `walk`，但只保留**归属提交仓**的路径（未注入 `ALIOTH_GATE_ROOT` ⇒ 以 `ctx.root`
+   * 为提交仓）。适用 = 「判定对象就是本仓自有内容」的检查（如全仓 `.rs` 的属性配对）；两档语义一致
+   * （平台档 = 平台仓自有面；ns 档 = 本 ns 仓自有面）⇒ 迁移自「不穿透挂载的旧自有遍历」时**平台档集合
+   * 逐字保持**。判定需挂载面（ns 内容 / 跨仓契约）者 MUST NOT 用本视图。见 change
+   * `decouple-ns-profile-from-platform-verdicts` §4e。
+   */
+  walkOwn(ext: readonly string[]): string[];
+  /**
+   * **按提交仓收窄任意仓库相对路径集**（目录名、基线锚点等非遍历面）：提交仓 ≠ 本 root 时只保留归属
+   * 提交仓的路径（ns 档 = 本 ns 仓自有；平台档 = 原样）。供「逐 ns 枚举」类检查把 ns 列表收窄到本仓，
+   * MUST NOT 用于需跨 ns 事实的判定（如跨层引用检测须见全部 ns 名）。见 change
+   * `decouple-ns-profile-from-platform-verdicts` §4e。
+   */
+  scopeCommitRepo(paths: readonly string[]): string[];
   /** 目录级枚举：符号链接目录**计入结果但不递归**（`Pre-Proc/{ns}` 挂载的既有语义）；**按路径排序** */
   walkDirs(): string[];
   /**
@@ -243,9 +287,27 @@ const BASE_FLAGS = [
   "--cached",
 ] as const;
 
-/** 仓库根（相对本模块位置；MUST NOT 依赖调用方 cwd） */
+/**
+ * 仓库根（相对本模块位置；MUST NOT 依赖调用方 cwd）。
+ * 调用方（frontend-doctor / atwk 隔离 worktree 等）可用 `ALIOTH_SUBSTRATE_ROOT`
+ * 显式覆写为当前 worktree 根，避免 ns 仓经 `scripts` 软链调用时判到平台/主检出。
+ */
 export function substrateRoot(): string {
-  return resolve(import.meta.dirname, "..", "..", "..");
+  const override = (process.env["ALIOTH_SUBSTRATE_ROOT"] ?? "").trim();
+  return override !== "" ? override : resolve(import.meta.dirname, "..", "..", "..");
+}
+
+/**
+ * **提交仓根**（= 判定输入所属的仓；单一实现）。
+ *
+ * ns 仓经反向符号链接消费平台 `scripts/`：模块位置派生的 `root` 是平台检出，而索引属于 ns 仓。
+ * 执行器（`scripts/pre/run-gates.ts`）按仓角色注入 `ALIOTH_GATE_ROOT`；未注入 ⇒ 回退 `root`
+ * （平台自身提交/审计路径行为逐字不变）。**一切按索引取域的调用 MUST 经此函数**——直接拿
+ * `ctx.root` / `substrateRoot()` 去 `git diff --cached` 会在 `git commit` 期间（hook 继承
+ * `GIT_INDEX_FILE`）读到跨仓索引：或退 128（fail-closed 误阻断），或把整文件当成新增（假红）。
+ */
+export function commitRoot(root: string): string {
+  return (process.env["ALIOTH_GATE_ROOT"] ?? "").trim() || root;
 }
 
 /**
@@ -335,7 +397,7 @@ export function fileDomain(
   // （对象缺失 ⇒ 退出 128 ⇒ fail-closed 误阻断 ns 仓的每一次提交）。提交仓根由门禁执行器
   // （`scripts/pre/run-gates.ts`）经 `ALIOTH_GATE_ROOT` 显式注入；未注入 ⇒ 回退 `root`（平台自身
   // 提交/审计路径行为逐字不变）。
-  const domainRoot = (process.env["ALIOTH_GATE_ROOT"] ?? "").trim() || root;
+  const domainRoot = commitRoot(root);
   const args = parsed.staged
     ? ["diff", "--cached", "--name-only", "--diff-filter=ACMR"]
     : parsed.diff !== null
@@ -364,7 +426,12 @@ export function fileDomain(
 /** 归属仓（自深向浅最近的含 `.git` 祖先）：`Pre-Proc/{ns}` 各挂载是独立仓 ⇒ MUST 按归属仓判跟踪。 */
 const repoCache = new Map<string, string | null>();
 function owningRepo(real: string): string | null {
-  let d = dirname(real);
+  // 起点 = `real` 自身：`splitForeignFace.ownerUnder` 的向上回退会把路径落到**目录**（乃至仓根），
+  // 从 `dirname` 起走会跳过该目录自身的 `.git`。2026-10-22 实测：外层超仓
+  // `<workspace>/.git` 存在 ⇒ 平台仓根被归属到超仓 ⇒ `(meta)` 载体被判「外仓」⇒
+  // commit 档 `shared-face-ns-provider-isolation` fail-closed 恒红（`判定面失效：缺目录`）。
+  // 文件路径零行为变化（`<file>/.git` 不存在 ⇒ 继续向父目录走）。
+  let d = real;
   const chain: string[] = [];
   for (;;) {
     if (repoCache.has(d)) {
@@ -387,6 +454,46 @@ function owningRepo(real: string): string | null {
 }
 
 const trackedCache = new Map<string, Set<string> | null>();
+
+/**
+ * 仓**身份**（worktree 与主 checkout 同一仓）：`git rev-parse --git-common-dir` 的 realpath。
+ * 用途 = `commitRepoScopedRels` 的归属比较——verify-queue 的验证树是被推仓的 worktree，
+ * 与主 checkout 共享 git-common-dir 但**路径不同**；按路径比较会把同仓内容全部滤出
+ * （2026-10-15 实证：ns 推送 verify 树内 `ctx.walk` 归零 ⇒ cross-ns-reference 判据面失效）。
+ * 非仓 / git 不可用 ⇒ null（调用方回退路径比较，行为与旧口径一致）。
+ */
+const commonDirCache = new Map<string, string | null>();
+function repoCommonDir(repo: string): string | null {
+  if (commonDirCache.has(repo)) return commonDirCache.get(repo) ?? null;
+  const r = Bun.spawnSync({
+    cmd: [
+      "git",
+      "-C",
+      repo,
+      "rev-parse",
+      "--path-format=absolute",
+      "--git-common-dir",
+    ],
+    stdout: "pipe",
+    stderr: "pipe",
+    env: Object.fromEntries(
+      Object.entries(process.env).filter(([k]) => !k.startsWith("GIT_")),
+    ),
+  });
+  let out: string | null = null;
+  if (r.exitCode === 0) {
+    const p = r.stdout.toString().trim();
+    if (p !== "") {
+      try {
+        out = realpathSync(p);
+      } catch {
+        out = null;
+      }
+    }
+  }
+  commonDirCache.set(repo, out);
+  return out;
+}
 function trackedSetOf(repo: string): Set<string> | null {
   if (trackedCache.has(repo)) return trackedCache.get(repo) ?? null;
   const r = Bun.spawnSync({
@@ -472,6 +579,218 @@ export function walkRepo(root: string, ext: readonly string[]): string[] {
   return out.sort();
 }
 
+/**
+ * 提交仓域收窄（change `decouple-ns-profile-from-platform-verdicts` D2「收紧判据域」的单一实现）：
+ * 把 `walkRepo` 的全树结果收窄为**归属提交仓**的路径。`root` = 模块位置派生的仓（ns 检出下
+ * `scripts/` 是符号链接 ⇒ 平台检出），提交仓由执行器经 `ALIOTH_GATE_ROOT` 注入（ns 档 = ns 仓根）
+ * ——不收窄则全树扫把经挂载面可达的**平台仓内容**读进 ns 档判定面（平台判定阻断 ns 推送）。
+ * `commitRepo` 为空（手工直调未注入）或与 `root` 同仓（平台档）⇒ 原样返回（零行为变化）。
+ * 归属判定单源 = `owningRepo`（`Pre-Proc/{ns}` 各挂载是独立仓）。
+ */
+export function commitRepoScopedRels(
+  root: string,
+  rels: string[],
+  commitRepo: string,
+  /**
+   * `'narrow-in-ns'`（`ctx.walk`）：提交仓 = 本 root 时**原样返回**（平台档零行为变化）；
+   * `'own-only'`（`ctx.walkOwn`）：**两档**都只保留归属提交仓的路径（未注入提交仓 ⇒ 以 `root` 为提交仓，
+   * 供「本仓自有内容」语义的检查使用——平台档 = 平台仓自有面，与不穿透挂载的旧自有遍历逐字相同）。
+   */
+  mode: "narrow-in-ns" | "own-only" = "narrow-in-ns",
+): string[] {
+  const target =
+    commitRepo === "" ? (mode === "own-only" ? root : "") : commitRepo;
+  if (target === "") return rels;
+  let targetReal: string;
+  let rootReal: string;
+  try {
+    targetReal = realpathSync(target);
+    rootReal = realpathSync(root);
+  } catch {
+    return rels;
+  }
+  if (targetReal === rootReal && mode === "narrow-in-ns") return rels;
+  // 提交仓为**本仓 worktree**（verify-queue 验证树）时路径不等但仓身份相同 ⇒ 经
+  // git-common-dir 判同仓（`repoCommonDir`）；两 common-dir 均可解析时才启用身份比较，
+  // 否则退回纯路径口径（与旧行为逐字一致）。
+  const targetCommon = repoCommonDir(targetReal);
+  return rels.filter((rel) => {
+    try {
+      const own = owningRepo(realpathSync(join(root, rel)));
+      if (own === targetReal) return true;
+      // 无法归属（夹具根 / 已删除 / 非 git 路径）⇒ 保留：收窄只针对**确属外仓**的内容，
+      // 不得把不可归属当外仓（否则夹具与诊断面整片消失）
+      if (own === null) return true;
+      if (targetCommon === null) return false;
+      const ownCommon = repoCommonDir(own);
+      return ownCommon !== null && ownCommon === targetCommon;
+    } catch {
+      return false;
+    }
+  });
+}
+
+/**
+ * 是否启用「提交结论归属收窄」：**仅 commit 档**（`run-gates` 经 `ALIOTH_VERDICT_FACE=commit` 注入）。
+ *
+ * push 档与 T1 全量审计 MUST 保持既有阻断语义：前者是发布前的跨仓契约安全网，后者是平台侧唯一
+ * 能一次看到全部 ns 漂移的判定面（实测：30 项 T1 为 `ns-effective`）。手工直调（无该环境变量）
+ * 亦保持全量阻断——诊断时不静默缩水。
+ */
+export function verdictFaceScoped(): boolean {
+  return (process.env["ALIOTH_VERDICT_FACE"] ?? "").trim() === "commit";
+}
+
+/**
+ * 「本仓不持有 ns 源」⇒ 提交档跳过 ns 判定面（返回跳过理由；`null` = 照常判定）。
+ *
+ * 用于**直接遍历** `Pre-Proc/**` 的遗留检查（不经 `ctx.walk` / `nsScopes`）：平台仓不跟踪 ns 源
+ * （仅 `Pre-Proc/.gitkeep`）⇒ 提交档 MUST NOT 读 ns 内容（change `scope-commit-verdicts-to-commit-repo`）。
+ * ns 仓跟踪自有 ns 源 ⇒ 照常判定（零变化）。跳过 MUST 打印理由（MUST NOT 静默绿）。
+ */
+export function nsFaceSkipReason(root: string): string | null {
+  if (!verdictFaceScoped()) return null;
+  // 判据面 = **提交仓**（ns 仓的 ns 源在自己的仓里跟踪；平台仓根永远不跟踪）
+  const commit = (process.env["ALIOTH_GATE_ROOT"] ?? "").trim() || root;
+  try {
+    if (nsSourcesTracked(commit)) return null;
+  } catch {
+    return null;
+  }
+  return "提交档只判提交仓自有内容（本仓不跟踪 ns 源）——ns 判定面归各 ns 仓自己的 commit";
+}
+
+/**
+ * **违规归属分流**（change `scope-commit-verdicts-to-commit-repo`，D2/D3）：
+ * 阻断结论只由**归属提交仓**的路径决定；指向外仓（经 `Pre-Proc/{ns}` / `Deploy/{ns}` 挂载可达的
+ * ns 仓，或 ns 档下的平台仓）的违规降级为跨仓观测。
+ *
+ * 归属判定单源 = `owningRepo`（realpath 的最近含 `.git` 祖先）+ `repoCommonDir` 同仓身份
+ * （`verify-queue` 验证树与主 worktree 路径不同但同仓 ⇒ MUST 视为本仓，否则会在验证树里
+ * 把自己的违规判成外仓 = 假绿）。**不可归属 ⇒ 归本仓**（fail-closed：路径打不全不得放行）。
+ *
+ * @param root 模块位置派生的仓根（平台检出）
+ * @param commitRepo 提交仓（`ALIOTH_GATE_ROOT`；空 ⇒ 以 `root` 为提交仓）
+ */
+export function splitForeignFace(
+  root: string,
+  commitRepo: string,
+  violations: readonly Violation[],
+): { own: Violation[]; foreign: Violation[] } {
+  const target = commitRepo.trim() === "" ? root : commitRepo;
+  let targetReal: string;
+  let rootReal: string;
+  try {
+    targetReal = realpathSync(target);
+    rootReal = realpathSync(root);
+  } catch {
+    return { own: [...violations], foreign: [] };
+  }
+  const targetCommon = repoCommonDir(targetReal);
+  const own: Violation[] = [];
+  const foreign: Violation[] = [];
+  /**
+   * 元信息通道（`(meta)`）永不属于外仓：它是判据自身的「判定面状态」载波（如
+   * `ns-entity-coordinate` 的 `noNs/scanned`），若被分到 foreign，report() 拿不到 meta
+   * 就会回落到 `noNs:true` 并把「判定面为 0」误报成判据面失效（2026-10-22 实测：
+   * commit 档提交 service.json 恒红，同命令去掉 `ALIOTH_VERDICT_FACE` 为 rc=0）。
+   */
+  const isMetaCarrier = (v: Violation): boolean => v.path === "(meta)";
+  /** 以 `base` 为根解析违规路径 → 归属仓（`null` = 无法归属）。 */
+  const ownerUnder = (
+    base: string,
+    baseReal: string,
+    rel: string,
+    /** true ⇒ 必须命中 base 之下的路径（只退到 base 本身 ⇒ 视为「该根下不存在」）。 */
+    requireStrict = false,
+  ): string | null => {
+    let abs = resolve(base, rel);
+    for (;;) {
+      try {
+        const real = realpathSync(abs);
+        // 只退到根本身：主基底（root）按 fail-closed 归本仓；后备基底视为不存在（否则
+        // 一条本仓不存在的相对路径会被判成「本仓」），故后备基地返 null。
+        if (requireStrict && real === baseReal) return null;
+        return owningRepo(real);
+      } catch {
+        const parent = dirname(abs);
+        // 只在该根内向上回退；越界 ⇒ 无法归属
+        if (parent === abs || !abs.startsWith(`${baseReal}/`)) return null;
+        abs = parent;
+      }
+    }
+  };
+  const sameRepo = (owner: string | null): boolean => {
+    if (owner === null || owner === targetReal) return true;
+    if (targetCommon === null) return false;
+    const ownerCommon = repoCommonDir(owner);
+    return ownerCommon !== null && ownerCommon === targetCommon;
+  };
+  for (const v of violations) {
+    if (isMetaCarrier(v)) {
+      own.push(v);
+      continue;
+    }
+    // `:行号` 后缀不属于路径。**双基底解析**：检查的违规相对路径可能以模块 root（平台检出）为基，
+    // 也可能以提交仓根（`ALIOTH_GATE_ROOT`，检查直接扫提交仓）为基——两者都试，任一命中提交仓即本仓。
+    const rel = v.path.replace(/:\d+$/, "");
+    const viaRoot = ownerUnder(root, rootReal, rel);
+    // **主基底命中即定归属**（2026-11-10 修）：检查的违规路径以模块 root（平台检出）为基时，
+    // `root` 下能解析出的实体已给出唯一归属——命中平台仓 ⇒ 外仓观测；经挂载符号链接命中本仓 ⇒ 本仓。
+    // 旧实现在 viaRoot 判外仓后仍试 viaCommit：提交仓下**不存在**该相对路径 ⇒ 回退到存在祖先
+    // ⇒ 恒归提交仓（实测 WZ T1：平台 `docs/specs/spec-index.tsv` 假红 76 处）。
+    if (viaRoot !== null) {
+      (sameRepo(viaRoot) ? own : foreign).push(v);
+      continue;
+    }
+    // 主基底**不可归属**（路径不存在且无 `.git` 祖先可判）⇒ fail-closed 归本仓（既有语义）。
+    const viaCommit = ownerUnder(target, targetReal, rel, true);
+    if (viaCommit !== null && !sameRepo(viaCommit)) {
+      foreign.push(v);
+      continue;
+    }
+    own.push(v);
+  }
+  return { own, foreign };
+}
+
+/**
+ * `report` 钩子的分流助手（change `scope-commit-verdicts-to-commit-repo`）。
+ *
+ * 背景：大量检查用「判定面/报告面分离」——`predicate` 只返回一个 meta 载体（`path: '(meta)'`），
+ * 真实违规藏在 `detail` 的 JSON 里，由 `report` 重新展开 ⇒ 基座的路径归属分流看不到它们。
+ * 本助手把这些**重新展开的违规**按同一判据分流，并打印观测行（`report` 只能收窄、不能加宽）。
+ *
+ * @param ctx 检查上下文（只用 `ctx.root`）
+ * @param violations 报告面重新展开的违规（必须带真实仓库相对路径）
+ * @param io 双流写入面
+ * @param label 观测行前缀（通常 = 规则名）
+ */
+export function reportFaceSplit(
+  ctx: { root: string },
+  violations: readonly Violation[],
+  io: CheckIo,
+  label: string,
+): { own: Violation[]; foreign: Violation[] } {
+  const { own, foreign } = verdictFaceScoped()
+    ? splitForeignFace(
+        ctx.root,
+        (process.env["ALIOTH_GATE_ROOT"] ?? "").trim(),
+        violations,
+      )
+    : { own: [...violations], foreign: [] as Violation[] };
+  if (foreign.length > 0) {
+    io.out(
+      `[OBSERVE] ${label}: ${foreign.length} 处跨仓观察（归属外仓；不计入本仓阻断）\n`,
+    );
+    for (const v of foreign.slice(0, 50)) {
+      io.out(`  ${v.path}  ${(v.detail ?? v.message).slice(0, 120)}\n`);
+    }
+    if (foreign.length > 50) io.out(`  … 另 ${foreign.length - 50} 处\n`);
+  }
+  return { own, foreign };
+}
+
 export function buildContext(
   root: string,
   parsed: ParsedCheckArgs,
@@ -503,7 +822,22 @@ export function buildContext(
       return readFileSync(abs, "utf8");
     },
     walk(ext) {
-      return walkRepo(root, ext);
+      // **提交仓域收窄**（change `decouple-ns-profile-from-platform-verdicts` D2「收紧判据域」）：
+      // `ctx.root` 是**模块位置派生**的仓（ns 检出下 `scripts/` 是符号链接 ⇒ realpath 落平台检出），
+      // 而**提交仓**由执行器经 `ALIOTH_GATE_ROOT` 显式注入（ns 档 = ns 仓根）。全树扫会把经挂载面
+      // 可达的**平台仓内容**读进判定面 ⇒ 「平台判定阻断 ns 推送」。故提交仓 ≠ 本 root 时，只保留
+      // **归属提交仓**的路径（归属单源 = `owningRepo`：`Pre-Proc/{ns}` 各挂载是独立仓）。
+      // 无 `ALIOTH_GATE_ROOT`（手工直调）⇒ 保持全量，与 `fileDomain` 的既有契约一致
+      // （直调方 MUST 自行设置该变量；见 `fileDomain` 的 fail-closed 文案）。
+      // 提交结论归属收窄（change `scope-commit-verdicts-to-commit-repo`）：commit 档直接**不遍历**
+      // 外仓挂载面（平台档不再读 `Pre-Proc/{ns}` / `Deploy/{ns}`），而非事后丢弃违规。
+      // push 档与 T1 审计保持原全量遍历（跨仓安全网 / 平台侧全 ns 观测面）。
+      return commitRepoScopedRels(
+        root,
+        walkRepo(root, ext),
+        (process.env["ALIOTH_GATE_ROOT"] ?? "").trim(),
+        verdictFaceScoped() ? "own-only" : "narrow-in-ns",
+      );
     },
     walkTracked(ext) {
       const out: string[] = [];
@@ -512,6 +846,26 @@ export function buildContext(
       }
       // `walk` 已排序（确定性）；过滤保持相对顺序 ⇒ 结果逐字确定
       return out;
+    },
+    walkOwn(ext) {
+      // **本仓自有面**（change `decouple-ns-profile-from-platform-verdicts` §4e）：两档都只保留
+      // 归属提交仓的路径（未注入 ⇒ 以 `ctx.root` 为提交仓）。供「本仓自有内容」语义的检查使用：
+      // 平台档 = 平台仓自有面（与不穿透挂载的旧自有遍历逐字相同 ⇒ 零行为变化），
+      // ns 档 = 本 ns 仓自有面（不再误判平台/他 ns 内容）。
+      return commitRepoScopedRels(
+        root,
+        walkRepo(root, ext),
+        (process.env["ALIOTH_GATE_ROOT"] ?? "").trim(),
+        "own-only",
+      );
+    },
+    scopeCommitRepo(paths) {
+      // 提交仓域收窄（非遍历面：目录名 / 基线锚点等）：平台档（提交仓 = 本 root）原样返回。
+      return commitRepoScopedRels(
+        root,
+        [...paths],
+        (process.env["ALIOTH_GATE_ROOT"] ?? "").trim(),
+      );
     },
     walkDirs() {
       const out: string[] = [];
@@ -595,6 +949,7 @@ export function fixtureContext(
     files: domain,
     argv: [],
     flags: new Set(opts.flags ?? []),
+    valueFlags: new Map(),
     scopeValue: null,
     readText: (rel) => files[rel] ?? "",
     walk: (ext) =>
@@ -602,6 +957,11 @@ export function fixtureContext(
     // 夹具即「仓库内容」：fixtureContext 注入的文件按定义全部视为已跟踪（与 walk 同结果）。
     walkTracked: (ext) =>
       Object.keys(files).filter((f) => ext.some((e) => f.endsWith(e))),
+    // 夹具即「本仓自有面」（单仓夹具 ⇒ 与 walk 同结果）。
+    walkOwn: (ext) =>
+      Object.keys(files).filter((f) => ext.some((e) => f.endsWith(e))),
+    // 夹具为单仓（无提交仓/模块根之分）⇒ 原样。
+    scopeCommitRepo: (paths) => [...paths],
     walkDirs: () => [...(opts.dirs ?? [])],
     scan: (rel, pattern, skip) =>
       (files[rel] ?? "").split("\n").flatMap((line, i) =>
@@ -654,16 +1014,34 @@ export function legacyGateKitReport(
   io: CheckIo,
   fail: boolean,
 ): boolean {
-  if (violations.length === 0) {
+  // 跨仓观测分流（change `scope-commit-verdicts-to-commit-repo`）：`report` 钩子会把 meta 载体里的
+  // 真实违规重新展开，基座的分流看不到它们 ⇒ 在**报告漏斗**再分流一次（report 只能收窄，不能加宽）。
+  const { own, foreign } = verdictFaceScoped()
+    ? splitForeignFace(
+        substrateRoot(),
+        (process.env["ALIOTH_GATE_ROOT"] ?? "").trim(),
+        violations,
+      )
+    : { own: [...violations], foreign: [] as Violation[] };
+  if (foreign.length > 0) {
+    io.out(
+      `[OBSERVE] ${rule}: ${foreign.length} 处跨仓观察（归属外仓；不计入本仓阻断）\n`,
+    );
+    for (const v of foreign.slice(0, 50)) {
+      io.out(`  ${v.path}  ${(v.detail ?? v.message).slice(0, 120)}\n`);
+    }
+    if (foreign.length > 50) io.out(`  … 另 ${foreign.length - 50} 处\n`);
+  }
+  if (own.length === 0) {
     io.out(`[OK] ${rule}: 无违规\n`);
     return false;
   }
-  io.out(`[VIOLATION] ${rule}: ${violations.length} 处\n`);
-  for (const v of violations.slice(0, 50)) {
+  io.out(`[VIOLATION] ${rule}: ${own.length} 处\n`);
+  for (const v of own.slice(0, 50)) {
     const loc = /:\d+$/.test(v.path) ? v.path : `${v.path}:1`;
     io.out(`  ${loc}  ${v.detail ?? v.message}\n`);
   }
-  if (violations.length > 50) io.out(`  … 另 ${violations.length - 50} 处\n`);
+  if (own.length > 50) io.out(`  … 另 ${own.length - 50} 处\n`);
   for (const h of hints) io.out(`修复：${h}\n`);
   return fail;
 }
@@ -744,7 +1122,21 @@ export function defineCheck(decl: CheckDeclaration): RegisteredCheck {
       const root = substrateRoot();
       const parsed = parseCheckArgs(decl, argv); // 同步抛：未声明旗标 / 检查层 --only / 缺取值
       if (parsed.selfTest) {
+        // 自测 MUST 确定（R1 判据自证）：通过态缓存是判定面的 I/O 副作用 ⇒ 自测期禁用。
+        // 否则「一次 miss 写缓存 + 二次 hit 输出 [cached]」会让 selfTest 的两次求值不等
+        // （fk-index 实证：selfTest 直接驱动含缓存路径的 state 函数）。
+        process.env.ALIOTH_NO_GATE_CACHE = "1";
         const code = await decl.selfTest();
+        assertExitStatus(code, `${decl.id}: selfTest`);
+        // 硬化（2026-10-17，源自实测事故）：`selfTest` 返回数组/对象/布尔会被下行静默当 0 ⇒ **静默假绿**
+        // （`check-spec-symbol-refs` 首版即 `return cases;`，自测恒绿且 tsc 未覆盖前无人察觉）。
+        // ⇒ 非 `number` 非 `void` 一律**抛出**（fail-loud），不再默认通过。
+        if (code !== undefined && typeof code !== "number") {
+          throw new Error(
+            `${decl.id}: selfTest MUST 返回 number（0/1）或 void；实测 ${Array.isArray(code) ? "array" : typeof code}——` +
+              "返回数组/对象会被下行当作通过 ⇒ 静默假绿（MUST 改为逐例断言并 return 0/1）",
+          );
+        }
         return done(typeof code === "number" ? code : 0);
       }
       // 域语义由声明决定（保形）：`staged` = 无视模式恒取暂存集（旧 `stagedFiles()` 类检查）
@@ -753,11 +1145,44 @@ export function defineCheck(decl: CheckDeclaration): RegisteredCheck {
           ? { ...parsed, staged: true }
           : parsed;
       const ctx = buildContext(root, effective);
-      const violations = await decl.predicate(ctx);
+      // 判定面收窄标示（change `scope-commit-verdicts-to-commit-repo`）：commit 档 + 存在外仓挂载时，
+      // 判定面只含提交仓自有路径——必须显式说明，否则「零单元 ⇒ [OK]」会被误读成全量通过。
+      if (!parsed.json && nsFaceNarrowed(root)) {
+        process.stdout.write(
+          `[FACE] ${decl.label ?? decl.id}: 判定面已收窄到提交仓（ns/Deploy 挂载面不计入；跨 ns 归平台 push/T1）\n`,
+        );
+      }
+      const allViolations = await decl.predicate(ctx);
+      // 归属分流（change `scope-commit-verdicts-to-commit-repo`）：**阻断结论只由归属提交仓的路径
+      // 决定**。外仓路径（平台档的 `Pre-Proc/{ns}` / `Deploy/{ns}`，ns 档的平台面）降级为跨仓观测：
+      // 显式打印 / `--json.observed`，但不入退出码、不入熔断、不入基线。
+      const face = verdictFaceScoped()
+        ? splitForeignFace(
+            root,
+            (process.env["ALIOTH_GATE_ROOT"] ?? "").trim(),
+            allViolations,
+          )
+        : { own: allViolations, foreign: [] as Violation[] };
+      const observed = face.foreign;
+      const violations = face.own;
+      if (!parsed.json && observed.length > 0) {
+        process.stdout.write(
+          `[OBSERVE] ${decl.label ?? decl.id}: ${observed.length} 处跨仓观察（归属外仓；不计入本仓阻断）\n`,
+        );
+        for (const v of observed.slice(0, 50)) {
+          process.stdout.write(
+            `  ${v.path}  ${(v.detail ?? v.message).slice(0, 120)}\n`,
+          );
+        }
+        if (observed.length > 50) {
+          process.stdout.write(`  … 另 ${observed.length - 50} 处\n`);
+        }
+      }
 
       // 私有旗标钩子（在报告/棘轮之前）：返回 number = 以该码退出
       for (const flag of parsed.flags) {
         const code = decl.onFlag?.(flag, ctx, violations);
+        assertExitStatus(code, `${decl.id}: onFlag(${flag})`);
         if (typeof code === "number") return done(code);
       }
 
@@ -834,6 +1259,7 @@ export function defineCheck(decl: CheckDeclaration): RegisteredCheck {
           },
           stdIo(),
         );
+        assertExitStatus(code, `${decl.id}: report`);
         if (typeof code === "number") return done(code);
         return done(
           blockedBy(fresh.length, parsed.fail, g.ch.enforcement) ? 1 : 0,
@@ -847,6 +1273,7 @@ export function defineCheck(decl: CheckDeclaration): RegisteredCheck {
               ? {
                   id: decl.id,
                   violations,
+                  observed,
                   fresh: freshOf(split[0]!),
                   grandfathered:
                     split[0]!.own.length - freshOf(split[0]!).length,
@@ -858,6 +1285,7 @@ export function defineCheck(decl: CheckDeclaration): RegisteredCheck {
                     violations: g.own,
                     fresh: freshOf(g),
                   })),
+                  observed,
                 },
             null,
             2,
@@ -1105,6 +1533,7 @@ export async function substrateSelfTest(): Promise<number> {
     scopeValue: null,
     positional: [],
     flags: new Set<string>(),
+    valueFlags: new Map(),
   });
   cases.push({
     name: "walk 与 walkDirs 可用且互不含混（walk 只文件 / walkDirs 只目录）",

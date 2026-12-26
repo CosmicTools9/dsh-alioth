@@ -26,9 +26,15 @@ pub mod age;
 pub mod api_response;
 pub mod audit;
 pub mod authoring;
+// 计费重量口径唯一实现（change extract-billing-weight-to-common）：收/付共用
+pub mod billing_weight;
+// 标准→公式绑定的类型分档唯一生效写件（change fix-formula-binding-single-active）
+pub mod formula_binding;
 // CSRF / 凭据来源单实现（change implement-csrf-protection）
 pub mod cluster;
 // 生效配置解析（`zc_id_prot-*_config` 族唯一实现，change fix-config-effective-resolution）
+pub mod checkin_standard;
+pub mod committee;
 pub mod config_resolution;
 pub mod context;
 pub mod cors;
@@ -36,15 +42,22 @@ pub mod csrf;
 pub mod data;
 pub mod device;
 pub mod dk_context;
+#[cfg(feature = "email")]
 pub mod email;
 pub mod error;
 pub mod event_bus;
+pub mod excel_date;
+pub mod geo;
+pub mod http_envelope;
+pub mod json;
 pub mod knowledge_domains;
 pub mod messaging;
 pub mod middleware;
 pub mod ngac_grants;
+pub mod ngac_modules;
 pub mod ngac_org;
 pub mod ngac_policy;
+pub mod ns_name;
 pub mod ontology;
 pub mod openapi_scope;
 pub mod operator_org;
@@ -59,13 +72,17 @@ pub mod scoped_search;
 pub mod search;
 pub mod serde_zuid;
 pub mod server;
+pub mod shutdown;
 pub mod sms;
 pub mod sql;
+pub mod sql_dispatch;
+pub mod sql_vars;
 pub mod status;
 pub mod system_user;
 pub mod telemetry;
 pub mod testing;
 pub mod validation;
+pub mod visibility;
 pub mod wechat_miniapp;
 
 // 重新导出常用的类型和函数
@@ -75,6 +92,7 @@ pub use context::{
 };
 pub use cors::build_cors;
 pub use data::{ApiResponse, JsonResponse, ListQuery, PaginatedResponse};
+#[cfg(feature = "email")]
 pub use email::{EmailConfig, EmailService, SmtpEmailService};
 pub use error::{AliothError, ErrorResponse, ErrorSource, Result};
 pub use middleware::{AuthContext, NgacPepMiddleware, PublicRouteMatcher, RateLimitMiddleware};

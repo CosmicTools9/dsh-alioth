@@ -79,7 +79,7 @@ async fn mark_published(pool: &sqlx::PgPool, flow_id: i64) {
         Some(id) => id,
         None => sqlx::query_scalar(
             r#"INSERT INTO isahl."zc_id_stus-process" (id, code, notice, flag)
-                   VALUES (isahl.gen_next_uid(105), 'published', '已发布', 'doing') RETURNING id"#,
+                   VALUES (isahl.gen_next_uid(145), 'published', '已发布', 'doing') RETURNING id"#,
         )
         .fetch_one(pool)
         .await
@@ -87,7 +87,7 @@ async fn mark_published(pool: &sqlx::PgPool, flow_id: i64) {
     };
     sqlx::query(
         r#"INSERT INTO isahl."zc_id_lifecycle_r_primary-status" (id, ref_left, ref_right)
-           VALUES (isahl.gen_next_uid(260), $1, $2)
+           VALUES (isahl.gen_next_uid(317), $1, $2)
            ON CONFLICT DO NOTHING"#,
     )
     .bind(flow_id)

@@ -336,66 +336,99 @@ mod tests {
         assert!(CYPHER_WRAPPER_ENSURE_SQL.contains("RETURNS SETOF jsonb"));
     }
 
-    /// 集成：AGE 1.8.0 + 图引导落地后的现况锚定（change A-1b）。
+    /// 集成：NGAC 投影图的方向性降级契约（2026-10-26 改写）。
     ///
-    /// test 库经 037 迁移注册 `isahl_auth` 图 + label 全集 → canary 往返成功 = Usable。
-    /// 图引导被移除/未跑该迁移的环境会回退 GraphMissing——本断言同时守住
-    /// 「扩展在即视为可用」的误判面（canary 不通过就不判 Usable）。
+    /// isahl_auth AGE 读消费面归零（`NGAC_SPEC` §11.2 红线）+ 037 登记链退役 ⇒ 该图
+    /// 不得出现可执行读路径；非 Usable 具体形态随检出环境而异（ExtensionMissing /
+    /// GraphMissing / NotUsable），断言锚「绝不为 Usable」不变量 + `try_cypher_json`
+    /// 降级 `Ok(None)`，不写死环境态变体。
     #[tokio::test]
     async fn age_status_tri_state_contract() {
         let pool = crate::testing::connect_test_db().await;
+        // isahl_auth AGE 读消费面已归零（NGAC_SPEC §11.2 红线）+ 037 登记链退役 ⇒
+        // 任何检出上该图都不得出现可执行读路径。非 Usable 态随检出环境而异
+        // （ExtensionMissing / GraphMissing / NotUsable）——锚方向性不变量，不写死变体。
         let status = age_status(&pool, NGAC_GRAPH).await;
-        assert_eq!(status, AgeStatus::Usable);
+        assert!(
+            !matches!(status, AgeStatus::Usable),
+            "isahl_auth 消费面已归零，不得出现 Usable 读路径（实得 {status:?}）"
+        );
+        // 降级契约：非 Usable ⇒ Ok(None)，调用方走 SQL 等价实现。
+        let out = try_cypher_json(&pool, NGAC_GRAPH, "MATCH (n) RETURN count(n)", None)
+            .await
+            .expect("降级路径不应向调用方抛错");
+        assert!(out.is_none(), "非 Usable MUST 降级为 None");
     }
 
-    /// 集成：真实 Cypher 往返（参数化 + 事务内 search_path）与降级契约双向锚定。
+    /// 集成：knowledge 投影图按注册状态双向锚定——已注册 ⇒ 真实往返（参数化 + 事务内
+    /// search_path + dollar 守卫 + 包装器 ensure）；未注册 ⇒ 降级 `Ok(None)`。
+    /// 注册由 `reset-db --test` → `bootstrap-age-graph-test.sh`（022 幂等）供给；
+    /// 裸 `test-all` prepare 检出走降级分支，两分支均有判据力（无环境死断言）。
     #[tokio::test]
     async fn try_cypher_json_roundtrip_and_degradation() {
         let pool = crate::testing::connect_test_db().await;
-        // 往返：NGAC 投影图上的顶点计数（A-1b 重建后的实况）
-        let out = try_cypher_json(&pool, NGAC_GRAPH, "MATCH (n) RETURN count(n)", None)
-            .await
-            .expect("可用路径不应向调用方抛错");
-        assert!(out.is_some(), "Usable 状态下 MUST 走 AGE 路径返回 Some");
+        // knowledge 投影注册状态随检出管线而异：reset-db --test 经 bootstrap（022 幂等）
+        // 注册 ⇒ Usable 且往返必须可得；test-all 裸 prepare（ensure_test_schemas + geo）
+        // 不注册 ⇒ 降级 None。两分支都有判据力（非永真跳过、非环境死断言）。
+        match age_status(&pool, KNOWLEDGE_GRAPH).await {
+            AgeStatus::Usable => {
+                let out =
+                    try_cypher_json(&pool, KNOWLEDGE_GRAPH, "MATCH (n) RETURN count(n)", None)
+                        .await
+                        .expect("可用路径不应向调用方抛错");
+                assert!(out.is_some(), "Usable 状态下 MUST 走 AGE 路径返回 Some");
 
-        // 参数通道：绑定参数经包装器转入 agtype 第三参（修复前该路径恒降级）
-        let out = try_cypher_json(
-            &pool,
-            NGAC_GRAPH,
-            "RETURN {given: $probe}",
-            Some(&serde_json::json!({"probe": "ok"})),
-        )
-        .await
-        .expect("可用路径不应向调用方抛错")
-        .expect("参数通道可用时 MUST 返回 Some");
-        assert_eq!(out[0]["given"], serde_json::json!("ok"));
+                // 参数通道：绑定参数经包装器转入 agtype 第三参（修复前该路径恒降级）
+                let out = try_cypher_json(
+                    &pool,
+                    KNOWLEDGE_GRAPH,
+                    "RETURN {given: $probe}",
+                    Some(&serde_json::json!({"probe": "ok"})),
+                )
+                .await
+                .expect("可用路径不应向调用方抛错")
+                .expect("参数通道可用时 MUST 返回 Some");
+                assert_eq!(out[0]["given"], serde_json::json!("ok"));
 
-        // 包装器自动就位：首次调用后即可见（调用方无需 DB 侧前置动作）
-        let wrapper: bool = sqlx::query_scalar(
-            "SELECT to_regprocedure('isahl_graph.cypher_json(name,text,text)') IS NOT NULL",
-        )
-        .fetch_one(&pool)
-        .await
-        .expect("包装器存在性查询失败");
-        assert!(wrapper, "首次调用后包装器 MUST 已 ensure");
+                // 守卫（仅 Usable 态有判据力）：dollar 标签冲突 → 包装器拒绝 ⇒ 显式降级
+                let out = try_cypher_json(
+                    &pool,
+                    KNOWLEDGE_GRAPH,
+                    "RETURN {x: 1} // $age_cypher$",
+                    None,
+                )
+                .await
+                .expect("降级路径不应向调用方抛错");
+                assert_eq!(out, None);
 
-        // 守卫：查询文本含包装器 dollar 标签 → 包装器拒绝 ⇒ 显式降级
-        let out = try_cypher_json(&pool, NGAC_GRAPH, "RETURN {x: 1} // $age_cypher$", None)
-            .await
-            .expect("降级路径不应向调用方抛错");
-        assert_eq!(out, None);
+                // 包装器自动就位：首次调用后即可见（调用方无需 DB 侧前置动作）
+                let wrapper: bool = sqlx::query_scalar(
+                    "SELECT to_regprocedure('isahl_graph.cypher_json(name,text,text)') IS NOT NULL",
+                )
+                .fetch_one(&pool)
+                .await
+                .expect("包装器存在性查询失败");
+                assert!(wrapper, "首次调用后包装器 MUST 已 ensure");
+            }
+            status => {
+                let out =
+                    try_cypher_json(&pool, KNOWLEDGE_GRAPH, "MATCH (n) RETURN count(n)", None)
+                        .await
+                        .expect("降级路径不应向调用方抛错");
+                assert!(out.is_none(), "非 Usable（{status:?}）MUST 降级为 None");
+            }
+        }
 
-        // 降级：非法图名（注入面校验拒绝）→ Ok(None)
+        // 降级：非法图名（注入面校验拒绝）→ Ok(None)（与注册状态无关）
         let out = try_cypher_json(&pool, "x'; DROP", "MATCH (n) RETURN count(n)", None)
             .await
             .expect("降级路径不应向调用方抛错");
         assert_eq!(out, None);
 
-        // 降级：未注册图 → Ok(None)（禁止静默空结果冒充业务答案）
+        // 降级：未注册图 → Ok(None)（禁止静默空结果冒充业务答案；与注册状态无关）
         let out = try_cypher_json(&pool, "no_such_graph", "MATCH (n) RETURN count(n)", None)
             .await
             .expect("降级路径不应向调用方抛错");
         assert_eq!(out, None);
-        assert_eq!(age_status(&pool, KNOWLEDGE_GRAPH).await, AgeStatus::Usable);
     }
 }

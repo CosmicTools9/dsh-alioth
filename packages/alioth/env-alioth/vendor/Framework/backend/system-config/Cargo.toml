@@ -27,3 +27,9 @@ crud = { path = "../crud" }
 [dev-dependencies]
 tokio = { workspace = true }
 base64 = { workspace = true }
+# email schema 的契约测试需要真实 EmailConfig；作为下游依赖时该 dev feature 不传播。
+common = { path = "../common", features = ["email"] }
+
+# 继承平台根 [workspace.lints.cargo]（cargo 1.100 目录 manifest 裁决，见根 Cargo.toml）。
+[lints]
+workspace = true

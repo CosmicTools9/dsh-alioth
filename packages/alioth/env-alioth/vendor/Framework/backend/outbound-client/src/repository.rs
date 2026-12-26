@@ -113,6 +113,25 @@ impl OutboundRepository {
         .map_err(ApiError::from_sqlx)
     }
 
+    /// 取某注册行 `(id, app_secret_enc)`（行不存在/已软删 ⇒ `None`）。
+    ///
+    /// 供 provider 凭据**轮换**读取「载荷未覆盖的维度」：换密钥袋单字段时保留其余字段
+    /// （`update_client` 写回新密文即 `version+1`）。消费方 MUST NOT 自行写注册表 SQL
+    /// （注册表读写唯一实现 = 本模块）。
+    pub async fn id_and_secret_for_code(
+        &self,
+        code: &str,
+    ) -> Result<Option<(i64, Option<String>)>, ApiError> {
+        sqlx::query_as(
+            "SELECT id, app_secret_enc FROM isahl_auth.outbound_client \
+             WHERE code = $1 AND deleted_at IS NULL ORDER BY version DESC LIMIT 1",
+        )
+        .bind(code)
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(ApiError::from_sqlx)
+    }
+
     /// 创建出向调用方（凭据密文可空——`auth_type='none'` 的 provider 无凭据）；
     /// `code` 已存在（含软删行）⇒ 409。
     pub async fn create_client(

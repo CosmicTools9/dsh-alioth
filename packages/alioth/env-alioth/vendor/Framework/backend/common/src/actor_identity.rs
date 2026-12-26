@@ -1,15 +1,12 @@
 //! actor_identity — 单据当事人「我」的**单一解析入口**。
 //!
 //! 用户裁决（2026-09-14）：销售合同乙方 = 「我」、采购合同甲方 = 「我」；「我」按**登录账号**判定，
-//! 链路为「账号 → 绑定主体 → 岗位 → 岗位视角」；平台侧锚 = **system 哨兵（id=1）绑定主体**
-//! （用户裁决 2026-09-14「system 绑定的主体是易运」；判据 = 名称含「物产中大」，WZ = `90R0` 易运；
-//! MUST NOT 用系统占位 `SUBJ-SYSTEM` 作运营组织槽——见 `WZ_EXTERNAL_CHAIN_SPEC` §7 2026-09-14）；
+//! 链路为「账号 → 绑定主体 → 岗位 → 岗位视角」；账号绑定主体 = 业务事实源，不绑定具体公司/编码。
 //! 视角真源 = 本体字典 `zc_id_tags-post_view`（门户 `external_authorizations.role_kind` 只做门禁）。
 //!
-//! 三段链（第 0 步为占位主体规范化，见 [`normalize_business_subject`]）：
-//! 0. 账号绑定主体若为**占位/系统主体**（`SUBJ-ISAH-ADMIN` / `SUBJ-SYSTEM` / `POS-SYSTEM-ADMIN`
-//!    或 `notice = 'isahl 管理员'`）→ 归到 WZ 运营主体（名称含「物产中大」，即 `90R0` 易运），
-//!    使「我」恒为**业务主体**而非种子占位账号；判据同 `WZ_EXTERNAL_CHAIN_SPEC` §7；
+//! 三段链（第 0 步为绑定主体规范化，见 [`normalize_business_subject`]）：
+//! 0. 绑定行缺失/软删/占位 → 按同一 `notice`（法人名称）找存活非占位主体；
+//!    仍无 → `OPERATOR_ORG_STALE`。MUST NOT 回退到硬编码公司/编码或系统占位主体；
 //! 1. `isahl_auth.auth_users.entity_id` —— 账号绑定主体（缺 → `OPERATOR_ORG_UNBOUND`，**无特权兜底**）；
 //! 2. 岗位 —— `zc_id_subj-org_rr_position.ref_left = 主体` ∪ `zc_id_subj-post_rr_view.ref_right = 主体`
 //!    ∪ `zc_id_subj-post_rr_employee.ref_right = 主体`（**任职桥**：雇员账号经此拿到其任职岗位）
@@ -75,52 +72,56 @@ pub async fn resolve_actor_identity(
     actor_identity_of_subject(&mut *conn, subject_id).await
 }
 
-/// 占位/系统主体 → WZ 运营主体规范化（**单一实现**）。
+/// 账号绑定主体 → **存活业务主体**规范化（**单一实现**，不绑定具体公司/编码）。
 ///
-/// 种子脚本对「无法人主体」的账号（如 dev 默认登录 `isahl`）回退绑定到系统占位主体
-/// `SUBJ-ISAH-ADMIN`（名称/`notice` = 「isahl 管理员」）。占位主体 MUST NOT 流入业务写链
-/// （合同方、委托 B、产品属权、当事人「我」槽位）——平台侧业务主体恒为 WZ 运营主体
-/// （名称含「物产中大」，`90R0` 物产中大易运科技（浙江）有限公司）；`90R0` 不可得才回落
-/// `SUBJ-SYSTEM`（`WZ_EXTERNAL_CHAIN_SPEC` §7，2026-09-14 裁决）。
+/// 规则（通用，不特判任何 namespace/公司）：
+/// 1. 已绑定存活且非占位主体 → 原样返回（幂等）；
+/// 2. 绑定行缺失/软删/占位 → 按**同一 `notice`（法人名称）**找存活非占位行；
+/// 3. 仍无 → 返回 `OPERATOR_ORG_STALE`，MUST NOT 回退到任何硬编码主体或系统占位主体。
 ///
-/// 主体按 **code 查 id**（禁硬编码 ZUID）；非占位主体原样返回（幂等）。
+/// 主体按 **业务的稳定标识（notice）** 查 id，禁硬编码 ZUID/公司编码。
 pub async fn normalize_business_subject(
     conn: &mut PgConnection,
     subject_id: i64,
 ) -> Result<i64, AliothError> {
-    // 判据本身 = `common::not_placeholder_subject!` 的补集（**单一实现**，勿在本函数重抄 code 集）
-    let is_placeholder: bool = sqlx::query_scalar(concat!(
+    // 判据 = `common::not_placeholder_subject!`（**单一实现**，勿在本函数重抄 code 集）。
+    // 变量语义 = “当前 id 是存活且非占位的业务主体”；缺失/软删/占位都继续规范化。
+    let is_live_non_placeholder: bool = sqlx::query_scalar(concat!(
         "SELECT EXISTS (SELECT 1 FROM \"isahl\".\"zc_id_subjects\" s ",
-        "WHERE s.id = $1 AND s.deleted_at IS NULL AND NOT (",
+        "WHERE s.id = $1 AND s.deleted_at IS NULL AND (",
         crate::not_placeholder_subject!(s),
         "))"
     ))
     .bind(subject_id)
     .fetch_one(&mut *conn)
     .await?;
-    if !is_placeholder {
+    if is_live_non_placeholder {
         return Ok(subject_id);
     }
-    let ops: Option<i64> = sqlx::query_scalar(
-        r#"SELECT id FROM "isahl"."zc_id_subjects"
-           WHERE code = '90R0' AND deleted_at IS NULL
-           LIMIT 1"#,
-    )
-    .fetch_optional(&mut *conn)
-    .await?;
-    if let Some(ops) = ops {
-        return Ok(ops);
-    }
-    let fallback: Option<i64> = sqlx::query_scalar(
-        r#"SELECT id FROM "isahl"."zc_id_subjects"
-           WHERE code = 'SUBJ-SYSTEM' AND deleted_at IS NULL
-           LIMIT 1"#,
-    )
-    .fetch_optional(&mut *conn)
-    .await?;
-    Ok(fallback.unwrap_or(subject_id))
-}
 
+    // 重建/去重换代后，账号 entity_id 可能指向已软删的主体；同 notice 的存活行即同一法人，
+    // 优先复用它——不得把「换 id」误判为“无主体”后落到系统占位主体。
+    let same_entity: Option<i64> = sqlx::query_scalar(concat!(
+        "SELECT s.id FROM \"isahl\".\"zc_id_subjects\" s ",
+        "WHERE s.deleted_at IS NULL AND (",
+        crate::not_placeholder_subject!(s),
+        ") AND s.notice = (SELECT old.notice FROM \"isahl\".\"zc_id_subjects\" old WHERE old.id = $1) ",
+        "ORDER BY s.id DESC LIMIT 1"
+    ))
+    .bind(subject_id)
+    .fetch_optional(&mut *conn)
+    .await?;
+    if let Some(id) = same_entity {
+        return Ok(id);
+    }
+
+    Err(AliothError::Validation {
+        field: "actor".into(),
+        message: format!(
+            "OPERATOR_ORG_STALE: 账号绑定主体 {subject_id} 已失效，且无同 notice 的存活业务主体可复用"
+        ),
+    })
+}
 /// 显式主体的岗位视角解析（同一三段链的后两跳）。
 ///
 /// 供「我」主体已由当事人行确定、无需回推账号的调用方复用（询价/报价/选商按合同方主体派生），

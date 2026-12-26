@@ -74,4 +74,4 @@
 
 ## 7. 测试基建韧性（2026-08-12 实测）
 
-并发会话重置测试库会丢：`zc_id_unit` 134 行、`zc_id_cate-sto-title` 4 行、`zc_id_stus-service` 11 行、`mv_inventory`（回退旧 3 列 bom 聚合定义）。**seed-wz-e2e-data.sh Phase 0c 已固化**（unit 幂等 INSERT + mv 重建为新定义 v10.1.16 容量聚合）。测试失败先查这三类种子/视图，勿先改代码。
+并发会话重置测试库会丢：`zc_id_unit` 134 行、`zc_id_cate-sto-title` 4 行、`zc_id_stus-service` 11 行、`mv_inventory`（回退旧 3 列 bom 聚合定义）。**seed-wz-e2e-data.sh Phase 0c 已固化**（unit 幂等 INSERT + mv 重建为新定义 v10.1.16 容量聚合）。状态字典族（`zc_id_stus-*`）2026-12-05 起归 ns 级种子，测试夹具须自供状态行。测试失败先查这三类种子/视图，勿先改代码。

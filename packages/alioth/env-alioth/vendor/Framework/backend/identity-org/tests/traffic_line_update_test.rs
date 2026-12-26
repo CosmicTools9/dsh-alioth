@@ -1,4 +1,4 @@
-//! 线路局部更新：静态 SQL 化（`check-dynamic-table-name` 列位债务清偿）回归测试。
+//! 线路局部更新：静态 SQL 化（原门禁列位债务清偿项；该门禁 2026-10-12 退役）回归测试。
 //!
 //! 背景：`TrafficLineRepository::update` 原以 `format!` 拼 `SET {…}`（谓词式局部更新），
 //! 属门禁口径的「列位可枚举未静态化」债务。清偿后为**读—改—写 + 全静态 SQL**（同 crate
@@ -18,15 +18,7 @@ use sqlx::PgPool;
 use crud::repository::AliothRepository;
 
 async fn test_pool() -> PgPool {
-    let url = std::env::var("DATABASE_URL")
-        .unwrap_or_else(|_| "postgres://isahl@localhost:5432/aliothstudio_test".to_string());
-    let pool = PgPool::connect(&url).await.expect("connect test db");
-    let db: String = sqlx::query_scalar("SELECT current_database()")
-        .fetch_one(&pool)
-        .await
-        .expect("current_database");
-    assert!(db.contains("_test"), "REFUSED: non-test db {db}");
-    pool
+    common::testing::connect_test_db().await
 }
 
 /// 动态测试 id 段（纳秒派生；不与他测/他轮冲突）

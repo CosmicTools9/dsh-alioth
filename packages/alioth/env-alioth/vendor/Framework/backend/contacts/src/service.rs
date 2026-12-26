@@ -10,20 +10,46 @@
 //! 避免 polymorphic rr + DISTINCT ON 导致的 email/phone 互斥丢失。
 //! 返回 typed `infos` 数组供前端消费。
 
+use common::sql_dispatch::{DynamicSql, SqlFragment, SqlPart, StaticSql};
 use crud::{entity::AliothDbEntity, pagination::PaginatedResponse, query_builder::QueryBuilder};
-use sqlx::{AssertSqlSafe, PgPool};
+use sqlx::PgPool;
 
 use crate::models::{ContactInfo, ContactInfoValue, ContactsEntity};
 
-/// 6 个 info 叶表类型与其 _refs key 的映射
-const INFO_KINDS: &[(&str, &str)] = &[
-    ("email", "email"),
-    ("phone", "phone"),
-    ("im", "im"),
-    ("isahl", "isahl"),
-    ("postal", "postal"),
-    ("zipcode", "zipcode"),
-];
+/// `_refs` 消费面类型化视图（refs-rawvalue-passthrough）：实体字段以 RawValue 零树透传，
+/// 本服务为唯一树消费点 ⇒ 按需解析为 typed struct（分配 = 实际值数，远低于 Value 树）。
+#[derive(serde::Deserialize, Default)]
+struct RefsView {
+    #[serde(default)]
+    email: Vec<RefItem>,
+    #[serde(default)]
+    phone: Vec<RefItem>,
+    #[serde(default)]
+    im: Vec<RefItem>,
+    #[serde(default)]
+    isahl: Vec<RefItem>,
+    #[serde(default)]
+    postal: Vec<RefItem>,
+    #[serde(default)]
+    zipcode: Vec<RefItem>,
+    #[serde(default)]
+    department: Option<NoticeRef>,
+}
+
+#[derive(serde::Deserialize)]
+struct RefItem {
+    /// 目标行 id（`refs` 的 display_fields 含 `id`；联系方式 id 即消息层身份）
+    #[serde(default)]
+    id: Option<i64>,
+    notice: Option<String>,
+    #[serde(default)]
+    is_default: bool,
+}
+
+#[derive(serde::Deserialize)]
+struct NoticeRef {
+    notice: Option<String>,
+}
 
 /// 账号 1:1 绑定实体解析出的联系人及其首选联系方式。
 ///
@@ -164,38 +190,35 @@ impl ContactsService {
     }
 
     fn entity_to_info(entity: ContactsEntity) -> ContactInfo {
-        let refs = &entity._refs;
+        // RawValue 零树透传（refs-rawvalue-passthrough）：唯一树消费点按需类型化解析
+        let refs: RefsView = entity
+            ._refs
+            .as_ref()
+            .and_then(|j| serde_json::from_str(j.0.get()).ok())
+            .unwrap_or_default();
 
         // 从 _refs 中收集全部 info 值为 typed infos 数组
         let mut infos: Vec<ContactInfoValue> = Vec::new();
-        for (kind, refs_key) in INFO_KINDS {
-            if let Some(arr) = refs
-                .as_ref()
-                .and_then(|v| v.get(*refs_key))
-                .and_then(|v| v.as_array())
-            {
-                for item in arr {
-                    let value = item.get("notice").and_then(|v| v.as_str()).unwrap_or("");
-                    let is_default = item
-                        .get("is_default")
-                        .and_then(|v| v.as_bool())
-                        .unwrap_or(false);
-                    infos.push(ContactInfoValue {
-                        kind: kind.to_string(),
-                        value: value.to_string(),
-                        is_default,
-                    });
-                }
+        for (kind, items) in [
+            ("email", &refs.email),
+            ("phone", &refs.phone),
+            ("im", &refs.im),
+            ("isahl", &refs.isahl),
+            ("postal", &refs.postal),
+            ("zipcode", &refs.zipcode),
+        ] {
+            for item in items {
+                infos.push(ContactInfoValue {
+                    id: item.id,
+                    kind: kind.to_string(),
+                    value: item.notice.clone().unwrap_or_default(),
+                    is_default: item.is_default,
+                });
             }
         }
 
         // 部门名称
-        let department = refs
-            .as_ref()
-            .and_then(|v| v.get("department"))
-            .and_then(|v| v.get("notice"))
-            .and_then(|v| v.as_str())
-            .map(|s| s.to_string());
+        let department = refs.department.and_then(|d| d.notice);
 
         // 便捷字段：取默认邮箱和电话
         let email = infos
@@ -407,13 +430,16 @@ impl ContactsService {
     async fn get_contact_by_id(pool: &PgPool, id: i64) -> Result<Option<ContactInfo>, String> {
         let refs_suffix = crud::reference::build_refs_select_suffix::<ContactsEntity>();
         // 表名编译期固化（字面量与 `ContactsEntity::table_name()` 同源，禁运行期拼表名）；
-        // 两个 `{}` 为列清单占位（fields / _refs 后缀），非表名。
-        let sql = format!(
+        // refs_suffix = crud 设施产物（实体引用元数据派生，非用户输入）；SELECT 列位不可绑定 ⇒ 运行期片段入口
+        let sql = DynamicSql::build(
             r#"SELECT {} {} FROM isahl."zc_id_contacts" AS e WHERE e.id = $1 AND e.deleted_at IS NULL"#,
-            ContactsEntity::SELECT_FIELDS,
-            refs_suffix,
-        );
-        let entity: Option<ContactsEntity> = sqlx::query_as(AssertSqlSafe(sql.as_str()))
+            &[
+                SqlPart::Static(StaticSql::new(ContactsEntity::SELECT_FIELDS)),
+                SqlPart::Fragment(SqlFragment::runtime(refs_suffix)),
+            ],
+        )
+        .map_err(|e| e.to_string())?;
+        let entity: Option<ContactsEntity> = sqlx::query_as(sql.sql_safe())
             .bind(id)
             .fetch_optional(pool)
             .await

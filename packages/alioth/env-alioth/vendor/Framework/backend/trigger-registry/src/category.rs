@@ -16,6 +16,7 @@ use crate::{
     TriggerContext, TriggerError, TriggerResult,
 };
 use async_trait::async_trait;
+use common::sql_dispatch::{DynamicSql, Ident, SqlPart};
 use serde_json::Value;
 use std::collections::HashMap;
 
@@ -74,12 +75,13 @@ impl TriggerTemplate for CategoryCSortTemplate {
             let parent_sort = parent_sort.unwrap_or(0);
 
             // 此父类目下已用的槽位
-            let used_slots_sql = format!(
-                r#"SELECT c_sort_ & 63 FROM isahl."{}" WHERE parent_id = $1 AND c_sort_ IS NOT NULL"#,
-                table
-            );
+            let used_slots_sql = DynamicSql::build(
+                r#"SELECT c_sort_ & 63 FROM isahl.{} WHERE parent_id = $1 AND c_sort_ IS NOT NULL"#,
+                &[SqlPart::Ident(Ident::parse(table).expect("table ident"))],
+            )
+            .expect("assemble used-slots sql");
             let slots: Vec<i64> = engine
-                .query_scalar_all(&used_slots_sql, vec![Value::Number(pid.into())])
+                .query_scalar_all(used_slots_sql.as_str(), vec![Value::Number(pid.into())])
                 .await?;
 
             let mut sidx: i64 = 1;
@@ -96,7 +98,12 @@ impl TriggerTemplate for CategoryCSortTemplate {
             // ---- 根级类目：查询当前表 max(c_sort_) + 1 ----
             let max_sort: Option<i64> = engine
                 .query_scalar(
-                    &format!(r#"SELECT MAX(c_sort_) FROM isahl."{}""#, table),
+                    DynamicSql::build(
+                        "SELECT MAX(c_sort_) FROM isahl.{}",
+                        &[SqlPart::Ident(Ident::parse(table).expect("table ident"))],
+                    )
+                    .expect("assemble max-sort sql")
+                    .as_str(),
                     vec![],
                 )
                 .await?;

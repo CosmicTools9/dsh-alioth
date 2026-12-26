@@ -24,9 +24,7 @@ const INFO_SECOND: i64 = -900032;
 const INFO_OTHER: i64 = -900033;
 
 async fn connect() -> PgPool {
-    let url =
-        std::env::var("DATABASE_URL").unwrap_or_else(|_| common::testing::test_database_url());
-    PgPool::connect(&url).await.expect("connect test DB")
+    common::testing::connect_test_db().await
 }
 
 async fn cleanup(pool: &PgPool) {
@@ -38,10 +36,7 @@ async fn cleanup(pool: &PgPool) {
         r#"DELETE FROM isahl."zc_id_empl-natural" WHERE id IN (-900011, -900012, -900013)"#,
         r#"DELETE FROM isahl_auth.auth_users WHERE id IN (-900001, -900002, -900003)"#,
     ] {
-        sqlx::query(sql)
-            .execute(pool)
-            .await
-            .expect("cleanup fixture");
+        ::common::testing::cleanup_exec!(pool, sql).expect("cleanup fixture");
     }
 }
 

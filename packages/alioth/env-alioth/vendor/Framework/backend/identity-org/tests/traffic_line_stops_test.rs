@@ -7,18 +7,13 @@
 //! 依赖：test 库存在 isahl.zc_id_stor-traffic_line / zc_id_stor-traffic_line_rr_stop /
 //! zc_id_place / zc_id_cate-traffic（ST-STOP 等种子）。
 
+use common::sql_dispatch::{DynamicSql, SqlFragment, SqlPart};
+use crud::reference::build_refs_select_suffix_for;
+use identity_org::handlers::traffic_line_stops::STOP_CATEGORY_REF;
 use sqlx::PgPool;
 
 async fn test_pool() -> PgPool {
-    let url = std::env::var("DATABASE_URL")
-        .unwrap_or_else(|_| "postgres://isahl@localhost:5432/aliothstudio_test".to_string());
-    let pool = PgPool::connect(&url).await.expect("connect test db");
-    let db: String = sqlx::query_scalar("SELECT current_database()")
-        .fetch_one(&pool)
-        .await
-        .expect("current_database");
-    assert!(db.contains("_test"), "REFUSED: non-test db {db}");
-    pool
+    common::testing::connect_test_db().await
 }
 
 /// 动态测试 id 段（进程+纳秒派生，跨运行不冲突；测试不清理数据）
@@ -30,16 +25,23 @@ fn tid(base: i64) -> i64 {
     base + (nanos % 1_000_000) * 1000 + std::process::id() as i64 % 100
 }
 
-/// 与 handler list_stops 相同的读出 SQL（over-seq 升序 + place/类目解析）
-const LIST_SQL: &str = r#"SELECT b.id, b.ref_right, p.notice, p.code,
-          b."over-seq", b.ck_category, c.code AS category_code
-   FROM "isahl"."zc_id_stor-traffic_line_rr_stop" b
-   LEFT JOIN "isahl"."zc_id_place" p ON p.id = b.ref_right AND p.deleted_at IS NULL
-   LEFT JOIN "isahl"."zc_id_cate-traffic" c ON c.id = b.ck_category AND c.deleted_at IS NULL
-   WHERE b.ref_left = $1 AND b.deleted_at IS NULL
-   ORDER BY b."over-seq" ASC NULLS LAST, b.id"#;
+/// 与 handler `list_stops` 同源的读出 SQL（`over-seq` 升序 + place 解析 + 类目经同一引用设施 `_refs`）
+const LIST_TPL: &str = r#"SELECT e.id, e.ref_right, p.notice, p.code,
+          e."over-seq", e.ck_category
+          {}
+   FROM "isahl"."zc_id_stor-traffic_line_rr_stop" e
+   LEFT JOIN "isahl"."zc_id_place" p ON p.id = e.ref_right AND p.deleted_at IS NULL
+   WHERE e.ref_left = $1 AND e.deleted_at IS NULL
+   ORDER BY e."over-seq" ASC NULLS LAST, e.id"#;
 
-/// `LIST_SQL` 读出列（id / ref_right / place.notice / place.code / over-seq / ck_category / category_code）
+/// 同 handler：`_refs` 后缀经框架引用设施渲染（运行期产物 ⇒ 受控动态通道装配）。
+fn list_sql() -> DynamicSql {
+    let suffix = build_refs_select_suffix_for(STOP_CATEGORY_REF);
+    DynamicSql::build(LIST_TPL, &[SqlPart::Fragment(SqlFragment::runtime(suffix))])
+        .expect("compose list sql")
+}
+
+/// `list_sql()` 读出列（id / ref_right / place.notice / place.code / over-seq / ck_category / `_refs`）
 type StopRow = (
     i64,
     i64,
@@ -47,7 +49,7 @@ type StopRow = (
     Option<String>,
     Option<i32>,
     Option<i64>,
-    Option<String>,
+    serde_json::Value,
 );
 
 const INSERT_SQL: &str = r#"INSERT INTO "isahl"."zc_id_stor-traffic_line_rr_stop"
@@ -155,7 +157,8 @@ async fn stops_insert_and_ordered_read() {
             .await
             .expect("insert bridge");
     }
-    let rows: Vec<StopRow> = sqlx::query_as(LIST_SQL)
+    let sql = list_sql();
+    let rows: Vec<StopRow> = sqlx::query_as(sql.sql_safe())
         .bind(f.line)
         .fetch_all(&pool)
         .await
@@ -168,7 +171,11 @@ async fn stops_insert_and_ordered_read() {
     );
     assert_eq!(rows[0].4, Some(0));
     assert_eq!(rows[2].4, Some(2));
-    assert_eq!(rows[0].6.as_deref(), Some("ST-STOP"), "类目 code 解析");
+    assert_eq!(
+        rows[0].6["category"]["code"].as_str(),
+        Some("ST-STOP"),
+        "类目 code 解析（经 `_refs.category`）"
+    );
     assert!(rows[0].2.is_some(), "place 名称解析");
 }
 
@@ -210,7 +217,8 @@ async fn stops_full_replace_soft_deletes_old() {
     }
     tx.commit().await.expect("commit");
 
-    let rows: Vec<StopRow> = sqlx::query_as(LIST_SQL)
+    let sql = list_sql();
+    let rows: Vec<StopRow> = sqlx::query_as(sql.sql_safe())
         .bind(f.line)
         .fetch_all(&pool)
         .await

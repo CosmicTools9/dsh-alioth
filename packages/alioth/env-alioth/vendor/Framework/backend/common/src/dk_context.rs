@@ -1,13 +1,16 @@
 //! 本体坐标上下文（DkContext）
 //!
-//! 记录级本体三维坐标 `dk_scene / dk_factor / dk_function`，
-//! 由前端在 CRUD 请求中通过 `X-Alioth-Coord` header 传递三个 ZUID，
-//! 后端提取后供 `Repository.create()` 写入 INSERT 的 `dk_*` 列。
+//! 记录级本体三维坐标 `dk_scene / dk_factor / dk_function`。
+//! **写径坐标唯一来源 = 实体静态声明（`AliothDbEntity::DK_*`，code 形态）**——
+//! 运行时经 `ontology_binding::resolve` 以 code 解析 ZUID（BACKEND_FRAMEWORK §7.3.3
+//! 2026-08-12 裁定：禁硬编码 ZUID；code 跨 dev/pre/prod 稳定）。
 //!
-//! 设计约束：
-//! - 运行时只传递 ZUID（大整数），不传递 code 字符串
-//! - 坐标值在预处理阶段（ontology-mapping）已完成 DB 校验
-//! - 后端通过 ResourceRegistry 二次校验 ZUID 有效性
+//! 设计约束（change forbid-empty-coordinates）：
+//! - **空坐标禁止**：持有 dk 列的实体写径 MUST 解析出完整三元组，否则拒绝写入
+//!   （`crud::handler::resolve_dk_ctx` fail-closed；旧 warn+NULL 行为已移除）
+//! - 旧请求头坐标旁路已整体移除——coordinates 不是前端请求数据，不作为运行时传值源
+//!   （防复引门禁：`scripts/check/check-no-x-alioth-coord.ts`）
+//! - 解析值必须为正 ZUID（`is_valid`），零/负视为非法、拒绝写入
 
 use crate::error::AliothError;
 
@@ -19,60 +22,39 @@ pub struct DkContext {
     pub dk_function: i64,
 }
 
-impl DkContext {
-    /// 解析原始 `X-Alioth-Coord` header 值。
-    /// 格式: `scene=123,factor=456,function=789`
-    pub fn parse_header(value: &str) -> Result<Self, AliothError> {
-        let mut scene = None;
-        let mut factor = None;
-        let mut function = None;
-
-        for part in value.split(',') {
-            let kv: Vec<&str> = part.splitn(2, '=').collect();
-            if kv.len() != 2 {
-                continue;
-            }
-            let val: i64 = kv[1].trim().parse().map_err(|_| {
-                AliothError::BadRequest(format!("Invalid X-Alioth-Coord value: {}", kv[1]))
-            })?;
-            match kv[0].trim() {
-                "scene" => scene = Some(val),
-                "factor" => factor = Some(val),
-                "function" => function = Some(val),
-                _ => {}
-            }
+/// 实体坐标声明完整性裁决（纯函数；空坐标禁止的第一道闸）。
+///
+/// 任一维度缺失/残缺 → `Err`（调用方 MUST 拒绝写入，不得回退 NULL）。
+/// 输入取自 `AliothDbEntity::DK_SCENE/DK_FACTOR/DK_FUNCTION`（`Option<&'static str>`，code 形态）。
+pub fn require_full_declaration(
+    scene: Option<&'static str>,
+    factor: Option<&'static str>,
+    function: Option<&'static str>,
+) -> Result<(&'static str, &'static str, &'static str), AliothError> {
+    match (scene, factor, function) {
+        (Some(s), Some(f), Some(u)) => Ok((s, f, u)),
+        _ => {
+            let missing = [
+                ("scene", scene.is_none()),
+                ("factor", factor.is_none()),
+                ("function", function.is_none()),
+            ]
+            .into_iter()
+            .filter_map(|(k, miss)| miss.then_some(k))
+            .collect::<Vec<_>>()
+            .join("/");
+            Err(AliothError::BadRequest(format!(
+                "坐标缺失：DK_* 声明残缺（缺 {missing}）——空坐标禁止（forbid-empty-coordinates），写径拒绝；坐标语义归模型中心裁决"
+            )))
         }
-
-        let dk_scene =
-            scene.ok_or_else(|| AliothError::BadRequest("X-Alioth-Coord missing scene".into()))?;
-        let dk_factor = factor
-            .ok_or_else(|| AliothError::BadRequest("X-Alioth-Coord missing factor".into()))?;
-        let dk_function = function
-            .ok_or_else(|| AliothError::BadRequest("X-Alioth-Coord missing function".into()))?;
-
-        Ok(Self {
-            dk_scene,
-            dk_factor,
-            dk_function,
-        })
     }
+}
 
-    /// 从 `HttpRequest` 的 `X-Alioth-Coord` header 解析。
-    pub fn from_request(req: &actix_web::HttpRequest) -> Result<Self, AliothError> {
-        let header = req
-            .headers()
-            .get("X-Alioth-Coord")
-            .and_then(|v| v.to_str().ok())
-            .ok_or_else(|| AliothError::BadRequest("Missing X-Alioth-Coord header".into()))?;
-        Self::parse_header(header)
-    }
-
-    /// 从实体声明的坐标构造上下文（`X-Alioth-Coord` header 缺失时的回退路径，
-    /// 供通用 CRUD handler 在 `from_request` 失败后按实体声明回填，见
-    /// `crud::handler::resolve_dk_ctx`）。
+impl DkContext {
+    /// 从实体声明解析出的 ZUID 三元组构造（唯一通道）。
     ///
-    /// 三个坐标均声明且为正 → `Some`；任一缺失或非正 → `None`
-    /// （保持 `dk_*` 为 NULL，不 fail-closed，兼容无坐标声明的实体）。
+    /// 三个坐标均为正 → `Some`；任一缺失或非正 → `None`
+    /// （调用方 MUST 拒绝写入，见 `crud::handler::resolve_dk_ctx`）。
     pub fn from_declared(
         scene: Option<i64>,
         factor: Option<i64>,
@@ -96,38 +78,32 @@ impl DkContext {
 mod tests {
     use super::*;
 
+    // ── require_full_declaration（空坐标禁止第一道闸）──
+
     #[test]
-    fn test_parse_valid_header() {
-        let ctx = DkContext::parse_header("scene=123,factor=456,function=789").unwrap();
-        assert_eq!(ctx.dk_scene, 123);
-        assert_eq!(ctx.dk_factor, 456);
-        assert_eq!(ctx.dk_function, 789);
-        assert!(ctx.is_valid());
+    fn require_rejects_missing_declaration() {
+        assert!(require_full_declaration(None, None, None).is_err());
     }
 
     #[test]
-    fn test_parse_missing_header() {
-        assert!(DkContext::parse_header("").is_err());
+    fn require_rejects_partial_declaration() {
+        assert!(require_full_declaration(Some("YA"), None, None).is_err());
+        assert!(require_full_declaration(Some("YA"), Some("FBA"), None).is_err());
+        // 错误信息点名缺失维（可定位修复面）
+        let err = require_full_declaration(Some("YA"), None, Some("↓_EE")).unwrap_err();
+        assert!(
+            err.to_string().contains("factor"),
+            "应点名缺失维 factor：{err}"
+        );
     }
 
     #[test]
-    fn test_parse_missing_dimension() {
-        let r = DkContext::parse_header("scene=123,factor=456");
-        assert!(r.is_err());
+    fn require_accepts_full_declaration() {
+        let (s, f, u) = require_full_declaration(Some("YA"), Some("FBA"), Some("↓_EE")).unwrap();
+        assert_eq!((s, f, u), ("YA", "FBA", "↓_EE"));
     }
 
-    #[test]
-    fn test_invalid_value() {
-        assert!(DkContext::parse_header("scene=abc,factor=456,function=789").is_err());
-    }
-
-    #[test]
-    fn test_zero_values() {
-        let ctx = DkContext::parse_header("scene=0,factor=456,function=789").unwrap();
-        assert!(!ctx.is_valid());
-    }
-
-    // ── 实体声明回退（from_declared）──
+    // ── from_declared（解析后 ZUID 收口）──
 
     #[test]
     fn test_from_declared_all_some() {
@@ -144,7 +120,7 @@ mod tests {
 
     #[test]
     fn test_from_declared_partial_declaration_is_none() {
-        // 只声明 scene → 无完整坐标，回退不成立（保持 NULL）
+        // 只解析出部分 → 无完整坐标（调用方 MUST 拒绝写入，不得回退 NULL）
         assert!(DkContext::from_declared(Some(1), None, None).is_none());
         assert!(DkContext::from_declared(Some(1), Some(2), None).is_none());
         assert!(DkContext::from_declared(None, None, None).is_none());

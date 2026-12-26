@@ -8,6 +8,9 @@
 #
 # 本脚本按优先级探测候选镜像可达性，并把**经 cargo 实测取源通过**的第一个候选写入项目级
 # `.cargo/config.toml`（`.cargo/` 已在 .gitignore → 仅本机生效；回退 = 删除该文件）。
+# **稳态沿用**：既有配置已指向 `.cargo/mirror.selected` 记录的源时，只做一次索引探针（200 即沿用），
+# 不重写配置、不做 cargo fetch 验收——换源会让 cargo 依赖缓存全量失效（源身份入编译指纹），
+# 一次镜像抖动等于一次全量重编（2026-11-04 实测 dev 启动因此多付 250s+）。
 # ⚠️ 可达性以 **cargo 自身**为准，curl 探针只是快筛：本机实测 curl 可达 LAN 镜像而 rustup 的
 # cargo 被即拒（`Couldn't connect … after 0 ms`，二进制级放行差异）⇒ 仅凭 curl 会误选不可用源。
 # 故候选先写临时文件、用 `cargo --config <tmp>` 验收，**通过才顶替**真实配置；全候选失败时
@@ -18,7 +21,7 @@
 #   bash   scripts/lib/cargo-mirror-fallback.sh   # 手动择源（0=已选中 / 1=全部不可达）
 #
 # 环境开关：CARGO_MIRROR_PROBE_TIMEOUT（默认 4s）、CARGO_MIRROR_SKIP=1（跳过探测）、
-#   CARGO_MIRROR_SKIP_VERIFY=1（跳过 cargo 验收）、CARGO_MIRROR_VERIFY_TIMEOUT（默认 180s/工作区）、
+#   CARGO_MIRROR_SKIP_VERIFY=1（跳过 cargo 验收）、CARGO_MIRROR_VERIFY_TIMEOUT（默认 600s/工作区）、
 #   CARGO_MIRROR_VERIFY_MANIFEST（默认 SSO/backend/Cargo.toml）、
 #   CARGO_MIRROR_VERIFY_MANIFEST_EXTRA（默认 Meta/backend/Cargo.toml）、
 #   CARGO_MIRROR_DL_MIN_OK（默认 1）、CARGO_MIRROR_DL_TIMEOUT（默认 8s）
@@ -33,12 +36,12 @@
 # `source 'x' defines source registry 'y', but that source is already defined`）——
 # 同名 + 同 URL 才被视为同一源，可被项目级正常覆盖。
 CARGO_MIRROR_CANDIDATES=(
-    "mirror|sparse+http://mirror.isahl.com:6464/crates/|http://mirror.isahl.com:6464/crates/config.json"
-    "isahl-pub|sparse+http://isahl.com:6464/crates/|http://isahl.com:6464/crates/config.json"
-    "aliyun-sparse|sparse+https://mirrors.aliyun.com/crates.io-index/|https://mirrors.aliyun.com/crates.io-index/config.json"
     "rsproxy-sparse|sparse+https://rsproxy.cn/index/|https://rsproxy.cn/index/config.json"
+    "aliyun-sparse|sparse+https://mirrors.aliyun.com/crates.io-index/|https://mirrors.aliyun.com/crates.io-index/config.json"
     "ustc-sparse|sparse+https://mirrors.ustc.edu.cn/crates.io-index/|https://mirrors.ustc.edu.cn/crates.io-index/config.json"
     "tuna-sparse|sparse+https://mirrors.tuna.tsinghua.edu.cn/crates.io-index/|https://mirrors.tuna.tsinghua.edu.cn/crates.io-index/config.json"
+    "mirror|sparse+http://mirror.isahl.com:6464/crates/|http://mirror.isahl.com:6464/crates/config.json"
+    "isahl-pub|sparse+http://isahl.com:6464/crates/|http://isahl.com:6464/crates/config.json"
 )
 
 # GNU `timeout` 是**外部依赖**（唯一供给方 = scripts/setup/install-dev-tools.sh 的
@@ -57,7 +60,9 @@ cargo_mirror_verify() {
     fi
     # 以 cargo 自身验收（curl 探针不足以判定：实测 isahl 镜像 curl 200 但 cargo
     # 因本机 DNS 缓存残留解析到不可达内网 IP——只有 cargo 取源成功才算可用）。
-    # 预算 180s/工作区：实测冷缓存取源 SSO/backend 需 151s，原定 30s 会把**可用源**判死。
+    # 预算 600s/工作区：实测冷缓存取源 SSO/backend 需 151s，且默认还会追加 Meta/backend 第二工作区
+    # 验收 ⇒ 180s 仍会把**可用源**判死（2026-10-03 实测：默认预算下 setup-mirrors 误判镜像失败并切到
+    # 公网 aliyun；同镜像以 900s 预算重跑 36.6s 即通过）。可用 CARGO_MIRROR_VERIFY_TIMEOUT 覆盖。
     # `candidate_cfg` 存在时用 `cargo --config <file>` **在不触碰真实配置**的前提下验收
     # ——CLI `--config` 优先级最高，故候选源覆盖项目/用户级 `replace-with`。
     # **两个工作区都须通过**：只验 SSO 会放过「能服务 SSO 但缺 Meta 依赖」的源——实测
@@ -67,7 +72,7 @@ cargo_mirror_verify() {
     [ -n "$candidate_cfg" ] && [ -f "$candidate_cfg" ] && use_cfg=(--config "$candidate_cfg")
     for m in "$manifest" "${CARGO_MIRROR_VERIFY_MANIFEST_EXTRA:-${root}/Meta/backend/Cargo.toml}"; do
         [ -f "$m" ] || continue
-        ( cd "$root" && timeout "${CARGO_MIRROR_VERIFY_TIMEOUT:-180}" cargo ${use_cfg[@]+"${use_cfg[@]}"} fetch --quiet --manifest-path "$m" ) >/dev/null 2>&1 || return 1
+        ( cd "$root" && timeout "${CARGO_MIRROR_VERIFY_TIMEOUT:-600}" cargo ${use_cfg[@]+"${use_cfg[@]}"} fetch --quiet --manifest-path "$m" ) >/dev/null 2>&1 || return 1
     done
     return 0
 }
@@ -102,6 +107,20 @@ cargo_mirror_throughput_ok() {
     [ "${ok:-0}" -ge "${CARGO_MIRROR_DL_MIN_OK:-1}" ]
 }
 
+# 稳态沿用的 cargo 级复核（有界、单工作区）。
+# 为什么不能只信 curl：文件头注记录的实测病——LAN 镜像 curl 通而 cargo 被即拒，只凭探针会
+# 选到「看似可达但每个 crate 6s 超时重试」的源并卡在 `Downloading … crates`。
+# 为什么单工作区：NS dev 栈只消费 ns 宿主组合根的依赖图，ns 之外的（如 Meta `candle-core`）
+# 与该栈无关；旧验收对 SSO + Meta 两个 manifest 各做一次 fetch，纯属额外等待。
+# 缺 GNU timeout / 无 manifest ⇒ 放行（沿用），由下文完整择源或构建失败面兜住。
+cargo_mirror_fastcheck() {  # $1=仓库根；0=取源通过（或无从复核）
+    local root="$1"
+    local manifest="${CARGO_MIRROR_FASTCHECK_MANIFEST:-${CARGO_MIRROR_VERIFY_MANIFEST:-${root}/SSO/backend/Cargo.toml}}"
+    [ -f "$manifest" ] || return 0
+    command -v timeout >/dev/null 2>&1 || return 0
+    ( cd "$root" && timeout "${CARGO_MIRROR_FASTCHECK_TIMEOUT:-30}" cargo fetch --quiet --manifest-path "$manifest" ) >/dev/null 2>&1
+}
+
 cargo_mirror_select() {
     local root="${PROJECT_ROOT:-$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)}"
     local cfg="${root}/.cargo/config.toml"
@@ -110,8 +129,42 @@ cargo_mirror_select() {
     [ "${CARGO_MIRROR_SKIP:-0}" = "1" ] && return 0
     # 上次成功源优先（粘性）：稳态下首个候选即命中，启动近秒级；
     # 该源失效时其 cargo 验收会失败 → 自动回到声明的优先级顺序。
-    local prefer="" entry name registry probe code first=() rest=()
+    local prefer="" entry name registry probe code first=() rest=() cfg_reg cfg_probe
     [ -f "${root}/.cargo/mirror.selected" ] && prefer="$(cat "${root}/.cargo/mirror.selected" 2>/dev/null)"
+
+    # ── 稳态快速路径：既定源可用 ⇒ 原样沿用（不重写配置）────────────────────────
+    # 为什么（2026-11-04 实测，dev 启动提速）：cargo 把**依赖源身份**算进每个编译单元的
+    # 指纹——换源（哪怕两源服务同一份 crates）⇒ 整条依赖图失效 ⇒ 全量重编。实测一次
+    # `mise run dev:wz` 因此付出 250s+：`.cargo/mirror.selected` 由 ustc 抖动改选
+    # rsproxy 后，`Downloading crates` + 200+ 依赖从头编译。
+    # 旧实现虽「上次成功源优先」，但仍对粘性源跑 吞吐预检 + **两个工作区** cargo fetch 验收：
+    # 任一环节抖动即换源 ⇒ 缓存全废。
+    # 现判据 = 廉价索引探针（200）**+ 一次有界 cargo 级复核**（见 cargo_mirror_fastcheck；
+    # 单工作区、热缓存 ~1s）：curl 可达 ≠ cargo 可达（文件头注的实测病：curl 通而 cargo 即拒
+    # ⇒ 卡在 Downloading 且此时不再自动回退），故 MUST NOT 只凭 curl 就沿用。
+    if [ -n "${prefer}" ] && [ -f "${cfg}" ] &&
+       grep -q "^replace-with = \"${prefer}\"$" "${cfg}" 2>/dev/null; then
+        # 按 replace-with 指向的 source 块取 registry（MUST NOT 取文件里首个 `registry = `：
+        # 用户级/手写配置可能先出现别的 source 块 ⇒ 取错 URL）
+        cfg_reg="$(awk -v s="[source.${prefer}]" '
+            $0 == s { f = 1; next }
+            /^\[/    { f = 0 }
+            f && /^registry = / { sub(/^registry = "/, ""); sub(/"$/, ""); print; exit }
+        ' "${cfg}" 2>/dev/null)"
+        cfg_probe="${cfg_reg#sparse+}"
+        cfg_probe="${cfg_probe%/}/config.json"
+        code="$(curl -s -o /dev/null -m "$tmo" -w '%{http_code}' "$cfg_probe" 2>/dev/null)"
+        if [ "$code" = "200" ]; then
+            if cargo_mirror_fastcheck "$root"; then
+                echo "[cargo-mirror] 沿用既定依赖源：${prefer}（索引探针 200 + cargo 取源复核通过；配置未重写 ⇒ 编译缓存不失效）"
+                return 0
+            fi
+            echo "[cargo-mirror] ⚠️ 既定依赖源 ${prefer} 索引探针 200 但 cargo 取源复核失败——重新择源（会触发依赖重编）" >&2
+        else
+            echo "[cargo-mirror] ⚠️ 既定依赖源 ${prefer} 索引探针失败（HTTP ${code:-000}）——重新择源（换源会让 cargo 依赖缓存失效、触发重编）" >&2
+        fi
+    fi
+
     for entry in "${CARGO_MIRROR_CANDIDATES[@]}"; do
         if [ -n "$prefer" ] && [ "${entry%%|*}" = "$prefer" ]; then
             first+=("$entry")
@@ -157,6 +210,10 @@ cargo_mirror_select() {
                 mv -f "$cand" "$cfg"
                 printf '%s' "$name" > "${root}/.cargo/mirror.selected"
                 echo "[cargo-mirror] 已选依赖源：${name} → ${registry}（cargo 取源实测通过）"
+                # 换源 ⇒ cargo 编译缓存全量失效（源身份入指纹）；点名以免把重编误当回归
+                if [ -n "$prefer" ] && [ "$name" != "$prefer" ]; then
+                    echo "[cargo-mirror] ⚠️ 依赖源已从 ${prefer} 切换到 ${name}——本次起 cargo 需重编整条依赖图（首轮较慢）" >&2
+                fi
                 return 0
             fi
             rm -f "$cand"

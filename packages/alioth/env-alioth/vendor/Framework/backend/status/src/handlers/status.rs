@@ -158,7 +158,7 @@ pub async fn create_status(
     // 写径 NGAC（与 dict crate 同构）：资源级 create 检查 → 写 → 行级锚点注册
     require_resource_access(pool.get_ref(), user_id, NGAC_RESOURCE, 0, "create").await?;
     let repo = StatusRepository::from(pool.get_ref().clone());
-    let dk_ctx = resolve_dk_ctx::<Status>(pool.get_ref(), &req).await;
+    let dk_ctx = resolve_dk_ctx::<Status>(pool.get_ref(), &req).await?;
     let created = repo
         .create_with_rls(to_create(body.into_inner()), user_id, dk_ctx.as_ref())
         .await?;
@@ -195,7 +195,7 @@ pub async fn update_status(
     let Some(before) = repo.get_with_rls(id, visible_ids.as_deref(), None).await? else {
         return Err(AliothError::NotFound("status".into()));
     };
-    let dk_ctx = resolve_dk_ctx::<Status>(pool.get_ref(), &req).await;
+    let dk_ctx = resolve_dk_ctx::<Status>(pool.get_ref(), &req).await?;
     let updated = repo
         .update_with_rls(id, to_update(body.into_inner()), user_id, dk_ctx.as_ref())
         .await?;
@@ -235,7 +235,7 @@ pub async fn delete_status(
     let Some(before) = repo.get_with_rls(id, visible_ids.as_deref(), None).await? else {
         return Err(AliothError::NotFound("status".into()));
     };
-    let dk_ctx = resolve_dk_ctx::<Status>(pool.get_ref(), &req).await;
+    let dk_ctx = resolve_dk_ctx::<Status>(pool.get_ref(), &req).await?;
     repo.delete_with_rls(id, user_id, dk_ctx.as_ref()).await?;
     let before_v = resp_value(&before);
     audit_status_write(

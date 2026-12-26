@@ -123,19 +123,47 @@ pub async fn list_vehicle_types(
 }
 
 /// 车型字典归类判据（`isahl."zc_id_cons-r-type-cate"."r-form"`）：
-/// 具备有效规格（`length` 或 `width` 为非空字符串）= 具体型号；否则 = 母类/分组节点。
+/// 具备有效规格（`length` 或 `width` 为**带长度单位的正值**）= 具体型号；否则 = 母类/分组节点。
 /// 判据 MUST 取自模型列，MUST NOT 依赖显示名（是否含数字）或硬编码 code 清单。
 fn is_group_from_form(form: Option<&serde_json::Value>) -> bool {
     let Some(obj) = form.and_then(|v| v.as_object()) else {
         return true;
     };
-    let non_empty = |key: &str| {
+    let usable = |key: &str| {
         obj.get(key)
             .and_then(|v| v.as_str())
-            .map(|s| !s.trim().is_empty())
+            .map(is_length_value)
             .unwrap_or(false)
     };
-    !(non_empty("length") || non_empty("width"))
+    !(usable("length") || usable("width"))
+}
+
+/// 量纲判定（规约：vehicle-form-dict \`vehicle-form-spec-completeness\`）：
+/// 长度值 = 正数 + 长度单位（m / mm / cm / 米 / 毫米 / 厘米）。
+/// \`40t\` 这类质量值 MUST NOT 占长度位 ⇒ 不算有效规格。
+fn is_length_value(raw: &str) -> bool {
+    let t = raw.trim().to_ascii_lowercase();
+    if t.is_empty() {
+        return false;
+    }
+    let (num, has_unit) = [
+        ("毫米", true),
+        ("厘米", true),
+        ("mm", true),
+        ("cm", true),
+        ("m", true),
+        ("米", true),
+    ]
+    .iter()
+    .find_map(|(unit, _)| {
+        t.strip_suffix(unit)
+            .map(|prefix| (prefix.trim().to_string(), true))
+    })
+    .unwrap_or((t.clone(), false));
+    if !has_unit {
+        return false;
+    }
+    num.parse::<f64>().map(|v| v > 0.0).unwrap_or(false)
 }
 
 #[cfg(test)]
@@ -159,6 +187,27 @@ mod vehicle_form_group_tests {
         assert!(is_group_from_form(Some(&json!({
             "length": "", "width": "  ", "height": "2m"
         }))));
+    }
+
+    /// 规约：vehicle-form-dict \`vehicle-form-spec-completeness\`——质量值（40t）不得占长度位。
+    #[test]
+    fn mass_value_is_not_a_usable_length() {
+        // 只有质量值 ⇒ 无有效规格 ⇒ 母类
+        assert!(is_group_from_form(Some(&json!({"length": "40t"}))));
+        // 质量值 + 合法宽度 ⇒ 型号（宽度有效）
+        assert!(!is_group_from_form(Some(&json!({
+            "length": "40t", "width": "2.5m", "height": "2.6m"
+        }))));
+    }
+
+    /// 长度值 MUST 带长度单位（13 / 13.6 无单位不算有效规格）。
+    #[test]
+    fn length_requires_unit() {
+        assert!(is_group_from_form(Some(&json!({"length": "13"}))));
+        assert!(!is_group_from_form(Some(&json!({"length": "13m"}))));
+        assert!(!is_group_from_form(Some(&json!({"length": "2400mm"}))));
+        assert!(!is_group_from_form(Some(&json!({"length": "13 米"}))));
+        assert!(!is_group_from_form(Some(&json!({"width": "2.5 cm"}))));
     }
 
     /// 回归：具体型号的显示名不含 ASCII 数字（如「面包车(依维柯)」形态）时，

@@ -101,14 +101,6 @@ pub enum ExecutionTarget {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-pub enum ToolChoice {
-    Auto,     // LLM 自行决定是否调用
-    Required, // 强制至少调用一次
-    None,     // 禁止调用
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
 pub enum DbAccessLevel {
     None,             // 不访问数据库
     ReadOnly,         // 只读（SELECT）
@@ -129,16 +121,6 @@ pub enum ConfirmationLevel {
     Explicit,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Modality {
-    Text,
-    Image,
-    Document,
-    Audio,
-    Table,
-}
-
 /// Agent 配置
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AgentConfig {
@@ -146,6 +128,8 @@ pub struct AgentConfig {
     pub code: String,
     pub name: String,
     pub description: String,
+    /// 能力声明：surface 后处理分派键（`FormFilling` / `DataAnalysis`）+ `list_agents` 展示；
+    /// 声明源 = `agent-capability-catalog` R1 的 `AgentCapability` 枚举。
     pub capabilities: Vec<AgentCapability>,
     /// 系统提示词
     pub system_prompt: String,
@@ -166,15 +150,8 @@ pub struct AgentConfig {
     /// 分类
     pub category: String,
 
-    /// 输入 JSON Schema
-    pub input_schema: Option<serde_json::Value>,
-    /// 输出 JSON Schema
-    pub output_schema: Option<serde_json::Value>,
-
     /// 可用工具声明
     pub available_tools: Vec<ToolDefinition>,
-    /// 工具选择策略
-    pub tool_choice: ToolChoice,
 
     /// 数据库访问级别
     pub db_access_level: DbAccessLevel,
@@ -185,9 +162,6 @@ pub struct AgentConfig {
     pub required_confirmation_level: ConfirmationLevel,
     /// 最大执行步数
     pub max_execution_steps: u32,
-
-    /// 支持的多模态类型
-    pub supported_modalities: Vec<Modality>,
 
     /// 路由评分权重（用于 KeywordStrategy）
     pub routing_weights: RoutingWeights,
@@ -248,15 +222,11 @@ impl Default for AgentConfig {
             icon: "Bot".to_string(),
             color: "#6366f1".to_string(),
             category: "general".to_string(),
-            input_schema: None,
-            output_schema: None,
             available_tools: vec![],
-            tool_choice: ToolChoice::Auto,
             db_access_level: DbAccessLevel::None,
             allowed_schemas: vec![],
             required_confirmation_level: ConfirmationLevel::None,
             max_execution_steps: 5,
-            supported_modalities: vec![Modality::Text],
             routing_weights: RoutingWeights::default(),
             requires_input_default: false,
             suggested_actions: vec![],
@@ -329,14 +299,6 @@ pub trait Agent: Send + Sync {
     fn tool_executor(&self) -> Option<&dyn ToolExecutor> {
         None
     }
-
-    /// 验证输出是否符合 output_schema（如配置了 schema）
-    fn validate_output(&self, value: &serde_json::Value) -> Result<(), String> {
-        // 若 config.output_schema 存在，用 jsonschema 验证
-        // TODO: 集成 jsonschema crate
-        let _ = value;
-        Ok(())
-    }
 }
 
 // ToolExecutor 由 tools 模块定义，此处 re-export
@@ -367,6 +329,7 @@ pub fn extract_json_block(text: &str) -> Option<serde_json::Value> {
 }
 
 // 子模块
+mod a2ui_surface_prompt;
 pub mod data_analysis;
 pub mod document_automation;
 pub mod flow_design;

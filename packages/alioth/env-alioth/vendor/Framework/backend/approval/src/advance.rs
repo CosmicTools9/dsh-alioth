@@ -99,7 +99,7 @@ fn parse_next_op_entries_labeled(
 /// 为节点模板载体（publish 物化），实体绑定行 ref_right 为业务实体行——判别按 `_t_`
 /// （业务实体行 `_t_='实例'`；模板/接线/范畴行 = flow-context / 范例 / scope-definition /
 /// NULL），MUST NOT 以 tableoid 落点判别：范例行已落域内叶表，模板行与业务行同叶共存。
-async fn resolve_entity_ref(
+pub(crate) async fn resolve_entity_ref(
     pool: &PgPool,
     instance_id: i64,
 ) -> Result<Option<(String, i64)>, ApiError> {
@@ -298,7 +298,7 @@ pub(crate) fn eval_flow_condition(
 /// 错误分支审计（fix-approval-error-branch-integrity）：运行期无法继续推进的
 /// 停滞/降级分支 MUST 留可查询痕迹（此前仅 warn，DB 无标记 → 停滞流程与正常完成
 /// 不可区分）。写入失败仅告警，不阻断推进、不改变停驻/降级语义。
-async fn audit_error_branch(
+pub(crate) async fn audit_error_branch(
     pool: &PgPool,
     flow_id: i64,
     node_id: i64,
@@ -427,20 +427,20 @@ async fn node_routing(pool: &PgPool, op_id: i64) -> Result<String, ApiError> {
 /// 推进上下文（P0-1）：发起人/触发人/链指针/实体上下文随自动节点链透传，
 /// 下游人工实例的 fk_subject=发起人、fk_previous=源审批实例不被自动节点跳断。
 #[derive(Clone)]
-struct AdvanceCtx<'a> {
+pub(crate) struct AdvanceCtx<'a> {
     /// 流程发起人（写 fk_subject）
-    initiator: i64,
+    pub(crate) initiator: i64,
     /// 触发推进的操作人（写 created_by_id）
-    trigger: i64,
+    pub(crate) trigger: i64,
     /// 源审批实例（写 fk_previous；项目流初始化等无源场景为 None）
-    prev_instance: Option<i64>,
+    pub(crate) prev_instance: Option<i64>,
     /// 实体上下文（实例 comments 可读摘要，随链复制）
-    comments: Option<&'a str>,
+    pub(crate) comments: Option<&'a str>,
     /// 业务实体绑定（fix-flow-designer-runtime-chain D3）：
     /// （叶表名, 行 id）——随实例创建逐实例写 rr 桥，全程透传
-    entity: Option<(String, i64)>,
+    pub(crate) entity: Option<(String, i64)>,
     /// 领域事件总线（cc 抄送事件；无注入时降级不发布）
-    bus: Option<&'a Arc<dyn DomainEventBus>>,
+    pub(crate) bus: Option<&'a Arc<dyn DomainEventBus>>,
 }
 
 /// 同节点其余在途（非终态）实例 id（排除自身）——会签门控与兄弟取消共用
@@ -657,7 +657,30 @@ pub async fn advance_flow(
                     }
                 }
             }
-            let voters_total = node_assign.assignees.len() as i64;
+            // 众数口径（avic-vote-quorum-materialized）：以**本节点已物化投票实例数**为准。
+            // CCB 票源（voteSources kind=ccb）在 publish 期不落 rr_approve 桥 ⇒
+            // resolve_node_assign 恒返空 ⇒ 旧口径 assignees.len()=0 ⇒ threshold=0 ⇒
+            // 首票即达标（先到先得，余票被取消）。实例集 = 事实票仓（委员会成员数）。
+            // 判别用**结构位** `tpl_id IS NOT NULL`（运行期实例恒写模板 op id；模板 op 行
+            // tpl_id 恒空）——类列 `_t_` 不可靠：套件类列归一步会把模板 op 的 `_t_` 派生为
+            // '实例'（isahl-252 实证），按 `_t_` 过滤会把模板计入票数（quorum 4/5 误判）。
+            // 无实例（publish 前/纯模型态）回落模型解析 assignees（防御）。
+            let instance_voters: i64 = sqlx::query_scalar(
+                r#"SELECT count(*) FROM isahl."zc_id_oper-approve" oa
+                   JOIN isahl.zc_id_operation_rr_event oe
+                     ON oe.ref_left = oa.id AND oe.deleted_at IS NULL
+                   WHERE oe.ref_right = $1 AND oa.deleted_at IS NULL
+                     AND oa.tpl_id IS NOT NULL"#,
+            )
+            .bind(current_event_id)
+            .fetch_one(pool)
+            .await
+            .map_err(|e| ApiError::Database(e.to_string()))?;
+            let voters_total = if instance_voters > 0 {
+                instance_voters
+            } else {
+                node_assign.assignees.len() as i64
+            };
             let total_weight: i64 = if weights.is_empty() {
                 voters_total
             } else {
@@ -945,6 +968,7 @@ pub(crate) async fn route_reject(
     pool: &PgPool,
     instance_id: i64,
     user_id: i64,
+    bus: Option<&Arc<dyn DomainEventBus>>,
 ) -> Result<bool, ApiError> {
     // 1) 实例 → 载体/流程/当前范例 op（advance_flow 同源查询）
     let (carrier, flow_id) = sqlx::query_as::<_, (Option<i64>, Option<i64>)>(
@@ -1143,7 +1167,7 @@ pub(crate) async fn route_reject(
         prev_instance: Some(instance_id),
         comments: comments.as_deref(),
         entity: entity.clone(),
-        bus: None,
+        bus,
     };
     create_approval_instances(pool, target_op, &target_label, &actx, None).await?;
     common::telemetry::info!(
@@ -1163,7 +1187,7 @@ pub(crate) async fn route_reject(
 ///
 /// 返回新建实例 id 列表。岗位解析为空集 → fk_operator=NULL（admin 全可见兜底）
 /// + warn，**不回退申请人/上一审批人**（那是 P0-1 的 bug 本体）。
-async fn create_approval_instances(
+pub(crate) async fn create_approval_instances(
     pool: &PgPool,
     event_id: i64,
     label: &str,
@@ -1172,18 +1196,41 @@ async fn create_approval_instances(
 ) -> Result<Vec<i64>, ApiError> {
     let node_assign = resolve_node_assign(pool, event_id).await?;
 
+    // 项目 CCB 票源（voteSources kind="ccb"）：成员随项目运行期变化 ⇒ 不经
+    // rr_approve 桥（publish 不物化），此处按实体 fk_place 运行期解析委员会账号。
+    let ccb_accounts: Option<Vec<i64>> = if crate::vote_ccb::node_is_ccb(pool, event_id)
+        .await
+        .unwrap_or(false)
+    {
+        match actx.entity.as_ref() {
+            Some((table, id)) => crate::vote_ccb::ccb_assignees_for_entity(pool, table, *id)
+                .await
+                .unwrap_or(None),
+            None => None,
+        }
+    } else {
+        None
+    };
+
     // 目标审批人集合：显式指定（sequential 链）优先；否则按模型解析
     let targets: Vec<Option<i64>> = match only_assignees {
         Some(list) => list.iter().map(|u| Some(*u)).collect(),
         None => {
-            let assignees = node_assign.assignees;
-            match node_assign.sign_mode {
-                // 会签/或签/投票：全员同时建实例
-                SignMode::AndSign | SignMode::OrSign | SignMode::Vote if !assignees.is_empty() => {
-                    assignees.into_iter().map(Some).collect()
+            // CCB 票源优先（全员委员会账号；空委员会 → 退回模型解析兜底）
+            if let Some(accounts) = ccb_accounts.filter(|v| !v.is_empty()) {
+                accounts.into_iter().map(Some).collect()
+            } else {
+                let assignees = node_assign.assignees;
+                match node_assign.sign_mode {
+                    // 会签/或签/投票：全员同时建实例
+                    SignMode::AndSign | SignMode::OrSign | SignMode::Vote
+                        if !assignees.is_empty() =>
+                    {
+                        assignees.into_iter().map(Some).collect()
+                    }
+                    // 依次/无岗位：首人（或空集 → NULL 兜底）
+                    _ => vec![assignees.first().copied()],
                 }
-                // 依次/无岗位：首人（或空集 → NULL 兜底）
-                _ => vec![assignees.first().copied()],
             }
         }
     };
@@ -1315,6 +1362,20 @@ async fn create_approval_instances(
     // 均经本函数）。
     crate::task_link::maybe_create_node_task(pool, event_id, label, actx.entity.as_ref(), &created)
         .await?;
+
+    // 待办生成事件（assignment-notification）：实例物化后发布——消费方
+    // （handlers::assignment_notify）按实例逐个解析**当前**审批人（委托改派后
+    // 的落点）投递新待办通知。发布失败仅丢事件（增强投递，不阻断物化主流程）。
+    if let Some(bus) = actx.bus {
+        let payload = serde_json::json!({
+            "instanceIds": created.iter().map(|i| i.to_string()).collect::<Vec<_>>(),
+            "nodeId": event_id.to_string(),
+            "label": label,
+        });
+        if let Ok(event) = DomainEvent::new("ApprovalAssigned", "commitment", event_id, payload) {
+            let _ = bus.publish("ApprovalAssigned", &event).await;
+        }
+    }
 
     Ok(created)
 }
@@ -1513,6 +1574,895 @@ fn trigger_subflow<'a>(
         .await?;
         Ok(())
     })
+}
+
+/// 契约驱动操作节点运行（**单一实现**：advance_auto_node 与栈推进共用）。
+///
+/// 数据面：契约与绑定**只从已发布图快照**读取（运行中流程不跟随模型/契约漂移）；
+/// 补面：输出/挂起状态写入节点模板 `timeline`（`operationResult` / `operationPending`），
+/// 不新增表列。失败写错误分支审计并向上返回错误（安全停驻，不伪造成功）。
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn run_operation_node(
+    pool: &PgPool,
+    flow_id: i64,
+    template_node_id: i64,
+    node_label: &str,
+    actx: &AdvanceCtx<'_>,
+    upstream: &serde_json::Map<String, serde_json::Value>,
+    host: &crate::operation_dispatch::OperationHostPolicy,
+    grant: crate::operation_dispatch::OperationConfirmationGrant,
+) -> Result<(String, crate::operation_dispatch::OperationDispatchOutcome), ApiError> {
+    use crate::operation_dispatch as dispatch;
+    use crate::operation_dispatch::OperationDispatchOutcome;
+
+    let graph_id: Option<String> = sqlx::query_scalar(
+        r#"SELECT rro.code FROM isahl.zc_id_process_rr_operation rro
+           WHERE rro.ref_left = $1 AND rro.ref_right = $2 AND rro.deleted_at IS NULL
+           ORDER BY rro.id LIMIT 1"#,
+    )
+    .bind(flow_id)
+    .bind(template_node_id)
+    .fetch_optional(pool)
+    .await
+    .map_err(|e| ApiError::Database(e.to_string()))?
+    .flatten();
+    // 早期解析失败同样留错误分支审计（P2-9：不静默停驻）
+    let Some(graph_id) = graph_id else {
+        let message = format!(
+            "operation 节点 {template_node_id}（flow {flow_id}）缺图内编号——无法解析发布快照节点配置"
+        );
+        audit_error_branch(
+            pool,
+            flow_id,
+            template_node_id,
+            "approval.operation_failed",
+            "OPERATION_GRAPH_NODE_ID_MISSING",
+            serde_json::json!({ "detail": message }),
+        )
+        .await;
+        return Err(ApiError::Validation {
+            field: "flow".into(),
+            message,
+        });
+    };
+    let Some(graph) = published_graph(pool, flow_id).await? else {
+        let message = format!(
+            "operation 节点 {template_node_id}（flow {flow_id}）缺发布图快照——契约操作拒绝在无快照下执行"
+        );
+        audit_error_branch(
+            pool,
+            flow_id,
+            template_node_id,
+            "approval.operation_failed",
+            "OPERATION_SNAPSHOT_MISSING",
+            serde_json::json!({ "detail": message }),
+        )
+        .await;
+        return Err(ApiError::Validation {
+            field: "flow".into(),
+            message,
+        });
+    };
+    let Some(node) = dispatch::find_graph_node(&graph, &graph_id) else {
+        let message = format!("发布图快照缺节点 '{graph_id}'（operation 节点 {template_node_id}）");
+        audit_error_branch(
+            pool,
+            flow_id,
+            template_node_id,
+            "approval.operation_failed",
+            "OPERATION_SNAPSHOT_NODE_MISSING",
+            serde_json::json!({ "detail": message }),
+        )
+        .await;
+        return Err(ApiError::Validation {
+            field: "flow".into(),
+            message,
+        });
+    };
+    // 快照缺失/非法/版本更高：一律审计后 fail-loud 停驻（MUST NOT 只记日志）
+    let snapshot = match crate::operation_contract::OperationSnapshot::from_graph(&graph) {
+        Ok(Some(snapshot)) => snapshot,
+        Ok(None) => {
+            let message = format!("发布图快照缺 operationSnapshot（flow {flow_id}）");
+            audit_error_branch(
+                pool,
+                flow_id,
+                template_node_id,
+                "approval.operation_failed",
+                "OPERATION_SNAPSHOT_MISSING",
+                serde_json::json!({ "detail": message }),
+            )
+            .await;
+            return Err(ApiError::Validation {
+                field: "flow".into(),
+                message,
+            });
+        }
+        Err(error) => {
+            audit_error_branch(
+                pool,
+                flow_id,
+                template_node_id,
+                "approval.operation_failed",
+                "OPERATION_SNAPSHOT_INVALID",
+                serde_json::json!({ "detail": error }),
+            )
+            .await;
+            return Err(ApiError::Validation {
+                field: "flow".into(),
+                message: format!("operationSnapshot 非法: {error}"),
+            });
+        }
+    };
+    // 组合根未安装注册表 ⇒ 空表（任何操作都以 HANDLER_NOT_REGISTERED fail-closed）
+    let empty_registry = crate::operation_contract::OperationExecutionRegistry::default();
+    let installed = crate::operation_contract::execution_registry();
+    let registry = installed.as_deref().unwrap_or(&empty_registry);
+
+    let context = build_expr_ctx(pool, actx.entity.as_ref(), template_node_id).await;
+    // 冻结快照策略 + 活图策略 + 宿主按请求策略取更严格者（无授权缓存）
+    let policy = dispatch::OperationSecurityPolicy::from_graph(&graph).with_host(host);
+    let exec_ctx = crate::operation_contract::OperationExecutionContext {
+        pool: Some(pool.clone()),
+        namespace: std::env::var("NAMESPACE").ok(),
+        user_id: Some(actx.trigger),
+        flow_id: Some(flow_id),
+        node_id: Some(template_node_id),
+        request: crate::operation_contract::OperationRequestMeta {
+            trace_id: None,
+            channel: Some("flow-advance".to_string()),
+        },
+        ..Default::default()
+    };
+    let result = dispatch::dispatch_operation_node(
+        dispatch::OperationDispatchRequest {
+            node,
+            context: &context,
+            upstream,
+            grant,
+            policy: &policy,
+        },
+        Some(&snapshot),
+        None,
+        registry,
+        &exec_ctx,
+    )
+    .await;
+
+    let outcome = match result {
+        Ok(outcome) => outcome,
+        Err(error) => {
+            audit_error_branch(
+                pool,
+                flow_id,
+                template_node_id,
+                "approval.operation_failed",
+                error.code,
+                error.audit_metadata(flow_id, template_node_id),
+            )
+            .await;
+            return Err(ApiError::Validation {
+                field: "flow".into(),
+                message: format!(
+                    "operation 节点 {template_node_id}（flow {flow_id}）执行失败——fail-closed 停驻。{error}"
+                ),
+            });
+        }
+    };
+
+    let mut payload = match &outcome {
+        OperationDispatchOutcome::Completed {
+            output, targets, ..
+        } => serde_json::json!({
+            "operationResult": {
+                "operationRef": dispatch::node_operation_ref(node),
+                "output": output,
+                "outputFingerprint": dispatch::output_fingerprint(output),
+                "targets": targets,
+                "at": chrono::Utc::now().to_rfc3339(),
+            }
+        }),
+        OperationDispatchOutcome::Deferred { reason, detail } => {
+            audit_error_branch(
+                pool,
+                flow_id,
+                template_node_id,
+                "approval.operation_pending",
+                reason.code(),
+                serde_json::json!({
+                    "detail": detail,
+                    "operationRef": dispatch::node_operation_ref(node),
+                }),
+            )
+            .await;
+            serde_json::json!({
+                "operationPending": {
+                    "reason": reason.code(),
+                    "detail": detail,
+                    "at": chrono::Utc::now().to_rfc3339(),
+                }
+            })
+        }
+    };
+    // 续推上下文（原实体桥 + 链内上游输出）——run/resume 两阶段 MUST 还原同一上下文
+    let (entity_table, entity_id_json) = match actx.entity.as_ref() {
+        Some((table, id)) => (serde_json::json!(table), serde_json::json!(id.to_string())),
+        None => (serde_json::Value::Null, serde_json::Value::Null),
+    };
+    payload["operationContext"] = serde_json::json!({
+        "entityTable": entity_table,
+        "entityId": entity_id_json, // id-json-ok
+        "trigger": actx.trigger.to_string(),
+        "initiator": actx.initiator.to_string(),
+        "comments": actx.comments,
+        "prevInstance": actx.prev_instance.map(|id| id.to_string()),
+        "upstream": upstream,
+    });
+    if let Err(error) = sqlx::query(
+        r#"UPDATE isahl."zc_id_even-approve" ea
+           SET timeline = ea.timeline || $2::jsonb
+           WHERE ea.id = (
+                 SELECT oe.ref_right FROM isahl.zc_id_operation_rr_event oe
+                 WHERE oe.ref_left = $1 AND oe.deleted_at IS NULL
+                 ORDER BY oe.created_at LIMIT 1
+             )
+             AND ea.deleted_at IS NULL"#,
+    )
+    .bind(template_node_id)
+    .bind(payload)
+    .execute(pool)
+    .await
+    {
+        // 状态持久化失败同样走错误分支审计（MUST NOT 只留日志）
+        audit_error_branch(
+            pool,
+            flow_id,
+            template_node_id,
+            "approval.operation_persist_failed",
+            "state_persist_failed",
+            serde_json::json!({ "detail": error.to_string() }),
+        )
+        .await;
+        return Err(ApiError::Database(format!(
+            "operation node state persist: {error}"
+        )));
+    }
+    let _ = node_label;
+    Ok((graph_id, outcome))
+}
+
+/// 挂起操作续推（确认型/事件型共用入口）。
+///
+/// 前置：节点载体 timeline 有 `operationPending`；判据由
+/// [`crate::operation_dispatch::resume_decision`] 唯一给出（无挂起/未知原因 fail-loud）。
+/// 成功完成 → 沿发布图继续推进（输出别名入选边上下文）；仍挂起/失败 → 停驻并审计。
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn resume_pending_operation(
+    pool: &PgPool,
+    flow_id: i64,
+    template_node_id: i64,
+    user_id: i64,
+    confirmation: Option<&crate::operation_dispatch::OperationConfirmationGrant>,
+    event: Option<&str>,
+    event_payload: Option<&serde_json::Value>,
+    bus: Option<&Arc<dyn DomainEventBus>>,
+) -> Result<crate::operation_dispatch::OperationDispatchOutcome, ApiError> {
+    use crate::operation_dispatch as dispatch;
+    use crate::operation_dispatch::OperationDispatchOutcome;
+
+    let graph = published_graph(pool, flow_id)
+        .await?
+        .ok_or_else(|| ApiError::Validation {
+            field: "flow".into(),
+            message: format!("流程 {flow_id} 缺发布图快照——挂起操作不可续推"),
+        })?;
+    let timeline: Option<serde_json::Value> = sqlx::query_scalar(
+        r#"SELECT ea.timeline FROM isahl."zc_id_even-approve" ea
+           WHERE ea.id = (
+                 SELECT oe.ref_right FROM isahl.zc_id_operation_rr_event oe
+                 WHERE oe.ref_left = $1 AND oe.deleted_at IS NULL
+                 ORDER BY oe.created_at LIMIT 1
+             )
+             AND ea.deleted_at IS NULL"#,
+    )
+    .bind(template_node_id)
+    .fetch_optional(pool)
+    .await
+    .map_err(|e| ApiError::Database(e.to_string()))?
+    .flatten();
+    let pending = dispatch::pending_from_timeline(timeline.as_ref()).map_err(|error| {
+        ApiError::Validation {
+            field: "flow".into(),
+            message: error.to_string(),
+        }
+    })?;
+    // P1-1：确认来源 = 本次请求确认，或 run 相/确认路由持久化的用户确认记录
+    // （`timeline.operationConfirmation`）——MUST NOT 由事件/图 JSON 合成。
+    let stored_grant = dispatch::stored_confirmation(timeline.as_ref())
+        .map(|by| crate::operation_dispatch::OperationConfirmationGrant::Confirmed { user_id: by });
+    let grant = confirmation.copied().or(stored_grant).unwrap_or_default();
+    // 策略（冻结快照 + 活图 + 宿主实时取更严格者）在确认阶段判定前先就绪
+    let policy = dispatch::OperationSecurityPolicy::from_graph(&graph)
+        .with_host(&dispatch::host_operation_policy());
+    // P1 round5：事件型已挂起节点的**确认-only** 请求（无事件）——
+    // 策略/契约要求确认时只记录确认阶段迁移并保持挂起（不完成/不推进），
+    // 事件到达后由内部通道消费该持久化确认完成。
+    let requires_confirmation = policy.require_confirmation
+        || operation_contract_is_explicit(pool, flow_id, template_node_id, &graph).await?;
+    match dispatch::confirmation_staging_decision(
+        pending.as_ref(),
+        requires_confirmation,
+        grant,
+        event,
+    ) {
+        dispatch::ConfirmationStageDecision::StageAndRemainPending => {
+            let newly_recorded =
+                record_operation_confirmation(pool, template_node_id, user_id).await?;
+            audit_error_branch(
+                pool,
+                flow_id,
+                template_node_id,
+                "approval.operation_confirmation_staged",
+                if newly_recorded {
+                    "confirmation_staged"
+                } else {
+                    "confirmation_staged_duplicate"
+                },
+                serde_json::json!({
+                    "detail": "确认已登记，等待领域事件",
+                    "duplicate": !newly_recorded,
+                }),
+            )
+            .await;
+            return Ok(OperationDispatchOutcome::Deferred {
+                reason: crate::operation_dispatch::OperationDeferReason::EventDriven,
+                detail: "确认已登记；事件型操作保持挂起，等待领域事件续推".to_string(),
+            });
+        }
+        dispatch::ConfirmationStageDecision::RejectConfirmationOnly => {
+            audit_error_branch(
+                pool,
+                flow_id,
+                template_node_id,
+                "approval.operation_pending_blocked",
+                "OPERATION_EVENT_MISMATCH",
+                serde_json::json!({ "detail": "事件型操作 MUST 由领域事件续推（确认-only 请求无事件来源）" }),
+            )
+            .await;
+            return Err(ApiError::Validation {
+                field: "flow".into(),
+                message: "事件型操作 MUST 由领域事件续推；确认-only 请求不改变其挂起状态".into(),
+            });
+        }
+        dispatch::ConfirmationStageDecision::Proceed => {}
+    }
+    if let Err(error) = dispatch::resume_decision(pending.as_ref(), grant, event) {
+        audit_error_branch(
+            pool,
+            flow_id,
+            template_node_id,
+            "approval.operation_pending_blocked",
+            error.code,
+            error.audit_metadata(flow_id, template_node_id),
+        )
+        .await;
+        return Err(ApiError::Validation {
+            field: "flow".into(),
+            message: error.to_string(),
+        });
+    }
+    // P1-3/P2-5 还原 run 相上下文（原实体桥 + 源实例 + 链内上游输出）
+    let resume_ctx =
+        dispatch::resume_context_from_timeline(timeline.as_ref()).map_err(|error| {
+            ApiError::Validation {
+                field: "flow".into(),
+                message: error.to_string(),
+            }
+        })?;
+    let entity = resume_ctx
+        .entity
+        .as_ref()
+        .and_then(|(table, id)| id.parse::<i64>().ok().map(|id| (table.clone(), id)));
+    let prev_instance = resume_ctx
+        .prev_instance
+        .as_ref()
+        .and_then(|id| id.parse::<i64>().ok());
+    // P2-4：发起人/上下文摘要/bus 全程透传（续推不得替换发起人或丢注释）
+    let initiator = resume_ctx
+        .initiator
+        .as_ref()
+        .and_then(|id| id.parse::<i64>().ok())
+        .unwrap_or(user_id);
+    let comments_owned = resume_ctx.comments.clone();
+    let actx = AdvanceCtx {
+        initiator,
+        trigger: user_id,
+        prev_instance,
+        comments: comments_owned.as_deref(),
+        entity,
+        bus,
+    };
+
+    // P1-4 策略门：冻结快照 + 活图 + 宿主实时策略取更严格者，事件与确认分支同一判据
+    if policy.require_confirmation && !grant.is_confirmed() {
+        audit_error_branch(
+            pool,
+            flow_id,
+            template_node_id,
+            "approval.operation_pending_blocked",
+            "OPERATION_CONFIRMATION_REQUIRED",
+            serde_json::json!({ "detail": "策略收紧：需本次执行确认" }),
+        )
+        .await;
+        return Err(ApiError::Validation {
+            field: "flow".into(),
+            message: format!(
+                "operation 节点 {template_node_id} 需本次执行确认（冻结快照/活图/宿主策略取更严格者）"
+            ),
+        });
+    }
+
+    // P1-2 执行前完成全部校验（事件频道/载荷输出契约），之后才原子认领
+    let mut prepared_event: Option<crate::operation_dispatch::OperationDispatchOutcome> = None;
+    let mut event_graph_key = String::new();
+    if pending.as_ref().and_then(|p| p.defer_reason())
+        == Some(crate::operation_dispatch::OperationDeferReason::EventDriven)
+    {
+        let snapshot =
+            crate::operation_contract::OperationSnapshot::from_graph(&graph).map_err(|e| {
+                ApiError::Validation {
+                    field: "flow".into(),
+                    message: e,
+                }
+            })?;
+        let graph_id: Option<String> = sqlx::query_scalar(
+            r#"SELECT rro.code FROM isahl.zc_id_process_rr_operation rro
+               WHERE rro.ref_left = $1 AND rro.ref_right = $2 AND rro.deleted_at IS NULL
+               ORDER BY rro.id LIMIT 1"#,
+        )
+        .bind(flow_id)
+        .bind(template_node_id)
+        .fetch_optional(pool)
+        .await
+        .map_err(|e| ApiError::Database(e.to_string()))?
+        .flatten();
+        event_graph_key = graph_id.clone().unwrap_or_default();
+        let node = graph_id
+            .as_deref()
+            .and_then(|id| dispatch::find_graph_node(&graph, id))
+            .ok_or_else(|| ApiError::Validation {
+                field: "flow".into(),
+                message: format!("operation 节点 {template_node_id} 缺图内节点配置"),
+            })?;
+        let operation_ref =
+            dispatch::node_operation_ref(node).ok_or_else(|| ApiError::Validation {
+                field: "flow".into(),
+                message: "operation 节点缺 operationRef".into(),
+            })?;
+        let resolved = dispatch::resolve_operation_contract(operation_ref, snapshot.as_ref(), None)
+            .map_err(|error| ApiError::Validation {
+                field: "flow".into(),
+                message: error.to_string(),
+            })?;
+        dispatch::gate_resume(resolved.contract.as_ref(), &policy, grant).map_err(|error| {
+            ApiError::Validation {
+                field: "flow".into(),
+                message: error.to_string(),
+            }
+        })?;
+        let payload = event_payload.cloned().unwrap_or(serde_json::Value::Null);
+        prepared_event = Some(
+            dispatch::complete_event_operation(
+                resolved.contract.as_ref(),
+                node,
+                event.unwrap_or_default(),
+                &payload,
+            )
+            .map_err(|error| ApiError::Validation {
+                field: "flow".into(),
+                message: error.to_string(),
+            })?,
+        );
+    }
+
+    // P1-1 确认阶段迁移：仅在挂起/判据校验通过后持久化本次用户确认
+    // （事件型续推此后消费该记录；无挂起节点不得留下确认痕迹）。
+    if confirmation.is_some() {
+        let _ = record_operation_confirmation(pool, template_node_id, user_id).await?;
+    }
+
+    // P1-2 原子认领：校验全部通过后才清挂起状态（重复请求 ⇒ 认领失败 ⇒ 幂等拒绝）
+    let claimed = claim_pending(pool, template_node_id, user_id, event).await?;
+    if !claimed {
+        return Err(ApiError::Validation {
+            field: "flow".into(),
+            message: format!(
+                "operation 节点 {template_node_id} 无挂起状态（已续推或未挂起）——重复请求幂等拒绝"
+            ),
+        });
+    }
+
+    let branch: Result<crate::operation_dispatch::OperationDispatchOutcome, ApiError> = async {
+        if let Some(outcome) = prepared_event {
+            // 事件型完成：结果落载体 + 以「上游输出 + 本节点输出」续推
+            if let crate::operation_dispatch::OperationDispatchOutcome::Completed {
+                output,
+                bindings,
+                ..
+            } = &outcome
+            {
+                let mut scoped = serde_json::Map::new();
+                for (key, value) in bindings {
+                    scoped.insert(
+                        dispatch::scoped_alias_key(&event_graph_key, key),
+                        value.clone(),
+                    );
+                }
+                persist_operation_result(pool, flow_id, template_node_id, output).await?;
+                let mut outputs = resume_ctx.upstream.clone();
+                dispatch::accumulate_chain_output(&mut outputs, &event_graph_key, output);
+                process_node_advancement_with(
+                    pool,
+                    flow_id,
+                    template_node_id,
+                    &actx,
+                    None,
+                    &scoped,
+                    &outputs,
+                )
+                .await?;
+            }
+            return Ok(outcome);
+        }
+
+        // 确认型：重跑分发（此时已持本次确认），输出别名与上游输出一并续推
+        let (graph_node_id, outcome) = run_operation_node(
+            pool,
+            flow_id,
+            template_node_id,
+            "operation",
+            &actx,
+            &resume_ctx.upstream,
+            &dispatch::host_operation_policy(),
+            grant,
+        )
+        .await?;
+        if let OperationDispatchOutcome::Completed {
+            output, bindings, ..
+        } = &outcome
+        {
+            let mut scoped = serde_json::Map::new();
+            for (key, value) in bindings {
+                scoped.insert(
+                    dispatch::scoped_alias_key(&graph_node_id, key),
+                    value.clone(),
+                );
+            }
+            let mut outputs = resume_ctx.upstream.clone();
+            dispatch::accumulate_chain_output(&mut outputs, &graph_node_id, output);
+            process_node_advancement_with(
+                pool,
+                flow_id,
+                template_node_id,
+                &actx,
+                None,
+                &scoped,
+                &outputs,
+            )
+            .await?;
+        }
+        Ok(outcome)
+    }
+    .await;
+
+    if branch.is_err() {
+        // 认领后任何失败都还付挂起状态（可重试；不静默丢失待续推节点）
+        if let Some(pending) = pending.as_ref() {
+            restore_pending(pool, template_node_id, pending).await;
+        }
+    }
+    branch
+}
+
+/// 原子认领挂起状态（清 `operationPending` 并记录 `operationResume`）。
+async fn claim_pending(
+    pool: &PgPool,
+    template_node_id: i64,
+    user_id: i64,
+    event: Option<&str>,
+) -> Result<bool, ApiError> {
+    let claimed: Option<serde_json::Value> = sqlx::query_scalar(
+        r#"WITH before AS (
+               SELECT ea.id
+               FROM isahl."zc_id_even-approve" ea
+               WHERE ea.id = (
+                       SELECT oe.ref_right FROM isahl.zc_id_operation_rr_event oe
+                       WHERE oe.ref_left = $1 AND oe.deleted_at IS NULL
+                       ORDER BY oe.created_at LIMIT 1
+                   )
+                 AND ea.deleted_at IS NULL
+                 AND ea.timeline ? 'operationPending'
+           ), claimed AS (
+               UPDATE isahl."zc_id_even-approve" ea
+               SET timeline = (ea.timeline - 'operationPending')
+                   || jsonb_build_object('operationResume', jsonb_build_object(
+                          'at', $2::text, 'by', $3::text, 'event', $4::text))
+               FROM before
+               WHERE ea.id = before.id
+               RETURNING ea.id
+           )
+           SELECT to_jsonb(id) FROM claimed"#,
+    )
+    .bind(template_node_id)
+    .bind(chrono::Utc::now().to_rfc3339())
+    .bind(user_id.to_string())
+    .bind(event.unwrap_or_default())
+    .fetch_optional(pool)
+    .await
+    .map_err(|e| ApiError::Database(e.to_string()))?;
+    Ok(claimed.is_some())
+}
+
+/// 还付挂起状态（认领后的执行/推进失败 → 恢复待续推，允许合法重试）。
+async fn restore_pending(
+    pool: &PgPool,
+    template_node_id: i64,
+    pending: &crate::operation_dispatch::PendingOperation,
+) {
+    let payload = serde_json::json!({
+        "operationPending": {
+            "reason": pending.reason,
+            "detail": pending.detail,
+            "restoredAt": chrono::Utc::now().to_rfc3339(),
+        }
+    });
+    if let Err(error) = sqlx::query(
+        r#"UPDATE isahl."zc_id_even-approve" ea
+           SET timeline = (ea.timeline - 'operationResume') || $2::jsonb
+           WHERE ea.id = (
+                 SELECT oe.ref_right FROM isahl.zc_id_operation_rr_event oe
+                 WHERE oe.ref_left = $1 AND oe.deleted_at IS NULL
+                 ORDER BY oe.created_at LIMIT 1
+             )
+             AND ea.deleted_at IS NULL"#,
+    )
+    .bind(template_node_id)
+    .bind(payload)
+    .execute(pool)
+    .await
+    {
+        common::telemetry::warn!(
+            "operation pending restore failed (node {}): {error}",
+            template_node_id
+        );
+    }
+}
+
+/// 操作结果落节点载体（`operationResult`；与同步执行同构）。
+async fn persist_operation_result(
+    pool: &PgPool,
+    flow_id: i64,
+    template_node_id: i64,
+    output: &serde_json::Value,
+) -> Result<(), ApiError> {
+    let payload = serde_json::json!({
+        "operationResult": {
+            "output": output,
+            "outputFingerprint": crate::operation_dispatch::output_fingerprint(output),
+            "at": chrono::Utc::now().to_rfc3339(),
+        }
+    });
+    if let Err(error) = sqlx::query(
+        r#"UPDATE isahl."zc_id_even-approve" ea
+           SET timeline = ea.timeline || $2::jsonb
+           WHERE ea.id = (
+                 SELECT oe.ref_right FROM isahl.zc_id_operation_rr_event oe
+                 WHERE oe.ref_left = $1 AND oe.deleted_at IS NULL
+                 ORDER BY oe.created_at LIMIT 1
+             )
+             AND ea.deleted_at IS NULL"#,
+    )
+    .bind(template_node_id)
+    .bind(payload)
+    .execute(pool)
+    .await
+    {
+        audit_error_branch(
+            pool,
+            flow_id,
+            template_node_id,
+            "approval.operation_persist_failed",
+            "state_persist_failed",
+            serde_json::json!({ "detail": error.to_string() }),
+        )
+        .await;
+        return Err(ApiError::Database(format!(
+            "operation node state persist: {error}"
+        )));
+    }
+    Ok(())
+}
+
+/// 事件型操作续推的**进程内**入口（领域事件适配器调用）。
+///
+/// 来源可信性：只接受同进程内发布的领域事件（客户端 HTTP 面无法到达本函数）；
+/// 事件键 MUST 等于契约声明的事件频道，载荷按输出契约校验（见
+/// [`crate::operation_dispatch::complete_event_operation`]），重复投递由原子认领拒绝。
+pub async fn resume_event_operation(
+    pool: &PgPool,
+    flow_id: i64,
+    node_id: i64,
+    event_key: &str,
+    payload: &serde_json::Value,
+    actor_user_id: i64,
+    bus: Option<&Arc<dyn DomainEventBus>>,
+) -> Result<crate::operation_dispatch::OperationDispatchOutcome, ApiError> {
+    resume_pending_operation(
+        pool,
+        flow_id,
+        node_id,
+        actor_user_id,
+        None,
+        Some(event_key),
+        Some(payload),
+        bus,
+    )
+    .await
+}
+
+/// 契约是否声明显式确认（读发布快照；不可解析 → 视为要求确认，fail-closed）。
+async fn operation_contract_is_explicit(
+    pool: &PgPool,
+    flow_id: i64,
+    template_node_id: i64,
+    graph: &serde_json::Value,
+) -> Result<bool, ApiError> {
+    use crate::operation_dispatch as dispatch;
+    let graph_id: Option<String> = sqlx::query_scalar(
+        r#"SELECT rro.code FROM isahl.zc_id_process_rr_operation rro
+           WHERE rro.ref_left = $1 AND rro.ref_right = $2 AND rro.deleted_at IS NULL
+           ORDER BY rro.id LIMIT 1"#,
+    )
+    .bind(flow_id)
+    .bind(template_node_id)
+    .fetch_optional(pool)
+    .await
+    .map_err(|e| ApiError::Database(e.to_string()))?
+    .flatten();
+    let Some(node) = graph_id
+        .as_deref()
+        .and_then(|id| dispatch::find_graph_node(graph, id))
+    else {
+        return Ok(true);
+    };
+    let Some(operation_ref) = dispatch::node_operation_ref(node) else {
+        return Ok(true);
+    };
+    let Ok(Some(snapshot)) = crate::operation_contract::OperationSnapshot::from_graph(graph) else {
+        return Ok(true);
+    };
+    match dispatch::resolve_operation_contract(operation_ref, Some(&snapshot), None) {
+        Ok(resolved) => Ok(resolved.contract.confirmation
+            == crate::operation_contract::OperationConfirmation::Explicit),
+        Err(_) => Ok(true),
+    }
+}
+
+/// 记录用户确认阶段迁移（`timeline.operationConfirmation`）。
+///
+/// 只由确认路由调用；事件续推据此消费**已持久化的确认**而不是伪造授权。
+pub async fn record_operation_confirmation(
+    pool: &PgPool,
+    template_node_id: i64,
+    user_id: i64,
+) -> Result<bool, ApiError> {
+    // 幂等：同一用户已登记则不改写（重复确认不产生状态迁移）
+    let existing: Option<String> = sqlx::query_scalar(
+        r#"SELECT ea.timeline->'operationConfirmation'->>'by' FROM isahl."zc_id_even-approve" ea
+           WHERE ea.id = (
+                 SELECT oe.ref_right FROM isahl.zc_id_operation_rr_event oe
+                 WHERE oe.ref_left = $1 AND oe.deleted_at IS NULL
+                 ORDER BY oe.created_at LIMIT 1
+             )
+             AND ea.deleted_at IS NULL"#,
+    )
+    .bind(template_node_id)
+    .fetch_optional(pool)
+    .await
+    .map_err(|e| ApiError::Database(e.to_string()))?
+    .flatten();
+    if existing.as_deref() == Some(user_id.to_string().as_str()) {
+        return Ok(false);
+    }
+    let payload = serde_json::json!({
+        "operationConfirmation": {
+            "by": user_id.to_string(),
+            "at": chrono::Utc::now().to_rfc3339(),
+        }
+    });
+    sqlx::query(
+        r#"UPDATE isahl."zc_id_even-approve" ea
+           SET timeline = ea.timeline || $2::jsonb
+           WHERE ea.id = (
+                 SELECT oe.ref_right FROM isahl.zc_id_operation_rr_event oe
+                 WHERE oe.ref_left = $1 AND oe.deleted_at IS NULL
+                 ORDER BY oe.created_at LIMIT 1
+             )
+             AND ea.deleted_at IS NULL"#,
+    )
+    .bind(template_node_id)
+    .bind(payload)
+    .execute(pool)
+    .await
+    .map_err(|e| ApiError::Database(format!("operation confirmation persist: {e}")))?;
+    Ok(true)
+}
+
+/// 领域事件频道（事件驱动操作续推的唯一进程内通道）。
+pub const OPERATION_EVENT_CHANNEL: &str = "ApprovalOperationEvent";
+
+/// 订阅领域事件并续推挂起的事件型操作。
+///
+/// 事件载荷：`{"flowId","nodeId","event","payload","actor"}`；仅进程内发布者可投递，
+/// 因此事件来源为可信（HTTP 面不暴露该频道）。
+pub fn subscribe_operation_events(pool: PgPool, bus: Arc<dyn DomainEventBus>) {
+    tokio::spawn(async move {
+        let mut receiver = match bus.subscribe(OPERATION_EVENT_CHANNEL).await {
+            Ok(receiver) => receiver,
+            Err(error) => {
+                common::telemetry::warn!(
+                    "operation event subscribe failed ({OPERATION_EVENT_CHANNEL}): {error}"
+                );
+                return;
+            }
+        };
+        while let Ok(event) = receiver.recv().await {
+            let payload = &event.payload;
+            let flow_id = payload
+                .get("flowId")
+                .and_then(|v| v.as_str())
+                .and_then(|v| v.parse::<i64>().ok());
+            let node_id = payload
+                .get("nodeId")
+                .and_then(|v| v.as_str())
+                .and_then(|v| v.parse::<i64>().ok());
+            let (Some(flow_id), Some(node_id)) = (flow_id, node_id) else {
+                common::telemetry::warn!("operation event missing flowId/nodeId — skipped");
+                continue;
+            };
+            let event_key = payload
+                .get("event")
+                .and_then(|v| v.as_str())
+                .unwrap_or_default();
+            let actor = payload
+                .get("actor")
+                .and_then(|v| v.as_str())
+                .and_then(|v| v.parse::<i64>().ok())
+                .unwrap_or(common::SYSTEM_USER_ID);
+            let event_payload = payload
+                .get("payload")
+                .cloned()
+                .unwrap_or(serde_json::Value::Null);
+            match resume_event_operation(
+                &pool,
+                flow_id,
+                node_id,
+                event_key,
+                &event_payload,
+                actor,
+                Some(&bus),
+            )
+            .await
+            {
+                Ok(_) => common::telemetry::info!(
+                    "operation event resumed (flow {flow_id} node {node_id} event {event_key})"
+                ),
+                Err(error) => common::telemetry::warn!(
+                    "operation event resume failed (flow {flow_id} node {node_id}): {error}"
+                ),
+            }
+        }
+    });
 }
 
 /// 自动节点推进 — 条件检查 + 创建操作 + 继续遍历
@@ -1801,8 +2751,13 @@ async fn advance_auto_node(
     if node_type == "end" {
         materialize_end_statement(pool, template_node_id, gate_id, _node_label, actx.trigger)
             .await?;
-        // A4：本流程若是 wait 子流程 → 终局回调续推父流程
-        resume_parent_flow(pool, flow_id, actx.entity.as_ref(), actx.bus).await?;
+        // A4：本流程若是 wait 子流程 → 经统一 resume 入口续推父流程
+        // （run/resume 协议：幂等登记 + 审计归因；续推语义 = resume_parent_flow 原样）
+        let event = crate::resume::ResumeEvent::SubflowEnded {
+            child_flow_id: flow_id,
+            entity: actx.entity.clone(),
+        };
+        crate::resume::resume_flow_from_event(pool, event, actx.bus).await?;
     }
 
     // 2026-09-01 能力补齐：subflow 引用触发——创建 gate 操作后，以同实体
@@ -2008,10 +2963,13 @@ async fn advance_auto_node(
         match formula {
             Some(f) if !f.trim().is_empty() => {
                 let expr: Option<String> = sqlx::query_scalar(
-                    r#"SELECT fo.expression FROM isahl.zc_id_formula fo
-                       JOIN isahl.zc_id_standard_r_formula rf ON rf.ref_right = fo.id AND rf.deleted_at IS NULL
+                    // loop 公式承载叶 = `zc_id_form-mapping`（ALIOTH_ONTOLOGY_SPEC §表达式表）；
+                    // MUST 以叶表锁类型——桥同标准可并存其它类型（计费/条款…）的生效绑定，
+                    // 基表族父 + `ORDER BY rf.id` 会取到任意类型。
+                    r#"SELECT fm.expression FROM isahl."zc_id_form-mapping" fm
+                       JOIN isahl.zc_id_standard_r_formula rf ON rf.ref_right = fm.id AND rf.deleted_at IS NULL AND rf.is_active = TRUE
                        JOIN isahl.zc_id_operation_rr_standard rs ON rs.ref_right = rf.ref_left AND rs.deleted_at IS NULL
-                       WHERE rs.ref_left = $1 AND fo.deleted_at IS NULL
+                       WHERE rs.ref_left = $1 AND fm.deleted_at IS NULL
                        ORDER BY rf.id LIMIT 1"#,
                 )
                 .bind(template_node_id)
@@ -2133,6 +3091,67 @@ async fn advance_auto_node(
         }
         return Ok(());
     }
+    // 契约驱动操作节点（add-framework-operation-contracts M1）：
+    // 经发布快照解析契约与绑定 → 注册执行体执行 → 结构化结果落节点载体 →
+    // 以输出别名续推后继。需确认/事件型挂起（MUST NOT 推进、MUST NOT 伪造结果）。
+    if node_type == crate::operation_contract::OPERATION_NODE_TYPE {
+        let upstream = serde_json::Map::new();
+        let (graph_node_id, outcome) = run_operation_node(
+            pool,
+            flow_id,
+            template_node_id,
+            _node_label,
+            actx,
+            &upstream,
+            &crate::operation_dispatch::host_operation_policy(),
+            crate::operation_dispatch::OperationConfirmationGrant::None,
+        )
+        .await?;
+        return match outcome {
+            crate::operation_dispatch::OperationDispatchOutcome::Completed {
+                output,
+                bindings,
+                ..
+            } => {
+                // 本节点输出按图内 id 入链上下文（下一 operation 的 from=output 可解析）
+                let mut outputs = serde_json::Map::new();
+                crate::operation_dispatch::accumulate_chain_output(
+                    &mut outputs,
+                    &graph_node_id,
+                    &output,
+                );
+                let mut scoped = serde_json::Map::new();
+                for (key, value) in bindings {
+                    scoped.insert(
+                        crate::operation_dispatch::scoped_alias_key(&graph_node_id, &key),
+                        value,
+                    );
+                }
+                process_node_advancement_with(
+                    pool,
+                    flow_id,
+                    template_node_id,
+                    actx,
+                    created,
+                    &scoped,
+                    &outputs,
+                )
+                .await
+            }
+            _ => Ok(()),
+        };
+    }
+    // delay 节点（add-flow-node-run-resume-protocol 2C）：run 相挂起——建 gate
+    // 操作行（每次抵达独立行 = 独立 job 记录槽），落 TimerFired job 记录
+    // （resume_at）后停驻；到期由调度扫描器（approval-flow-delay 计划）经
+    // 统一 resume 入口（TimerFired）续推。MUST NOT 在此推进后继。
+    if node_type == "delay" {
+        let gate_id =
+            create_gate_operation(pool, template_node_id, flow_id, _node_label, actx.trigger)
+                .await?;
+        delay_node_run(pool, flow_id, template_node_id, gate_id).await?;
+        return Ok(());
+    }
     // B3 DMN 决策表（fix-flow-designer-editing-gaps）：timeline.dmn 求值
     //（hit-policy UNIQUE/FIRST/ANY）→ 输出匹配出边 label 路由（无 label 边兜底）；
     // 违例/求值失败 fail-closed Validation 阻断（不静默走默认边）。
@@ -2150,19 +3169,26 @@ async fn advance_auto_node(
         .flatten();
         if let Some(table) = dmn_json.as_ref().and_then(crate::dmn::parse_dmn) {
             let ctx = build_expr_ctx(pool, actx.entity.as_ref(), template_node_id).await;
-            // 单输出 → 单路由值；COLLECT-list → 输出去重列表（并行扇出多 target）
-            let route_values: Vec<String> = match crate::dmn::evaluate_dmn(
-                &table,
-                &ctx,
-                eval_flow_condition,
-            ) {
+            // 单输出 → 单路由值；COLLECT-list → 输出去重列表（并行扇出多 target）。
+            // with_provenance（change add-dmn-decision-provenance）：命中规则与依据随审计面披露；
+            // 求值语义与 fail-closed 分支零变化。
+            let (decision, provenance) =
+                crate::dmn::evaluate_dmn_with_provenance(&table, &ctx, eval_flow_condition);
+            let provenance_json = serde_json::json!({
+                "hit_policy": provenance.hit_policy,
+                "hit_count": provenance.hit_count,
+                "hit_rule_ids": provenance.hit_rule_ids,
+                "premise_refs": provenance.premise_refs,
+                "provenance_status": provenance.status,
+            });
+            let route_values: Vec<String> = match decision {
                 crate::dmn::DmnDecision::Output(out, _) => vec![out],
                 crate::dmn::DmnDecision::Outputs(outs, _) => outs,
                 crate::dmn::DmnDecision::Violation(msg) => {
                     return Err(ApiError::Validation {
                             field: "flow".into(),
                             message: format!(
-                                "decision 节点 {template_node_id}（flow {flow_id}）决策表求值失败——fail-closed 阻断。{msg}"
+                                "decision 节点 {template_node_id}（flow {flow_id}）决策表求值失败——fail-closed 阻断。{msg}；依据链：{provenance_json}"
                             ),
                         });
                 }
@@ -2219,17 +3245,18 @@ async fn advance_auto_node(
                     template_node_id,
                     "approval.decision_stall",
                     "no_matching_labeled_edge",
-                    serde_json::json!({ "outputs": route_values.clone() }),
+                    serde_json::json!({ "outputs": route_values.clone(), "provenance": provenance_json }),
                 )
                 .await;
                 return Ok(());
             }
             common::telemetry::info!(
-                "decision node {} (flow {}) outputs '{}' → targets {:?}",
+                "decision node {} (flow {}) outputs '{}' → targets {:?}（provenance_status={}）",
                 template_node_id,
                 flow_id,
                 route_values.join(" / "),
-                targets.iter().map(|(id, _)| *id).collect::<Vec<_>>()
+                targets.iter().map(|(id, _)| *id).collect::<Vec<_>>(),
+                provenance.status
             );
             advance_fan_out(pool, flow_id, &targets, actx, created).await?;
             return Ok(());
@@ -2240,22 +3267,17 @@ async fn advance_auto_node(
     Ok(())
 }
 
-/// A4：子流程终局回调续链（resume_parent_flow）——子流程执行行 meta.parent
-/// 记录父流程/节点/发起人/实体；子流程 end 物化后以父上下文续推父流程
-/// （process_node_advancement），实现 wait=true 的同步等待语义。
-/// D3（fix-approval-engine-gap-closure）：候选限定未 ended 行并按执行域实体
-/// 匹配（同模板多实体并发 wait 不再误配）；续推前先标 ended（同请求栈防重入）；
-/// trigger/initiator 兜底系统身份。
-async fn resume_parent_flow(
+/// wait 父执行行定位（单源）：按子流程模板 + 执行域实体匹配未 ended 的
+/// 子流程执行行，返回 `(执行行 id, meta->'parent')`。
+/// `meta->'parent'` 为 NULL = 顶层流程执行行（非 wait 子流程）⇒ MUST 容忍：
+/// 非 Option 解码会抛 `unexpected null; try decoding as an Option`（列索引 1），
+/// 且该调用位于「意见 + 状态桥已提交」之后 ⇒ 动作成功但整个请求 500。
+pub(crate) async fn find_wait_parent_exec_row(
     pool: &PgPool,
     child_flow_id: i64,
     entity: Option<&(String, i64)>,
-    bus: Option<&Arc<dyn DomainEventBus>>,
-) -> Result<(), ApiError> {
-    // `meta->'parent'` 为 NULL = 顶层流程执行行（非 wait 子流程）⇒ MUST 容忍：
-    // 非 Option 解码会抛 `unexpected null; try decoding as an Option`（列索引 1），
-    // 且该调用位于「意见 + 状态桥已提交」之后 ⇒ 动作成功但整个请求 500。
-    let parent_row: Option<(i64, Option<serde_json::Value>)> = match entity {
+) -> Result<Option<(i64, Option<serde_json::Value>)>, ApiError> {
+    match entity {
         Some((table, id)) => sqlx::query_as::<_, (i64, Option<serde_json::Value>)>(
             r#"SELECT id, meta->'parent' FROM isahl."zc_id_proc-approve"
                WHERE tpl_id = $1 AND deleted_at IS NULL AND meta->>'ended' IS NULL
@@ -2268,7 +3290,7 @@ async fn resume_parent_flow(
         .bind(id.to_string())
         .fetch_optional(pool)
         .await
-        .map_err(|e| ApiError::Database(e.to_string()))?,
+        .map_err(|e| ApiError::Database(e.to_string())),
         None => sqlx::query_as::<_, (i64, Option<serde_json::Value>)>(
             r#"SELECT id, meta->'parent' FROM isahl."zc_id_proc-approve"
                WHERE tpl_id = $1 AND deleted_at IS NULL AND meta->>'ended' IS NULL
@@ -2278,10 +3300,26 @@ async fn resume_parent_flow(
         .bind(child_flow_id)
         .fetch_optional(pool)
         .await
-        .map_err(|e| ApiError::Database(e.to_string()))?,
-    };
-    // 候选行必须携带 parent 上下文（无 parent 的执行行 = 顶层流程，无父流程可续推）
-    let Some((exec_row_id, Some(parent))) = parent_row else {
+        .map_err(|e| ApiError::Database(e.to_string())),
+    }
+}
+
+/// A4：子流程终局回调续链（resume_parent_flow）——子流程执行行 meta.parent
+/// 记录父流程/节点/发起人/实体；子流程 end 物化后以父上下文续推父流程
+/// （process_node_advancement），实现 wait=true 的同步等待语义。
+/// D3（fix-approval-engine-gap-closure）：候选限定未 ended 行并按执行域实体
+/// 匹配（同模板多实体并发 wait 不再误配）；续推前先标 ended（同请求栈防重入）；
+/// trigger/initiator 兜底系统身份。
+/// 定位判据单源 = [`find_wait_parent_exec_row`]（统一 resume 入口共用）。
+pub(crate) async fn resume_parent_flow(
+    pool: &PgPool,
+    child_flow_id: i64,
+    entity: Option<&(String, i64)>,
+    bus: Option<&Arc<dyn DomainEventBus>>,
+) -> Result<(), ApiError> {
+    let Some((exec_row_id, Some(parent))) =
+        find_wait_parent_exec_row(pool, child_flow_id, entity).await?
+    else {
         return Ok(());
     };
     let (p_flow, p_node, p_initiator, p_entity) = (
@@ -2426,22 +3464,93 @@ async fn materialize_end_statement(
     Ok(())
 }
 
+/// delay 节点 run 相辅助：读 timeline.delay_seconds（publish 校验保证存在）
+/// 并经协议落 TimerFired job 记录（配置缺失 = 数据面漂移，fail-loud）。
+async fn delay_node_run(
+    pool: &PgPool,
+    flow_id: i64,
+    template_node_id: i64,
+    gate_operation_id: i64,
+) -> Result<(), ApiError> {
+    let seconds: Option<String> = sqlx::query_scalar::<_, Option<String>>(
+        r#"SELECT ea.timeline->>'delay_seconds' FROM isahl."zc_id_even-approve" ea
+           JOIN isahl.zc_id_operation_rr_event oe ON oe.ref_right = ea.id AND oe.deleted_at IS NULL
+           WHERE oe.ref_left = $1 AND ea.deleted_at IS NULL
+           ORDER BY oe.created_at LIMIT 1"#,
+    )
+    .bind(template_node_id)
+    .fetch_optional(pool)
+    .await
+    .map_err(|e| ApiError::Database(e.to_string()))?
+    .flatten();
+    let Some(raw) = seconds else {
+        return Err(ApiError::Database(format!(
+            "delay 节点 {} (flow {}) 缺 delay_seconds（发布校验应已拦截——数据面漂移）",
+            template_node_id, flow_id
+        )));
+    };
+    let delay_seconds: i64 = raw
+        .trim()
+        .parse()
+        .map_err(|e| ApiError::Database(format!("delay_seconds '{raw}' 非整数: {e}")))?;
+    crate::resume::delay_node_suspend(
+        pool,
+        gate_operation_id,
+        flow_id,
+        template_node_id,
+        delay_seconds,
+    )
+    .await
+}
+
 /// 从模板节点读取 next-ops，继续推进所有自动节点
 /// 使用栈（非递归）+ 深度限制（防循环）
 /// actx.prev_instance：链指针透传——自动节点链下游的人工实例
 /// fk_previous 仍指向真正的源审批实例，撤回级联链不被自动节点跳断。
-async fn process_node_advancement(
+pub(crate) async fn process_node_advancement(
+    pool: &PgPool,
+    flow_id: i64,
+    start_node_id: i64,
+    actx: &AdvanceCtx<'_>,
+    created: Option<&mut Vec<i64>>,
+) -> Result<(), ApiError> {
+    process_node_advancement_with(
+        pool,
+        flow_id,
+        start_node_id,
+        actx,
+        created,
+        &serde_json::Map::new(),
+        &serde_json::Map::new(),
+    )
+    .await
+}
+
+/// 同 [`process_node_advancement`]，并注入额外表达式上下文（操作输出别名）
+/// 与链内上游输出（`from=output` 绑定解析面）。
+async fn process_node_advancement_with(
     pool: &PgPool,
     flow_id: i64,
     start_node_id: i64,
     actx: &AdvanceCtx<'_>,
     mut created: Option<&mut Vec<i64>>,
+    extra_ctx: &serde_json::Map<String, serde_json::Value>,
+    extra_outputs: &serde_json::Map<String, serde_json::Value>,
 ) -> Result<(), ApiError> {
-    let mut stack: Vec<(i64, u32)> = vec![(start_node_id, 0)];
+    // 栈项携带**分支局部**表达式上下文：兄弟分支互不可见（P2-7 祖先可见、兄弟不可见）
+    type BranchCtx = serde_json::Map<String, serde_json::Value>;
+    let mut stack: Vec<(i64, u32, Option<BranchCtx>)> = vec![(start_node_id, 0, None)];
     const MAX_DEPTH: u32 = 50;
-    let ctx = build_expr_ctx(pool, actx.entity.as_ref(), start_node_id).await;
+    let mut ctx_base = build_expr_ctx(pool, actx.entity.as_ref(), start_node_id).await;
+    // 操作输出别名（上游结果 → 下游选边/绑定可见）
+    for (key, value) in extra_ctx {
+        ctx_base.insert(key.clone(), value.clone());
+    }
+    // 链内操作输出（图内节点 id 键）——跨连续 operation 节点传递
+    let mut outputs = extra_outputs.clone();
 
-    while let Some((current, depth)) = stack.pop() {
+    while let Some((current, depth, branch_ctx)) = stack.pop() {
+        let ctx = branch_ctx.unwrap_or_else(|| ctx_base.clone());
         if depth >= MAX_DEPTH {
             common::telemetry::warn!(
                 "process_node_advancement: max depth reached at node {}",
@@ -2478,6 +3587,8 @@ async fn process_node_advancement(
         }
 
         for target_id in targets {
+            // P2-2：兄弟目标各自持有进入本次执行的父上下文克隆（父不可变）
+            let mut branch_ctx = ctx.clone();
             let node_info = sqlx::query_as::<_, (String, String)>(NODE_INFO_SQL)
                 .bind(flow_id)
                 .bind(target_id)
@@ -2499,11 +3610,54 @@ async fn process_node_advancement(
                         v.extend(ids);
                     }
                 }
+                // delay（run/resume 协议）：建 gate 行 + 落 TimerFired job 记录后停驻，
+                // MUST NOT 入栈推进后继（到期经统一 resume 入口扇出）
+                "delay" => {
+                    let gate_id =
+                        create_gate_operation(pool, target_id, flow_id, &node_label, actx.trigger)
+                            .await?;
+                    delay_node_run(pool, flow_id, target_id, gate_id).await?;
+                }
+                // 契约驱动操作节点：执行完成把输出别名并入选边上下文后继续遍历；
+                // 挂起（需确认/事件）则不推进。
+                crate::operation_contract::OPERATION_NODE_TYPE => {
+                    let (graph_node_id, outcome) = run_operation_node(
+                        pool,
+                        flow_id,
+                        target_id,
+                        &node_label,
+                        actx,
+                        &outputs,
+                        &crate::operation_dispatch::host_operation_policy(),
+                        crate::operation_dispatch::OperationConfirmationGrant::None,
+                    )
+                    .await?;
+                    if let crate::operation_dispatch::OperationDispatchOutcome::Completed {
+                        output,
+                        bindings,
+                        ..
+                    } = outcome
+                    {
+                        // 路径作用域别名（`<节点 id>.<别名>`）写入**分支局部**上下文
+                        for (key, value) in bindings {
+                            branch_ctx.insert(
+                                crate::operation_dispatch::scoped_alias_key(&graph_node_id, &key),
+                                value,
+                            );
+                        }
+                        crate::operation_dispatch::accumulate_chain_output(
+                            &mut outputs,
+                            &graph_node_id,
+                            &output,
+                        );
+                        stack.push((target_id, depth + 1, Some(branch_ctx)));
+                    }
+                }
                 _ => {
                     let _ =
                         create_gate_operation(pool, target_id, flow_id, &node_label, actx.trigger)
                             .await?;
-                    stack.push((target_id, depth + 1));
+                    stack.push((target_id, depth + 1, Some(branch_ctx)));
                 }
             }
         }
@@ -2726,6 +3880,7 @@ pub(crate) async fn materialize_flow_execution(
     };
     // 静态 match 分发（7 张已知流程叶表）：SQL 在编译期固化（表名字面量），
     // 运行期零表名拼接；未知分支 fail-visible（不回落）
+    let unknown_branch_msg = |other: &str| format!("未知流程叶表分支 '{other}'——不可物化执行行");
     let insert_sql: &'static str = match branch.as_str() {
         "zc_id_proc-approve" => EXEC_INSERT_APPROVE,
         "zc_id_proc-cicd" => EXEC_INSERT_CICD,
@@ -2737,11 +3892,11 @@ pub(crate) async fn materialize_flow_execution(
         other => {
             return Err(ApiError::Validation {
                 field: "branch".into(),
-                message: format!("未知流程叶表分支 '{other}'——不可物化执行行"),
+                message: unknown_branch_msg(other),
             });
         }
     };
-    let exec_id: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(insert_sql))
+    let exec_id: i64 = sqlx::query_scalar(insert_sql)
         .bind(exemplar_id)
         .bind(exec_fn_id)
         .bind(dk_scene)
@@ -2749,7 +3904,7 @@ pub(crate) async fn materialize_flow_execution(
         .bind(user_id)
         .bind(summary)
         .bind(&notice)
-        // 静态 SQL（表名编译期常量），AssertSqlSafe 声明已审计
+        // 静态 SQL（表名编译期常量，`&'static str` ⇒ 天然免逃逸）
         .fetch_one(pool)
         .await
         .map_err(|e| ApiError::Database(e.to_string()))?;

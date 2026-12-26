@@ -48,22 +48,26 @@ pub struct SubjectIdentityRow {
 /// 旧实现静默回退 zc_id_subj-group：传 zc_id_orga-legal 等中间层名会被错分类为
 /// 「组」且无任何报错，属违规源头级缺陷，已废除。
 /// 主体叶表映射项：叶表名 + 该表的静态 INSERT（同一 match 产出，杜绝两份白名单漂移）
-struct SubjectLeaf {
+pub struct SubjectLeaf {
     /// 形如 `"isahl"."zc_id_empl-natural"`（引号已含）
-    table: &'static str,
+    pub table: &'static str,
+    /// 坐标/类列绑定实体（`coords_for_entity`）；`None` = 该叶表无坐标声明
+    pub entity: Option<&'static str>,
     /// 编译期常量 INSERT（`concat!` 拼字面量，无 `format!` 插值）
-    insert_sql: &'static str,
+    pub insert_sql: &'static str,
 }
 
-/// 叶表字面量 → `SubjectLeaf`（SQL 形状单点定义；表名为白名单字面量）
+/// 叶表字面量 + 坐标实体 → `SubjectLeaf`（SQL 形状单点定义；表名为白名单字面量）。
+/// INSERT 恒带 `dk_*`/`_f_`/`_t_` 参数位（$5..$9）：无声明实体绑 NULL（规则 A 不判）。
 macro_rules! leaf {
-    ($t:literal) => {
+    ($t:literal, $e:expr) => {
         SubjectLeaf {
             table: $t,
+            entity: $e,
             insert_sql: concat!(
                 r#"INSERT INTO "#,
                 $t,
-                r#" (id, notice, code, comments, created_by_id) VALUES (isahl.gen_next_zuid(), $1, $2, $3, $4) RETURNING id"#
+                r#" (id, notice, code, comments, created_by_id, dk_scene, dk_factor, dk_function, _f_, _t_) VALUES (isahl.gen_next_zuid(), $1, $2, $3, $4, $5, $6, $7, $8, $9) RETURNING id"#
             ),
         }
     };
@@ -77,33 +81,64 @@ fn subject_leaf(kind: &str) -> Option<SubjectLeaf> {
     Some(match kind {
         // 叶表名直通（白名单字面量；create 时还会再校验叶表 ∈ subjects 继承链）
         "zc_id_orga-non-banking-legal" | "legal" | "法人" | "non-banking" | "非银行法人" => {
-            leaf!("\"isahl\".\"zc_id_orga-non-banking-legal\"")
+            leaf!(
+                "\"isahl\".\"zc_id_orga-non-banking-legal\"",
+                Some("NonBankingLegal")
+            )
         }
         "zc_id_bank-commercial" | "commercial-bank" | "商业银行" => {
-            leaf!("\"isahl\".\"zc_id_bank-commercial\"")
+            leaf!(
+                "\"isahl\".\"zc_id_bank-commercial\"",
+                Some("CommercialBank")
+            )
         }
         "zc_id_bank-central" | "central-bank" | "中央银行" => {
-            leaf!("\"isahl\".\"zc_id_bank-central\"")
+            leaf!("\"isahl\".\"zc_id_bank-central\"", Some("CentralBank"))
         }
-        "zc_id_empl-natural" | "natural" | "自然人" | "employee" | "雇员" => {
-            leaf!("\"isahl\".\"zc_id_empl-natural\"")
+        "zc_id_empl-natural" | "natural" | "自然人" => {
+            leaf!("\"isahl\".\"zc_id_empl-natural\"", Some("NaturalPerson"))
         }
-        "zc_id_empl-agent" | "agent" | "智能体" => leaf!("\"isahl\".\"zc_id_empl-agent\""),
-        "zc_id_subj-group" | "group" | "组" => leaf!("\"isahl\".\"zc_id_subj-group\""),
+        // 分类映射正本（SUBJECT_CATEGORY_TABLES）：雇员 → zc_id_subj-employee
+        "zc_id_subj-employee" | "employee" | "雇员" => {
+            leaf!("\"isahl\".\"zc_id_subj-employee\"", Some("SubjectEmployee"))
+        }
+        "zc_id_empl-agent" | "agent" | "智能体" => {
+            leaf!("\"isahl\".\"zc_id_empl-agent\"", Some("EmploymentAgent"))
+        }
+        "zc_id_subj-group" | "group" | "组" => {
+            leaf!("\"isahl\".\"zc_id_subj-group\"", Some("SubjectGroup"))
+        }
         "zc_id_orga-department" | "department" | "部门" => {
-            leaf!("\"isahl\".\"zc_id_orga-department\"")
+            leaf!("\"isahl\".\"zc_id_orga-department\"", Some("Department"))
         }
-        "zc_id_subj-country" | "country" | "国家" => leaf!("\"isahl\".\"zc_id_subj-country\""),
+        "zc_id_subj-country" | "country" | "国家" => {
+            leaf!("\"isahl\".\"zc_id_subj-country\"", Some("SubjectCountry"))
+        }
         "zc_id_subj-supranational" | "supranational" | "超国家" => {
-            leaf!("\"isahl\".\"zc_id_subj-supranational\"")
+            leaf!(
+                "\"isahl\".\"zc_id_subj-supranational\"",
+                Some("SubjectSupranational")
+            )
         }
-        "zc_id_subj-hierarchy" => leaf!("\"isahl\".\"zc_id_subj-hierarchy\""),
-        "zc_id_subj-position" => leaf!("\"isahl\".\"zc_id_subj-position\""),
-        "zc_id_subj-sovereign" => leaf!("\"isahl\".\"zc_id_subj-sovereign\""),
-        "zc_id_subj-ministry" => leaf!("\"isahl\".\"zc_id_subj-ministry\""),
-        "zc_id_subj-bank" => leaf!("\"isahl\".\"zc_id_subj-bank\""),
+        "zc_id_subj-hierarchy" => leaf!("\"isahl\".\"zc_id_subj-hierarchy\"", None),
+        "zc_id_subj-position" => leaf!("\"isahl\".\"zc_id_subj-position\"", Some("Position")),
+        "zc_id_subj-sovereign" => {
+            leaf!(
+                "\"isahl\".\"zc_id_subj-sovereign\"",
+                Some("SubjectSovereign")
+            )
+        }
+        "zc_id_subj-ministry" => {
+            leaf!("\"isahl\".\"zc_id_subj-ministry\"", Some("SubjectMinistry"))
+        }
+        "zc_id_subj-bank" => leaf!("\"isahl\".\"zc_id_subj-bank\"", Some("SubjectBank")),
         _ => return None,
     })
+}
+
+/// 主体类型 → 叶表规格（表名 + 坐标实体 + 静态 INSERT）
+pub fn subject_leaf_spec(kind: &str) -> Option<SubjectLeaf> {
+    subject_leaf(kind)
 }
 
 /// 主体类型 → 叶表名（调用方仅需表名时用）
@@ -166,11 +201,9 @@ pub struct NaturalPerson {
     pub fk_user: Option<i64>,
     #[serde(with = "common::serde_zuid::opt", default)]
     pub ck_category: Option<i64>,
-    #[serde(with = "common::serde_zuid::opt", default)]
-    pub sk_unit: Option<i64>,
     #[sqlx(default)]
     #[serde(rename = "_refs")]
-    pub _refs: Option<Value>,
+    pub _refs: Option<crud::RefsJson>,
     pub created_at: DateTime<Utc>,
     pub updated_at: Option<DateTime<Utc>>,
     pub deleted_at: Option<DateTime<Utc>>,
@@ -186,7 +219,7 @@ impl AliothDbEntity for NaturalPerson {
         "\"isahl\".\"zc_id_empl-natural\""
     }
     const SELECT_FIELDS: &'static str =
-        "id, code, notice, o_number, comments, fk_user, ck_category, sk_unit, created_at, updated_at, deleted_at";
+        "id, code, notice, o_number, comments, fk_user, ck_category, created_at, updated_at, deleted_at";
     const ENTITY_NAME: &'static str = "natural-person";
     const SOFT_DELETE: bool = true;
     const HAS_AUDIT: bool = false;
@@ -213,16 +246,6 @@ impl HasReferenceJoins for NaturalPerson {
                     target_key: "id",
                 },
                 target_table: r#"isahl."zc_id_category""#,
-                display_fields: &["notice"],
-            },
-            ReferenceJoin {
-                name: "sk_unit",
-                card: Card::ToOne,
-                kind: JoinKind::Forward {
-                    local_fk: "sk_unit",
-                    target_key: "id",
-                },
-                target_table: r#"isahl."zc_id_unit""#,
                 display_fields: &["notice"],
             },
             // 雇佣组织桥（zc_id_subj-org_rr_employee：ref_left=组织, ref_right=自然人）
@@ -253,8 +276,6 @@ pub struct CreateNaturalPersonRequest {
     pub fk_user: Option<i64>,
     #[serde(with = "common::serde_zuid::opt", default)]
     pub ck_category: Option<i64>,
-    #[serde(with = "common::serde_zuid::opt", default)]
-    pub sk_unit: Option<i64>,
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct UpdateNaturalPersonRequest {
@@ -266,8 +287,6 @@ pub struct UpdateNaturalPersonRequest {
     pub fk_user: Option<i64>,
     #[serde(with = "common::serde_zuid::opt", default)]
     pub ck_category: Option<i64>,
-    #[serde(with = "common::serde_zuid::opt", default)]
-    pub sk_unit: Option<i64>,
 }
 
 impl HasReferenceJoins for Identity {
@@ -457,7 +476,7 @@ pub struct Vehicle {
     #[serde(with = "common::serde_zuid::opt", default)]
     pub ck_r_type: Option<i64>,
     #[sqlx(default)]
-    pub _refs: Option<Value>,
+    pub _refs: Option<crud::RefsJson>,
     pub created_at: DateTime<Utc>,
     pub updated_at: Option<DateTime<Utc>>,
     pub deleted_at: Option<DateTime<Utc>>,
@@ -631,7 +650,7 @@ pub struct TrafficLine {
     #[serde(with = "common::serde_zuid::opt", default)]
     pub qk_path: Option<i64>,
     #[sqlx(default)]
-    pub _refs: Option<Value>,
+    pub _refs: Option<crud::RefsJson>,
     pub created_at: DateTime<Utc>,
     pub updated_at: Option<DateTime<Utc>>,
     pub deleted_at: Option<DateTime<Utc>>,
@@ -741,7 +760,7 @@ pub struct FreightProduct {
     #[sqlx(rename = "_t_")]
     pub t_type: Option<String>,
     #[sqlx(default)]
-    pub _refs: Option<Value>,
+    pub _refs: Option<crud::RefsJson>,
     pub created_at: DateTime<Utc>,
     pub updated_at: Option<DateTime<Utc>>,
     pub deleted_at: Option<DateTime<Utc>>,
@@ -835,7 +854,7 @@ pub struct TransportTracking {
     #[serde(with = "common::serde_zuid::opt", default)]
     pub ck_cate_biz: Option<i64>,
     #[sqlx(default)]
-    pub _refs: Option<Value>,
+    pub _refs: Option<crud::RefsJson>,
     pub created_at: DateTime<Utc>,
     pub updated_at: Option<DateTime<Utc>>,
     pub deleted_at: Option<DateTime<Utc>>,
@@ -1013,7 +1032,7 @@ pub struct TradeOrder {
     #[serde(with = "common::serde_zuid::opt", default)]
     pub sk_currency: Option<i64>,
     #[sqlx(default)]
-    pub _refs: Option<Value>,
+    pub _refs: Option<crud::RefsJson>,
     pub created_at: DateTime<Utc>,
     pub updated_at: Option<DateTime<Utc>>,
     pub deleted_at: Option<DateTime<Utc>>,
@@ -1232,8 +1251,34 @@ pub struct BillCheck {
     pub qk_tax: Option<i64>,
     #[serde(with = "common::serde_zuid::opt", default)]
     pub sk_currency: Option<i64>,
+    // 只读金额/比例列（change `consume-model-relations-in-erp-read-paths` batch2 对齐面；
+    // 物理列在 `zc_id_bill-check`，写径不含 ⇒ 恒由 SELECT 透出）
     #[sqlx(default)]
-    pub _refs: Option<Value>,
+    #[serde(default)]
+    pub qk_detail_amount: Option<i64>, // id-json-ok 金额列（只读透出）——qk_ 前缀在本表非引用列
+    #[sqlx(default)]
+    #[serde(default)]
+    pub qk_detail_tax_amount: Option<i64>, // id-json-ok 税额列（只读透出）——qk_ 前缀在本表非引用列
+    #[sqlx(default)]
+    #[serde(default)]
+    pub qk_discount_amount: Option<i64>, // id-json-ok 折扣金额列（只读透出）——qk_ 前缀在本表非引用列
+    #[sqlx(default)]
+    #[serde(default)]
+    pub qk_discount_ratio: Option<i64>, // id-json-ok 折扣比例列（只读透出）——qk_ 前缀在本表非引用列
+    #[sqlx(default)]
+    #[serde(default)]
+    pub qk_estimate_stl: Option<i64>, // id-json-ok 预估结算列（只读透出）——qk_ 前缀在本表非引用列
+    #[sqlx(rename = "qk_acc-age", default)]
+    #[serde(default)]
+    pub qk_acc_age: Option<i64>, // id-json-ok 账龄列（只读透出）——qk_ 前缀在本表非引用列
+    #[sqlx(default)]
+    #[serde(default)]
+    pub qk_confirm_date: Option<i64>, // id-json-ok 确认日期列（只读透出）——qk_ 前缀在本表非引用列
+    #[sqlx(rename = "qk_credit-duration", default)]
+    #[serde(default)]
+    pub qk_credit_duration: Option<i64>, // id-json-ok 账期时长列（只读透出）——qk_ 前缀在本表非引用列
+    #[sqlx(default)]
+    pub _refs: Option<crud::RefsJson>,
     pub created_at: DateTime<Utc>,
     pub updated_at: Option<DateTime<Utc>>,
     pub deleted_at: Option<DateTime<Utc>>,
@@ -1248,7 +1293,8 @@ impl AliothDbEntity for BillCheck {
     fn table_name() -> &'static str {
         "\"isahl\".\"zc_id_bill-check\""
     }
-    const SELECT_FIELDS: &'static str = "id, code, notice, comments, fk_settle, fk_account, qk_amount, \"qk_write-off\", qk_tax, sk_currency, created_at, updated_at, deleted_at";
+    // 只读金额/比例列（模型已声明、物理列在；ns settlement-bill-service 契约消费——写径不含这些列）
+    const SELECT_FIELDS: &'static str = "id, code, notice, comments, fk_settle, fk_account, qk_amount, \"qk_write-off\", qk_tax, sk_currency, \"qk_detail_amount\", \"qk_detail_tax_amount\", \"qk_discount_amount\", \"qk_discount_ratio\", \"qk_estimate_stl\", \"qk_acc-age\", \"qk_confirm_date\", \"qk_credit-duration\", created_at, updated_at, deleted_at";
     const ENTITY_NAME: &'static str = "bill_check";
     const SOFT_DELETE: bool = true;
     const HAS_AUDIT: bool = false;
@@ -1258,17 +1304,17 @@ impl HasReferenceJoins for BillCheck {
     fn reference_joins() -> Vec<ReferenceJoin> {
         vec![
             ReferenceJoin {
-                name: "fk_settle",
+                name: "settle",
                 card: Card::ToOne,
                 kind: JoinKind::Forward {
                     local_fk: "fk_settle",
                     target_key: "id",
                 },
-                target_table: r#"isahl."zc_id_subjects""#,
+                target_table: r#"isahl."zc_id_stor-account""#,
                 display_fields: &["notice", "code"],
             },
             ReferenceJoin {
-                name: "fk_account",
+                name: "account",
                 card: Card::ToOne,
                 kind: JoinKind::Forward {
                     local_fk: "fk_account",
@@ -1315,6 +1361,43 @@ impl HasReferenceJoins for BillCheck {
                     target_key: "id",
                 },
                 target_table: r#"isahl."zc_id_unit-currency""#,
+                display_fields: &["notice", "code"],
+            },
+            // ── 模型面 junction 三键（meta_fields reference_config；ToMany ⇒ _refs 为数组）──
+            ReferenceJoin {
+                name: "status",
+                card: Card::ToMany,
+                kind: JoinKind::Junction {
+                    junction_table: r#"isahl."zc_id_lifecycle_r_primary-status""#,
+                    source_fk: "ref_left",
+                    target_fk: "ref_right",
+                    order_by: None,
+                },
+                target_table: r#"isahl."zc_id_status""#,
+                display_fields: &["notice", "code"],
+            },
+            ReferenceJoin {
+                name: "recipients",
+                card: Card::ToMany,
+                kind: JoinKind::Junction {
+                    junction_table: r#"isahl."zc_id_bill_rr_recipients""#,
+                    source_fk: "ref_left",
+                    target_fk: "ref_right",
+                    order_by: None,
+                },
+                target_table: r#"isahl."zc_id_subjects""#,
+                display_fields: &["notice", "code"],
+            },
+            ReferenceJoin {
+                name: "smt-voucher",
+                card: Card::ToMany,
+                kind: JoinKind::Junction {
+                    junction_table: r#"isahl."zc_id_bill-check_rr_smt-voucher""#,
+                    source_fk: "ref_left",
+                    target_fk: "ref_right",
+                    order_by: None,
+                },
+                target_table: r#"isahl."zc_id_stat-smt-voucher""#,
                 display_fields: &["notice", "code"],
             },
         ]
@@ -1388,7 +1471,7 @@ pub struct DetaBillCheck {
     #[serde(with = "common::serde_zuid::opt", default)]
     pub qk_amount: Option<i64>,
     #[sqlx(default)]
-    pub _refs: Option<Value>,
+    pub _refs: Option<crud::RefsJson>,
     pub created_at: DateTime<Utc>,
     pub updated_at: Option<DateTime<Utc>>,
     pub deleted_at: Option<DateTime<Utc>>,
@@ -1529,7 +1612,7 @@ pub struct Invoice {
     #[serde(with = "common::serde_zuid::opt", default)]
     pub qk_tax: Option<i64>,
     #[sqlx(default)]
-    pub _refs: Option<Value>,
+    pub _refs: Option<crud::RefsJson>,
     pub created_at: DateTime<Utc>,
     pub updated_at: Option<DateTime<Utc>>,
     pub deleted_at: Option<DateTime<Utc>>,
@@ -1668,7 +1751,7 @@ pub struct InvoiceDetail {
     #[serde(with = "common::serde_zuid::opt", default)]
     pub qk_tax_ratio: Option<i64>,
     #[sqlx(default)]
-    pub _refs: Option<Value>,
+    pub _refs: Option<crud::RefsJson>,
     pub created_at: DateTime<Utc>,
     pub updated_at: Option<DateTime<Utc>>,
     pub deleted_at: Option<DateTime<Utc>>,
@@ -1845,7 +1928,7 @@ pub struct Payment {
     #[serde(with = "common::serde_zuid::opt", default)]
     pub ck_cate_biz: Option<i64>,
     #[sqlx(default)]
-    pub _refs: Option<Value>,
+    pub _refs: Option<crud::RefsJson>,
     pub created_at: DateTime<Utc>,
     pub updated_at: Option<DateTime<Utc>>,
     pub deleted_at: Option<DateTime<Utc>>,
@@ -2204,7 +2287,7 @@ pub struct Fence {
     pub updated_at: Option<DateTime<Utc>>,
     pub deleted_at: Option<DateTime<Utc>>,
     #[sqlx(default)]
-    pub _refs: Option<Value>,
+    pub _refs: Option<crud::RefsJson>,
 }
 
 impl Identifiable for Fence {
@@ -2313,7 +2396,7 @@ pub struct Seal {
     #[sqlx(default)]
     pub waybill_no: Option<String>,
     #[sqlx(default)]
-    pub _refs: Option<Value>,
+    pub _refs: Option<crud::RefsJson>,
 }
 
 impl Identifiable for Seal {
@@ -2423,7 +2506,7 @@ pub struct TransitRoute {
     pub updated_at: Option<DateTime<Utc>>,
     pub deleted_at: Option<DateTime<Utc>>,
     #[sqlx(default)]
-    pub _refs: Option<Value>,
+    pub _refs: Option<crud::RefsJson>,
 }
 
 impl Identifiable for TransitRoute {
@@ -2515,7 +2598,7 @@ pub struct InventorySales {
     #[serde(with = "common::serde_zuid::opt", default)]
     pub sk_unit: Option<i64>,
     #[sqlx(default)]
-    pub _refs: Option<Value>,
+    pub _refs: Option<crud::RefsJson>,
     pub created_at: DateTime<Utc>,
     pub updated_at: Option<DateTime<Utc>>,
     pub deleted_at: Option<DateTime<Utc>>,
@@ -2642,7 +2725,7 @@ pub struct PricingAgreement {
     #[serde(with = "common::serde_zuid::opt", default)]
     pub tpl_id: Option<i64>,
     #[sqlx(default)]
-    pub _refs: Option<Value>,
+    pub _refs: Option<crud::RefsJson>,
     pub created_at: DateTime<Utc>,
     pub updated_at: Option<DateTime<Utc>>,
     pub deleted_at: Option<DateTime<Utc>>,
@@ -2723,10 +2806,14 @@ pub struct Contract {
     #[serde(skip)]
     pub deleted_at: Option<DateTime<Utc>>,
     #[sqlx(default)]
-    pub _refs: Option<Value>,
+    pub _refs: Option<crud::RefsJson>,
     // ── Computed fields（非 DB 列，repository 填充）──
     #[sqlx(default)]
     pub amount: Option<f64>,
+    /// 合同单价（元/吨；明细行标量优先，缺失回填产品行 qk_price）
+    #[sqlx(default)]
+    #[serde(rename = "unitPrice")]
+    pub unit_price: Option<f64>,
     #[sqlx(default)]
     #[serde(rename = "partyA")]
     pub party_a: Option<String>,
@@ -2818,7 +2905,7 @@ macro_rules! subject_leaf_models {
             pub comments: Option<String>,
             #[sqlx(default)]
             #[serde(rename = "_refs")]
-            pub _refs: Option<Value>,
+            pub _refs: Option<crud::RefsJson>,
             pub created_at: DateTime<Utc>,
             pub updated_at: Option<DateTime<Utc>>,
             pub deleted_at: Option<DateTime<Utc>>,

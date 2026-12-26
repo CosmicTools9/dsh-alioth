@@ -78,7 +78,8 @@ async fn requirement_crud_with_refs() {
 
     // ── get：_refs 解析名称（禁 raw ID）──
     let got = repo.get(created.id).await.expect("get").expect("exists");
-    let refs = got._refs.expect("_refs present");
+    let refs: serde_json::Value =
+        serde_json::from_str(got._refs.expect("_refs present").0.get()).expect("refs json");
     assert_eq!(
         refs.pointer("/category/notice").and_then(|v| v.as_str()),
         Some(cat_name.as_str()),
@@ -131,7 +132,8 @@ async fn requirement_crud_with_refs() {
         .expect("exists");
     assert_eq!(updated.name, "支持批量导入需求条目（修订）");
     assert_eq!(updated.category, Some(cat2_id), "类目应单值替换");
-    let refs2 = updated._refs.expect("_refs present");
+    let refs2: serde_json::Value =
+        serde_json::from_str(updated._refs.expect("_refs present").0.get()).expect("refs json");
     assert_eq!(
         refs2.pointer("/category/notice").and_then(|v| v.as_str()),
         Some(cat2_name.as_str()),

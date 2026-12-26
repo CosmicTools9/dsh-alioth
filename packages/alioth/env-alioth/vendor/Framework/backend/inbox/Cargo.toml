@@ -9,4 +9,9 @@ serde = { workspace = true }
 chrono = { workspace = true }
 common = { path = "../common" }
 crud = { path = "../crud" }
+framework-contacts = { path = "../contacts" }
 ontology-binding = { path = "../ontology-binding" }
+
+# 继承平台根 [workspace.lints.cargo]（cargo 1.100 目录 manifest 裁决，见根 Cargo.toml）。
+[lints]
+workspace = true

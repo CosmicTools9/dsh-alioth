@@ -37,6 +37,15 @@ async fn stub_columns(_state: web::Data<Arc<AtomicUsize>>) -> HttpResponse {
     HttpResponse::Ok().json(json!({ "permitted": true, "reason": "stub", "columns": ["*"] }))
 }
 
+async fn stub_evaluate(_state: web::Data<Arc<AtomicUsize>>) -> HttpResponse {
+    HttpResponse::Ok().json(json!({
+        "decision": {"permitted": true, "reason": "stub"},
+        "lists": [],
+        "list_errors": [],
+        "columns": null
+    }))
+}
+
 fn spawn_stub_pdp() -> String {
     let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind ephemeral port");
     let addr = listener.local_addr().expect("stub addr").to_string();
@@ -51,6 +60,7 @@ fn spawn_stub_pdp() -> String {
                     .route("/api/ngac/pdp/decide", web::post().to(stub_permit))
                     .route("/api/ngac/pdp/list", web::post().to(stub_permit))
                     .route("/api/ngac/pdp/columns", web::post().to(stub_columns))
+                    .route("/api/ngac/pdp/evaluate", web::post().to(stub_evaluate))
             })
             .workers(1)
             .bind(&bind_addr)

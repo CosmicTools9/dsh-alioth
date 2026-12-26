@@ -139,3 +139,71 @@ pub async fn sync_enterprise_from_employee(pool: &PgPool, user_id: i64) -> i64 {
         }
     }
 }
+
+/// 企业 UA：查/建 + 幂等指派 + 增量同步 employee 授权。
+///
+/// 失败仅 warn 不回滚——数据绑定成功即成功（增强投递不阻断主流程）。
+pub async fn ensure_enterprise_ua(pool: &PgPool, user_id: i64) {
+    let policy_class: Option<i64> =
+        sqlx::query_scalar("SELECT id FROM isahl_auth.ngac_policy_class LIMIT 1")
+            .fetch_optional(pool)
+            .await
+            .ok()
+            .flatten();
+    let Some(policy_class) = policy_class else {
+        common::telemetry::warn!("ensure_enterprise_ua: 无 policy_class，跳过");
+        return;
+    };
+    let ua_id: i64 = match sqlx::query_scalar(
+        r#"SELECT id FROM isahl_auth.ngac_user_attribute
+           WHERE o_name = 'enterprise' AND deleted_at IS NULL AND fk_policy_class = $1 LIMIT 1"#,
+    )
+    .bind(policy_class)
+    .fetch_optional(pool)
+    .await
+    {
+        Ok(Some(id)) => id,
+        _ => match sqlx::query_scalar::<_, i64>(
+            r#"INSERT INTO isahl_auth.ngac_user_attribute
+               (id, o_name, fk_policy_class, ancestor_ids, children_ids)
+               VALUES (isahl.gen_next_zuid(), 'enterprise', $1, '{}'::bigint[], '{}'::bigint[])
+               RETURNING id"#,
+        )
+        .bind(policy_class)
+        .fetch_one(pool)
+        .await
+        {
+            Ok(id) => id,
+            Err(e) => {
+                common::telemetry::warn!("ensure_enterprise_ua: 创建 enterprise UA 失败: {e}");
+                return;
+            }
+        },
+    };
+
+    // 幂等指派 user → enterprise UA（helper 经 rr 活行定位目标 UA，须先指派后调用）
+    if let Err(e) = sqlx::query(
+        r#"INSERT INTO isahl_auth.ngac_user_rr_attribute (fk_user, fk_user_attribute, o_name)
+           VALUES ($1, $2, 'enterprise')
+           ON CONFLICT (fk_user, fk_user_attribute)
+           DO UPDATE SET deleted_at = NULL, updated_at = NOW()"#,
+    )
+    .bind(user_id)
+    .bind(ua_id)
+    .execute(pool)
+    .await
+    {
+        common::telemetry::warn!("ensure_enterprise_ua: user {user_id} 指派失败: {e}");
+        return;
+    }
+
+    // 增量同步 employee 授权：绑定时刻的静态快照复制已废除——经公共 helper 把本用户
+    // employee UA 的 live association 幂等复制到 enterprise UA。此后 employee 新增授权
+    // 无需回拷：ensure_employee_ua 内置同一 helper，覆盖全部授予路径（此处仅补齐存量）。
+    let synced = sync_enterprise_from_employee(pool, user_id).await;
+    if synced > 0 {
+        common::telemetry::info!(
+            "ensure_enterprise_ua: user {user_id} enterprise UA 增量同步 {synced} 条授权"
+        );
+    }
+}

@@ -9,11 +9,76 @@
 //! 主体语义参数化：`customer_id`/运营组织解析外置（WriteContext），事务内不再按 user 解析组织。
 
 use crate::coords::{resolve_coords, WriterDk};
-use crate::mirror::{insert_order_mirror_tx, OrderMirrorInput};
-use crate::models::{CreateConsignmentInput, CreateConsignmentOutput, WriteContext};
+use crate::mirror::{insert_order_mirror_family_tx, OrderMirrorInput};
+use crate::models::{
+    CreateConsignmentInput, CreateConsignmentOutput, PartyAuthorization, PartyAuthorizationKind,
+    WriteContext,
+};
 use common::AliothError as WriterError;
 use common::AliothError;
 use sqlx::PgConnection;
+
+/// 委托主档叶表 SQL（族编译期固化；family 由入口白名单校验）
+const ORDER_INSERT_ROAD: &str = r#"INSERT INTO "isahl"."zc_id_orde-land" (id, code, notice, fk_subject, fk_object, fk_contract, comments, created_by_id, "_f_", "_t_", dk_scene, dk_factor, dk_function, ak_permit_user, ak_access_user)
+   VALUES (isahl.gen_next_zuid(), $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, ARRAY[$13]::bigint[], ARRAY[$13]::bigint[])
+   RETURNING id"#;
+const ORDER_INSERT_RAIL: &str = r#"INSERT INTO "isahl"."zc_id_orde-railway" (id, code, notice, fk_subject, fk_object, fk_contract, comments, created_by_id, "_f_", "_t_", dk_scene, dk_factor, dk_function, ak_permit_user, ak_access_user)
+   VALUES (isahl.gen_next_zuid(), $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, ARRAY[$13]::bigint[], ARRAY[$13]::bigint[])
+   RETURNING id"#;
+const REQUEST_INSERT_ROAD: &str = r#"INSERT INTO "isahl"."zc_id_prod-freight_road-request"
+   (id, code, notice, comments, "fk_subj-demand", "fk_subj-provider",
+    fk_line, qk_w_lading,
+    dk_scene, dk_factor, dk_function, qk_price, "_f_", "_t_", created_by_id,
+    ak_permit_user, fk_previous)
+   VALUES (isahl.gen_next_zuid(), $1, $2, $3::text,
+           $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, ARRAY[$14]::bigint[], $15)
+   RETURNING id"#;
+const REQUEST_INSERT_RAIL: &str = r#"INSERT INTO "isahl"."zc_id_prod-freight_rail-request"
+   (id, code, notice, comments, "fk_subj-demand", "fk_subj-provider",
+    fk_line, qk_w_lading,
+    dk_scene, dk_factor, dk_function, qk_price, "_f_", "_t_", created_by_id,
+    ak_permit_user, fk_previous)
+   VALUES (isahl.gen_next_zuid(), $1, $2, $3::text,
+           $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, ARRAY[$14]::bigint[], $15)
+   RETURNING id"#;
+const POOL_PRODUCT_ROAD: &str = r#"SELECT r.ref_left FROM "isahl"."zc_id_prod-payload_rr_stor-container" r
+   LEFT JOIN "isahl"."zc_id_prod-freight_road-sales" pp
+     ON pp.id = r.ref_left AND pp.deleted_at IS NULL
+   WHERE r.ref_right = $1 AND r.qk_p_capacity IS NOT NULL AND r.deleted_at IS NULL
+   ORDER BY CASE WHEN pp.code LIKE 'CAP-SALE-%' THEN 0
+                 WHEN pp.code LIKE 'CAP-TL-%' THEN 1
+                 WHEN pp.code LIKE 'CAP-LINE-%' THEN 2 ELSE 3 END NULLS LAST
+   LIMIT 1"#;
+const POOL_PRODUCT_RAIL: &str = r#"SELECT r.ref_left FROM "isahl"."zc_id_prod-payload_rr_stor-container" r
+   LEFT JOIN "isahl"."zc_id_prod-freight_rail-sales" pp
+     ON pp.id = r.ref_left AND pp.deleted_at IS NULL
+   WHERE r.ref_right = $1 AND r.qk_p_capacity IS NOT NULL AND r.deleted_at IS NULL
+   ORDER BY CASE WHEN pp.code LIKE 'CAP-SALE-%' THEN 0
+                 WHEN pp.code LIKE 'CAP-TL-%' THEN 1
+                 WHEN pp.code LIKE 'CAP-LINE-%' THEN 2 ELSE 3 END NULLS LAST
+   LIMIT 1"#;
+
+fn order_insert_sql(family: &str) -> &'static str {
+    if family == "rail" {
+        ORDER_INSERT_RAIL
+    } else {
+        ORDER_INSERT_ROAD
+    }
+}
+fn request_insert_sql(family: &str) -> &'static str {
+    if family == "rail" {
+        REQUEST_INSERT_RAIL
+    } else {
+        REQUEST_INSERT_ROAD
+    }
+}
+fn pool_product_sql(family: &str) -> &'static str {
+    if family == "rail" {
+        POOL_PRODUCT_RAIL
+    } else {
+        POOL_PRODUCT_ROAD
+    }
+}
 
 // ============================================
 // 凭证族「物/货」列（交易对象）——运行期探测 SQL 模板
@@ -58,32 +123,15 @@ const COM_VOUCHER_IN_INSERT_SQL: &str = r#"INSERT INTO "isahl"."zc_id_stat-com-v
 /// `stus-contract.code` 须 ∈ {active, executing}（无桥 = legacy/手工数据放行——真实写径
 /// `contract-writer::insert_contract_row_tx` 恒写 draft 桥）；③ 下单客户主体须在合同方桥
 /// （`rr_party.ref_right`，与 provider-contracts 候选过滤同口径）。失败即 400。
+///
+/// 本函数 = after-sales-writer 的复用单源，语义 MUST NOT 变；委托创建的授权执行主体
+/// 匹配（有效期/区域/批次收窄）走 `enforce_contract_party_authorization_tx`。
 pub async fn ensure_order_contract_valid_tx(
     conn: &mut sqlx::PgConnection,
     contract_id: i64,
     customer_subject_id: i64,
 ) -> Result<(), WriterError> {
-    let exists: bool = sqlx::query_scalar(
-    r#"SELECT EXISTS (SELECT 1 FROM "isahl"."zc_id_contract" WHERE id = $1 AND deleted_at IS NULL)"#,
-)
-.bind(contract_id)
-.fetch_one(&mut *conn)
-.await
-.map_err(WriterError::from_sqlx)?;
-    if !exists {
-        return Err(WriterError::BadRequest(format!(
-            "合同 {contract_id} 不存在或已删除"
-        )));
-    }
-    if let Some(st) =
-        common::status::current_status_opt(&mut *conn, contract_id, "zc_id_stus-contract").await?
-    {
-        if st != "active" && st != "executing" {
-            return Err(WriterError::BadRequest(format!(
-                "合同 {contract_id} 当前状态 {st} 不可绑单（须 active/executing）"
-            )));
-        }
-    }
+    ensure_order_contract_basics_tx(conn, contract_id).await?;
     let in_parties: bool = sqlx::query_scalar(
         r#"SELECT EXISTS (SELECT 1 FROM "isahl"."zc_id_contract_rr_party"
        WHERE ref_left = $1 AND ref_right = $2 AND deleted_at IS NULL)"#,
@@ -101,18 +149,289 @@ pub async fn ensure_order_contract_valid_tx(
     Ok(())
 }
 
+/// G3 ①②（存在 / 状态）——create_full 与 after-sales 共用；③ 合同方语义因路径而异：
+/// after-sales 走 `ensure_order_contract_valid_tx` 的 rr_party 任意角色口径；
+/// 委托创建走授权执行主体匹配（签约方直通 / PARTY-EXEC 授权 / 批次收窄）。
+pub async fn ensure_order_contract_basics_tx(
+    conn: &mut sqlx::PgConnection,
+    contract_id: i64,
+) -> Result<(), WriterError> {
+    let exists: bool = sqlx::query_scalar(
+        r#"SELECT EXISTS (SELECT 1 FROM "isahl"."zc_id_contract" WHERE id = $1 AND deleted_at IS NULL)"#,
+    )
+    .bind(contract_id)
+    .fetch_one(&mut *conn)
+    .await
+    .map_err(WriterError::from_sqlx)?;
+    if !exists {
+        return Err(WriterError::BadRequest(format!(
+            "合同 {contract_id} 不存在或已删除"
+        )));
+    }
+    if let Some(st) =
+        common::status::current_status_opt(&mut *conn, contract_id, "zc_id_stus-contract").await?
+    {
+        if st != "active" && st != "executing" {
+            return Err(WriterError::BadRequest(format!(
+                "合同 {contract_id} 当前状态 {st} 不可绑单（须 active/executing）"
+            )));
+        }
+    }
+    Ok(())
+}
+
+// ── 授权执行主体匹配（add-wz-framework-party-matching）────────────────────
+//
+// 规则（用户裁定 2026-12-18：writer 内联 / 硬阻断+意见例外 / 合同侧区域标记）：
+// - 签约方（委托绑定合同上角色非 PARTY-EXEC 的合同方行，含 NULL 角色 legacy 行）直通；
+// - 授权名单取链上**最近**一份 PARTY-EXEC 名单：批次合同有自有名单 ⇒ 只有批次名单参与
+//   （批次收窄——框架授权 S1 不延伸到只授权 S2 的批次）；批次无名单 ⇒ 回退框架名单；
+// - 名单内：有效期（qk_period segm-date，空 = 开放）→ 区域（授权行 comments `region=R`，
+//   空 = 全部区域；订单区域 = 链上最近合同的 comments `region=R` 标记）→ 区域专属优先；
+// - 未授权 / 过期 / 区域不匹配 ⇒ 硬阻断（400）+ `zc_id_deta-opinion` 主体例外记录；
+//   链上无任何 PARTY-EXEC 名单 ⇒ 保持 G3 legacy「非合同方」错误，不记例外。
+
+/// comments 结构化标记解析（与 3.5/4.4 价格快照同通道：`key=value;...` 分号段）。
+fn comments_marker(comments: Option<&str>, key: &str) -> Option<String> {
+    comments.and_then(|c| {
+        c.split(';')
+            .find_map(|part| part.strip_prefix(key).map(str::to_string))
+            .filter(|v| !v.is_empty())
+    })
+}
+
+/// 客户方行查询结果：(rel_id, contract_id, 角色 code, 有效期起, 有效期止, comments)。
+type PartyRow = (
+    i64,
+    i64,
+    Option<String>,
+    Option<chrono::DateTime<chrono::Utc>>,
+    Option<chrono::DateTime<chrono::Utc>>,
+    Option<String>,
+);
+
+/// 授权决策输入（有效期由 DB 外壳按当日预算好；区域标记已解析）。
+#[derive(Debug, Clone)]
+struct ExecRow {
+    rel_id: i64,
+    contract_id: i64,
+    region: Option<String>,
+    valid: bool,
+}
+
+#[derive(Debug, PartialEq)]
+enum PartyMatchDecision {
+    Signatory,
+    /// 链上无 PARTY-EXEC 名单 → G3 legacy「非合同方」
+    NoAuthorizationMode,
+    Matched(PartyAuthorization),
+    Rejected(&'static str),
+}
+
+fn decide_party_match(
+    chain: &[(i64, Option<String>)],
+    signatory_on_root: bool,
+    list_contract: Option<i64>,
+    customer_exec_rows: &[ExecRow],
+) -> PartyMatchDecision {
+    if signatory_on_root {
+        return PartyMatchDecision::Signatory;
+    }
+    let Some(list_id) = list_contract else {
+        return PartyMatchDecision::NoAuthorizationMode;
+    };
+    let rows: Vec<&ExecRow> = customer_exec_rows
+        .iter()
+        .filter(|r| r.contract_id == list_id)
+        .collect();
+    if rows.is_empty() {
+        return PartyMatchDecision::Rejected("未授权");
+    }
+    let valid: Vec<&&ExecRow> = rows.iter().filter(|r| r.valid).collect();
+    if valid.is_empty() {
+        return PartyMatchDecision::Rejected("授权已过期或未生效");
+    }
+    let order_region = chain
+        .iter()
+        .find_map(|(_, comments)| comments_marker(comments.as_deref(), "region="));
+    let applicable: Vec<&&&ExecRow> = valid
+        .iter()
+        .filter(|r| r.region.is_none() || r.region == order_region)
+        .collect();
+    if applicable.is_empty() {
+        return PartyMatchDecision::Rejected("授权区域与合同区域不匹配");
+    }
+    // 区域专属优先于全区域；同优先级按授权行 id 确定性取首（不猜测主体——主体已显式）。
+    let chosen = applicable
+        .iter()
+        .min_by_key(|r| (usize::from(r.region.is_none()), r.rel_id))
+        .expect("applicable 非空");
+    let kind = if list_id == chain[0].0 && chain.len() > 1 {
+        PartyAuthorizationKind::Batch
+    } else {
+        PartyAuthorizationKind::Framework
+    };
+    PartyMatchDecision::Matched(PartyAuthorization {
+        authorization_id: chosen.rel_id,
+        source_contract_id: list_id,
+        kind,
+    })
+}
+
+/// 委托创建的授权执行主体匹配（create_full Step 0b 的唯一调用点；规则见上）。
+/// 返回授权来源供快照回写；签约方直通 = None。
+pub async fn enforce_contract_party_authorization_tx(
+    conn: &mut PgConnection,
+    ctx: &WriteContext,
+    contract_id: i64,
+) -> Result<Option<PartyAuthorization>, WriterError> {
+    // 合同链：绑定合同（depth 0）+ 经 rr_agreement code='batch' 上溯框架（环防护 + 深度上限）
+    let chain: Vec<(i64, Option<String>)> = sqlx::query_as(
+        r#"WITH RECURSIVE up AS (
+             SELECT c.id, 0 AS depth, c.comments, ARRAY[c.id] AS path, false AS is_cycle
+             FROM "isahl"."zc_id_contract" c WHERE c.id = $1 AND c.deleted_at IS NULL
+             UNION ALL
+             SELECT p.id, up.depth + 1, p.comments, up.path || p.id, p.id = ANY(up.path)
+             FROM "isahl"."zc_id_contract_rr_agreement" a
+             JOIN "isahl"."zc_id_contract" p ON p.id = a.ref_left AND p.deleted_at IS NULL
+             JOIN up ON a.ref_right = up.id
+             WHERE a.deleted_at IS NULL AND a.code = 'batch'
+               AND up.depth < 8 AND NOT up.is_cycle
+           )
+           SELECT id, comments FROM up WHERE NOT is_cycle ORDER BY depth"#,
+    )
+    .bind(contract_id)
+    .fetch_all(&mut *conn)
+    .await
+    .map_err(WriterError::from_sqlx)?;
+    let chain_ids: Vec<i64> = chain.iter().map(|(id, _)| *id).collect();
+
+    // 委托方在链上的全部合同方行（LEFT JOIN 角色字典——NULL 角色 = legacy 签约方行）
+    let party_rows: Vec<PartyRow> = sqlx::query_as(
+        r#"SELECT rp.id, rp.ref_left, cr.code, sd.date_st, sd.date_ed, rp.comments
+           FROM "isahl"."zc_id_contract_rr_party" rp
+           LEFT JOIN "isahl"."zc_id_cate-contact_role" cr ON cr.id = rp.ck_contract_role AND cr.deleted_at IS NULL
+           LEFT JOIN "isahl"."zc_id_segm-date" sd ON sd.id = rp.qk_period AND sd.deleted_at IS NULL
+           WHERE rp.ref_left = ANY($1) AND rp.ref_right = $2 AND rp.deleted_at IS NULL"#,
+    )
+    .bind(&chain_ids)
+    .bind(ctx.customer_subject_id)
+    .fetch_all(&mut *conn)
+    .await
+    .map_err(WriterError::from_sqlx)?;
+
+    // 链上各合同的 PARTY-EXEC 名单规模（判定授权模式 + 批次收窄的名单选择）
+    let list_rows: Vec<(i64,)> = sqlx::query_as(
+        r#"SELECT rp.ref_left
+           FROM "isahl"."zc_id_contract_rr_party" rp
+           JOIN "isahl"."zc_id_cate-contact_role" cr
+             ON cr.id = rp.ck_contract_role AND cr.code = 'PARTY-EXEC' AND cr.deleted_at IS NULL
+           WHERE rp.ref_left = ANY($1) AND rp.deleted_at IS NULL
+           GROUP BY rp.ref_left"#,
+    )
+    .bind(&chain_ids)
+    .fetch_all(&mut *conn)
+    .await
+    .map_err(WriterError::from_sqlx)?;
+    let list_contract = chain
+        .iter()
+        .map(|(id, _)| *id)
+        .find(|id| list_rows.iter().any(|(c,)| c == id));
+
+    let root_id = chain.first().map(|(id, _)| *id).unwrap_or(contract_id);
+    let signatory_on_root = party_rows.iter().any(|(_, ref_left, role, ..)| {
+        *ref_left == root_id && role.as_deref() != Some("PARTY-EXEC")
+    });
+    let today = chrono::Utc::now().date_naive();
+    let exec_rows: Vec<ExecRow> = party_rows
+        .iter()
+        .filter(|(_, _, role, ..)| role.as_deref() == Some("PARTY-EXEC"))
+        .map(|(rel_id, ref_left, _, st, ed, comments)| ExecRow {
+            rel_id: *rel_id,
+            contract_id: *ref_left,
+            region: comments_marker(comments.as_deref(), "region="),
+            valid: st.map(|d| d.date_naive() <= today).unwrap_or(true)
+                && ed.map(|d| d.date_naive() >= today).unwrap_or(true),
+        })
+        .collect();
+
+    match decide_party_match(&chain, signatory_on_root, list_contract, &exec_rows) {
+        PartyMatchDecision::Signatory => Ok(None),
+        PartyMatchDecision::NoAuthorizationMode => Err(WriterError::BadRequest(format!(
+            "下单客户主体 {} 非合同 {contract_id} 的合同方",
+            ctx.customer_subject_id
+        ))),
+        PartyMatchDecision::Matched(auth) => Ok(Some(auth)),
+        PartyMatchDecision::Rejected(reason) => {
+            // 硬阻断 + 主体例外记录（意见设施复用 transition.rs 同构写法；同事务回滚即撤销）
+            let (dk_scene, dk_factor, dk_function) =
+                ontology_binding::resolve_conn(conn, ("JC", "FTA", "↓_NC")).await?;
+            let notice = format!(
+                "主体例外：合同 {contract_id} / 主体 {} — {reason}",
+                ctx.customer_subject_id
+            );
+            let opinion = serde_json::json!({
+                "kind": "party-authorization",
+                "contractId": contract_id.to_string(),
+                "subjectId": ctx.customer_subject_id.to_string(),
+                "reason": reason,
+                "date": today.to_string(),
+            })
+            .to_string();
+            sqlx::query(
+                "INSERT INTO \"isahl\".\"zc_id_deta-opinion\" \
+                 (notice, opinion, fk_list, fk_biller, created_at, created_by_id, \
+                  dk_scene, dk_factor, dk_function) \
+                 VALUES ($1, $2, $3, $4, NOW(), $4, $5, $6, $7)",
+            )
+            .bind(notice)
+            .bind(opinion)
+            .bind(contract_id)
+            .bind(ctx.actor_user_id)
+            .bind(dk_scene)
+            .bind(dk_factor)
+            .bind(dk_function)
+            .execute(&mut *conn)
+            .await
+            .map_err(WriterError::from_sqlx)?;
+            Err(WriterError::BadRequest(format!(
+                "主体 {} 未通过合同 {contract_id} 授权执行主体匹配：{reason}",
+                ctx.customer_subject_id
+            )))
+        }
+    }
+}
+
+/// 同一客户主体串行化“风险/授信校验 + 委托创建”（跨平台/门户共用同一锁键）。
+///
+/// 必须在委托创建事务内调用：`pg_advisory_xact_lock` 随事务提交/回滚释放。
+/// 锁内调用方负责重新读取授信/负面清单，避免并发请求在读与写之间互相穿透。
+pub async fn lock_customer_create(
+    conn: &mut PgConnection,
+    customer_subject_id: i64,
+) -> Result<(), sqlx::Error> {
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))")
+        .bind(format!("consignment-create:{customer_subject_id}"))
+        .execute(&mut *conn)
+        .await?;
+    Ok(())
+}
+
 /// 创建正式委托（单事务内全链写入；调用方管理 commit/rollback）。
 /// 行为与迁移前 dispatch `create_consignment_inner` 逐表一致（含坐标 "GC"/"FJA"/"↓_BE"、
 /// voucher 守卫原语、NOT EXISTS/ON CONFLICT 幂等、comments 人类可读摘要、重量 ROUND 取整）。
 pub async fn create_full(
-    conn: &mut sqlx::PgConnection,
+    conn: &mut PgConnection,
     ctx: &WriteContext,
     req: &CreateConsignmentInput,
 ) -> Result<CreateConsignmentOutput, WriterError> {
+    // 族（运输方式）：决定委托 / 产品 / 镜像订单叶表。边界已白名单校验；未知值按公路兜底。
+    let family = req.family.as_str();
+
     // ── Step 0: 校验货描标签全部有效 ──
     if !req.goods_tag_ids.is_empty() {
         let valid_count: (i64,) = sqlx::query_as(
-            r#"SELECT COUNT(*) FROM "isahl"."zc_id_cons-goods-tags"
+            r#"SELECT COUNT(*) FROM "isahl"."zc_id_tags-retail-description"
                WHERE id = ANY($1) AND deleted_at IS NULL"#,
         )
         .bind(&req.goods_tag_ids)
@@ -131,10 +450,16 @@ pub async fn create_full(
         }
     }
 
-    // ── Step 0b: 合同前置校验（fix-wz-contract-order-product-chain G3）──
-    // 前端候选过滤（provider-contracts）不是服务端守卫：存在性/状态/合同方在此断言。
+    // ── Step 0b: 合同前置校验（fix-wz-contract-order-product-chain G3 +
+    // add-wz-framework-party-matching 授权执行主体匹配）──
+    // 前端候选过滤（provider-contracts）不是服务端守卫：存在性/状态在此断言；
+    // 合同方语义 = 签约方直通或 PARTY-EXEC 授权匹配（有效期/区域/批次收窄），
+    // 未授权/过期/区域不匹配硬阻断并落主体例外记录。
+    let mut party_authorization = None;
     if let Some(contract_id) = req.contract_id {
-        ensure_order_contract_valid_tx(conn, contract_id, ctx.customer_subject_id).await?;
+        ensure_order_contract_basics_tx(conn, contract_id).await?;
+        party_authorization =
+            enforce_contract_party_authorization_tx(conn, ctx, contract_id).await?;
     }
 
     // ── Step 0c: 承运商引用守卫 ──
@@ -171,7 +496,7 @@ pub async fn create_full(
     // （取整会篡改委托货量，并与同一标量 notice 的原文自相矛盾）；金额按分保留两位。
     let weight_scale_id: i64 = sqlx::query_scalar(
         r#"INSERT INTO "isahl"."zc_id_scal-weight" (id, code, notice, mark, created_by_id)
-           VALUES (isahl.gen_next_uid(432), $1, $2, $3::numeric, $4)
+           VALUES (isahl.gen_next_uid(572), $1, $2, $3::numeric, $4)
            RETURNING id"#,
     )
     .bind(format!("WT-{}", chrono::Utc::now().timestamp()))
@@ -189,7 +514,7 @@ pub async fn create_full(
         Some(
             sqlx::query_scalar(
                 r#"INSERT INTO "isahl"."zc_id_scal-volume" (id, code, notice, mark, created_by_id)
-                   VALUES (isahl.gen_next_uid(431), $1, $2, $3::numeric, $4)
+                   VALUES (isahl.gen_next_uid(571), $1, $2, $3::numeric, $4)
                    RETURNING id"#,
             )
             .bind(format!("VOL-{}", chrono::Utc::now().timestamp()))
@@ -203,29 +528,50 @@ pub async fn create_full(
         None
     };
 
+    // 金额口径（按合同，2026-10-26）：带合同费率（**含 0 价**，用户 2026-12-09）⇒ 金额 = 费率 × 吨数
+    // （权威值）；未带费率（None）⇒ 沿用请求金额（并由下方单价段告警）。MUST NOT 用金额反推单价。
+    let amount_value = match req.expected_price {
+        Some(rate) if rate >= 0.0 && req.weight_ton > 0.0 => rate * req.weight_ton,
+        _ => req.price_amount,
+    };
     let amount_scale_id: i64 = sqlx::query_scalar(
-        r#"INSERT INTO "isahl"."zc_id_scal-amount" (id, code, notice, mark, created_by_id)
-           VALUES (isahl.gen_next_uid(416), $1, $2, ROUND($3::numeric, 2), $4)
+        r#"INSERT INTO "isahl"."zc_id_scal-amount" (id, code, notice, mark, precision_, created_by_id)
+           VALUES (isahl.gen_next_uid(551), $1, $2, ROUND($3::numeric, 2), 2, $4)
            RETURNING id"#,
     )
     .bind(format!("AMT-{}", chrono::Utc::now().timestamp()))
-    .bind(format!("¥{:.2}", req.price_amount))
-    .bind(req.price_amount)
+    .bind(format!("¥{:.2}", amount_value))
+    .bind(amount_value)
     .bind(ctx.actor_user_id)
     .fetch_one(&mut *conn)
     .await?;
 
     // ── Step 3: 创建委托单 (orde-land) ──
     // 双层双方（D1）：fk_subject=委托方 A、fk_object=运营组织 B（ctx 注入）。
-    // 单号：`code_override` 优先（拆分小委托 `{大委托code}-S{n}`，D6），否则既有 `CNS-{ts}` 硬生成。
+    // 单号：`code_override` 优先（拆分小委托 `{大委托code}-S{n}`，D6），否则既有 `CNS-{ts}` 硬生成；
+    // 兜底码**同秒防撞**（2026-10-25 实证：套件同秒两单 PRD-CNS-{ts} 相撞 PRODUCT_CODE_TAKEN，
+    // 生产同秒并发同类）——按 `-2`/`-3`… 顺延至双表产品码（PRD-{code}）不占用；
+    // 探针 = contract_writer::is_product_code_taken_tx（与落库查重同口径）。显式 override
+    // 撞码仍报错，不走顺延（调用方显式语义 MUST NOT 被静默改号）。
     let consign_code = match req.code_override.as_deref() {
         Some(c) if !c.trim().is_empty() => c.trim().to_string(),
-        _ => format!(
-            "CNS-{}",
-            chrono::Utc::now()
-                .with_timezone(&chrono::FixedOffset::east_opt(8 * 3600).expect("+08"))
-                .format("%Y%m%d-%H%M%S")
-        ),
+        _ => {
+            let base = format!(
+                "CNS-{}",
+                chrono::Utc::now()
+                    .with_timezone(&chrono::FixedOffset::east_opt(8 * 3600).expect("+08"))
+                    .format("%Y%m%d-%H%M%S")
+            );
+            let mut candidate = base.clone();
+            let mut n = 1;
+            while contract_writer::is_product_code_taken_tx(&mut *conn, &format!("PRD-{candidate}"))
+                .await?
+            {
+                n += 1;
+                candidate = format!("{base}-{n}");
+            }
+            candidate
+        }
     };
     // 起讫名称解析（notice；id 无效回退原串——fail-visible，与 rr_stop 桥语义一致）
     let origin_name: String = sqlx::query_scalar(
@@ -264,34 +610,30 @@ pub async fn create_full(
         // 叶表坐标（§6.12）：订单行 dk 经静态绑定解析（禁硬编码 ZUID）
         let (order_dk_scene, order_dk_factor, order_dk_function) =
             resolve_coords(conn, WriterDk::OrderDocument).await?;
-        let id = sqlx::query_scalar(
-            r#"INSERT INTO "isahl"."zc_id_orde-land" (id, code, notice, fk_subject, fk_object, fk_contract, comments, created_by_id, "_f_", "_t_", dk_scene, dk_factor, dk_function, ak_permit_user, ak_access_user)
-               VALUES (isahl.gen_next_zuid(), $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, ARRAY[$13]::bigint[], ARRAY[$13]::bigint[])
-               RETURNING id"#,
-        )
-        .bind(&consign_code)
-        .bind(&consign_notice)
-        .bind(ctx.customer_subject_id)
-        .bind(ctx.operator_org_id)
-        .bind(req.contract_id)
-        .bind(&consign_comments)
-        .bind(ctx.actor_user_id)
-        .bind(trade_form)
-        .bind(trade_tier)
-        .bind(order_dk_scene)
-        .bind(order_dk_factor)
-        .bind(order_dk_function)
-        // 行级权属（D5）：当前操作者 uid 落 ak_permit_user/ak_access_user，读侧口径
-        // `ak_permit_user @> ARRAY[uid]`（scenes.rs / AP list_outgo_waybills）。
-        .bind(ctx.actor_user_id)
-        .fetch_one(&mut *conn)
-        .await?;
+        let id = sqlx::query_scalar(order_insert_sql(family))
+            .bind(&consign_code)
+            .bind(&consign_notice)
+            .bind(ctx.customer_subject_id)
+            .bind(ctx.operator_org_id)
+            .bind(req.contract_id)
+            .bind(&consign_comments)
+            .bind(ctx.actor_user_id)
+            .bind(trade_form)
+            .bind(trade_tier)
+            .bind(order_dk_scene)
+            .bind(order_dk_factor)
+            .bind(order_dk_function)
+            // 行级权属（D5）：当前操作者 uid 落 ak_permit_user/ak_access_user，读侧口径
+            // `ak_permit_user @> ARRAY[uid]`（scenes.rs / AP list_outgo_waybills）。
+            .bind(ctx.actor_user_id)
+            .fetch_one(&mut *conn)
+            .await?;
         // 合同 junction 落库（m2m 规范载体；NOT EXISTS 幂等）
         if let Some(ct_id) = req.contract_id {
             sqlx::query(
                 r#"INSERT INTO "isahl"."zc_id_order_rr_contract"
                    (id, code, notice, ref_left, ref_right, created_by_id)
-                   SELECT isahl.gen_next_uid(470), $1, $2, $3, $4, $5
+                   SELECT isahl.gen_next_uid(616), $1, $2, $3, $4, $5
                    WHERE NOT EXISTS (
                      SELECT 1 FROM "isahl"."zc_id_order_rr_contract"
                      WHERE ref_left = $3 AND ref_right = $4 AND deleted_at IS NULL)"#,
@@ -314,7 +656,7 @@ pub async fn create_full(
     // UNIQUE(ref_left) 覆盖软删行）；字典缺行 fail-visible（同 procure.rs draft 状态处置）。
     let st_new_id: Option<i64> = sqlx::query_scalar(
         r#"INSERT INTO "isahl"."zc_id_lifecycle_r_primary-status" (ref_left, ref_right, id, code)
-           SELECT $1, s.id, isahl.gen_next_uid(686), 'ST-NEW'
+           SELECT $1, s.id, isahl.gen_next_uid(317), 'ST-NEW'
            FROM (SELECT id FROM "isahl"."zc_id_stus-trade" WHERE code = 'ST-NEW' AND deleted_at IS NULL ORDER BY id LIMIT 1) s
            WHERE NOT EXISTS (
              SELECT 1 FROM "isahl"."zc_id_lifecycle_r_primary-status" WHERE ref_left = $1)
@@ -354,7 +696,7 @@ pub async fn create_full(
         None => None,
     };
 
-    let mirror_consignment_id: i64 = insert_order_mirror_tx(
+    let mirror_consignment_id: i64 = insert_order_mirror_family_tx(
         conn,
         consignment_id,
         &OrderMirrorInput {
@@ -369,6 +711,7 @@ pub async fn create_full(
             kind_label: "订单",
             user_id: ctx.actor_user_id,
         },
+        family,
     )
     .await?;
 
@@ -401,7 +744,7 @@ pub async fn create_full(
                 sqlx::query_scalar(
                     r#"INSERT INTO "isahl"."zc_id_segm-date"
                    (id, code, notice, date_st, date_ed, created_by_id)
-                   VALUES (isahl.gen_next_uid(437), $1, $2, $3, $4, $5)
+                   VALUES (isahl.gen_next_uid(578), $1, $2, $3, $4, $5)
                    RETURNING id"#,
                 )
                 .bind(format!("PERIOD-{}", consign_code))
@@ -414,26 +757,36 @@ pub async fn create_full(
             ),
         },
     };
-    // 成交单价标量（元/吨；重量为零或无金额时 NULL）
-    let prd_price_id: Option<i64> = if req.price_amount > 0.0 && req.weight_ton > 0.0 {
-        let unit_price = rust_decimal::Decimal::try_from(req.price_amount / req.weight_ton)
-            .unwrap_or_default()
-            .round_dp(2);
-        Some(
+    // 成交单价标量（元/吨）——**单价口径 = 合同费率**（`expected_price`，下拉选合同，不可改）。
+    // MUST NOT 由「金额 ÷ 吨数」反推（2026-10-26 线上实证 CNS-20261026-105626：误按反推
+    // 生成单价 0.28 元/吨 + 金额 280 元，与合同 280 元/吨差 1000 倍）。
+    // 显式 0 价 ⇒ 写 0 单价（用户 2026-12-09：0 价也要落单据）；未带费率（None）⇒ 不写单价
+    // （NULL + 告警），由调用方补齐合同费率。
+    let prd_price_id: Option<i64> = match req.expected_price {
+        Some(rate) if rate >= 0.0 => Some(
             sqlx::query_scalar(
-                r#"INSERT INTO "isahl"."zc_id_scal-price" (id, code, notice, mark, created_by_id)
-                   VALUES (isahl.gen_next_uid(428), $1, $2, $3, $4)
+                r#"INSERT INTO "isahl"."zc_id_scal-price" (id, code, notice, mark, precision_, created_by_id)
+                   VALUES (isahl.gen_next_uid(568), $1, $2, $3, 2, $4)
                    RETURNING id"#,
             )
             .bind(format!("PRC-PRD-{}", consign_code))
-            .bind(format!("{} 成交单价", consign_code))
-            .bind(unit_price)
+            .bind(format!("{} 成交单价（合同费率）", consign_code))
+            .bind(
+                rust_decimal::Decimal::try_from(rate)
+                    .unwrap_or_default()
+                    .round_dp(2),
+            )
             .bind(ctx.actor_user_id)
             .fetch_one(&mut *conn)
             .await?,
-        )
-    } else {
-        None
+        ),
+        // None = 未带费率；Some(负数) = 非法值（上游应已拦截）——两者都不写单价并告警
+        _ => {
+            common::telemetry::warn!(
+                "委托建单未带有效合同费率（expected_price），成交单价留空: consign={consign_code}"
+            );
+            None
+        }
     };
 
     // ── Step 4: 产品对（一式两份，矩阵 #2）──
@@ -441,7 +794,7 @@ pub async fn create_full(
     //     委托矩阵聚合、OA 侧对称写入均依赖该桥；缺失则派车报「委托无线路信息」。
     // 镜像：采购族（方向相反、`PRD-{code}-R`、`fk_previous` = 镜像订单）；同一买卖主体对/线路/标量。
     // 两者统一经 `contract-writer::insert_product_pair_tx` 单份实现（形态由职能码派生，禁字面量对）。
-    let (product_id, mirror_product_id) = contract_writer::insert_product_pair_tx(
+    let (product_id, mirror_product_id) = contract_writer::insert_product_pair_family_tx(
         conn,
         &contract_writer::ProductPairInput {
             is_sales: true,
@@ -467,6 +820,7 @@ pub async fn create_full(
             factor_code: "FJA",
             user_id: ctx.actor_user_id,
         },
+        family,
     )
     .await?;
 
@@ -479,10 +833,10 @@ pub async fn create_full(
         None
     } else {
         let req_price_id: Option<i64> = match req.expected_price {
-            Some(ep) if ep > 0.0 => Some(
+            Some(ep) if ep >= 0.0 => Some(
                 sqlx::query_scalar(
                     r#"INSERT INTO "isahl"."zc_id_scal-price" (id, code, notice, mark, created_by_id)
-                       VALUES (isahl.gen_next_uid(428), $1, $2, $3::numeric, $4)
+                       VALUES (isahl.gen_next_uid(568), $1, $2, $3::numeric, $4)
                        RETURNING id"#,
                 )
                 .bind(format!("PRC-REQ-{}", consign_code))
@@ -494,37 +848,28 @@ pub async fn create_full(
             ),
             _ => None,
         };
-        let request_id: i64 = sqlx::query_scalar(
-            r#"INSERT INTO "isahl"."zc_id_prod-freight_road-request"
-               (id, code, notice, comments, "fk_subj-demand", "fk_subj-provider",
-                fk_line, qk_w_lading,
-                dk_scene, dk_factor, dk_function, qk_price, "_f_", "_t_", created_by_id,
-                ak_permit_user, fk_previous)
-               VALUES (isahl.gen_next_zuid(), $1, $2, $3::text,
-                       $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, ARRAY[$14]::bigint[], $15)
-               RETURNING id"#,
-        )
-        .bind(format!("{}-REQ", consign_code))
-        .bind(format!("{}→{} 客户诉求", origin_name, dest_name))
-        .bind(format!("客户诉求 线路 {}", req.traffic_line_id))
-        .bind(ctx.customer_subject_id)
-        .bind(ctx.operator_org_id)
-        .bind(req.traffic_line_id)
-        .bind(weight_scale_id)
-        .bind(dk_scene_id)
-        .bind(dk_factor_id)
-        .bind(dk_function_id)
-        .bind(req_price_id)
-        .bind(trade_form)
-        .bind(trade_tier)
-        .bind(ctx.actor_user_id)
-        // fk_previous = 本委托 id：委托派生的询价（`{委托code}-REQ`）必须直连委托，
-        // 否则「询价管理」按 consignmentId（= request.fk_previous）过滤时**看不到该委托的询单**
-        // （用户批注 11ef1b6c「新建的委托询单数据全没」，2026-09-12 实测：该列此前为 NULL，
-        //  只能靠 code 前缀约定关联；对照 waybill-writer 同型插入是带 fk_previous 的）。
-        .bind(consignment_id)
-        .fetch_one(&mut *conn)
-        .await?;
+        let request_id: i64 = sqlx::query_scalar(request_insert_sql(family))
+            .bind(format!("{}-REQ", consign_code))
+            .bind(format!("{}→{} 客户诉求", origin_name, dest_name))
+            .bind(format!("客户诉求 线路 {}", req.traffic_line_id))
+            .bind(ctx.customer_subject_id)
+            .bind(ctx.operator_org_id)
+            .bind(req.traffic_line_id)
+            .bind(weight_scale_id)
+            .bind(dk_scene_id)
+            .bind(dk_factor_id)
+            .bind(dk_function_id)
+            .bind(req_price_id)
+            .bind(trade_form)
+            .bind(trade_tier)
+            .bind(ctx.actor_user_id)
+            // fk_previous = 本委托 id：委托派生的询价（`{委托code}-REQ`）必须直连委托，
+            // 否则「询价管理」按 consignmentId（= request.fk_previous）过滤时**看不到该委托的询单**
+            // （用户批注 11ef1b6c「新建的委托询单数据全没」，2026-09-12 实测：该列此前为 NULL，
+            //  只能靠 code 前缀约定关联；对照 waybill-writer 同型插入是带 fk_previous 的）。
+            .bind(consignment_id)
+            .fetch_one(&mut *conn)
+            .await?;
         // 起讫 stop 桥（对齐平台询盘 INQ-STOP over-seq 1/2——平台询价列表经 rr_stop 读起讫地）
         for (_tag, place_raw, seq) in [("O", &req.origin, 1i16), ("D", &req.dest, 2i16)] {
             let place_id = place_raw.parse::<i64>().ok();
@@ -540,7 +885,7 @@ pub async fn create_full(
             let stop_res = sqlx::query(
                 r#"INSERT INTO "isahl"."zc_id_prod-transport_rr_stop"
                    (id, code, notice, ref_left, ref_right, created_by_id, "over-seq")
-                   VALUES (isahl.gen_next_uid(288), $1, $2, $3, $4, $5, $6)"#,
+                   VALUES (isahl.gen_next_uid(364), $1, $2, $3, $4, $5, $6)"#,
             )
             .bind(&stop_code)
             .bind(format!("询盘起讫点 {seq}"))
@@ -583,20 +928,11 @@ pub async fn create_full(
     // 载体迁移（用户裁决 2026-09-21，报缺产物 R6）：容量池关系行原写读在声明语义
     // 「关联-文件↔URL」的桥表上（挪用）；合法载体 = `zc_id_prod-payload_rr_stor-container`
     // （关联-载荷↔容器，⊂ `zc_id_production_rr_storage`；mv_inventory 读父表故照常可见）。
-    let pool_product: Option<i64> = sqlx::query_scalar::<_, Option<i64>>(
-        r#"SELECT r.ref_left FROM "isahl"."zc_id_prod-payload_rr_stor-container" r
-           LEFT JOIN "isahl"."zc_id_prod-freight_road-sales" pp
-             ON pp.id = r.ref_left AND pp.deleted_at IS NULL
-           WHERE r.ref_right = $1 AND r.qk_p_capacity IS NOT NULL AND r.deleted_at IS NULL
-           ORDER BY CASE WHEN pp.code LIKE 'CAP-SALE-%' THEN 0
-                         WHEN pp.code LIKE 'CAP-TL-%' THEN 1
-                         WHEN pp.code LIKE 'CAP-LINE-%' THEN 2 ELSE 3 END NULLS LAST
-           LIMIT 1"#,
-    )
-    .bind(req.traffic_line_id)
-    .fetch_optional(&mut *conn)
-    .await?
-    .flatten();
+    let pool_product: Option<i64> = sqlx::query_scalar::<_, Option<i64>>(pool_product_sql(family))
+        .bind(req.traffic_line_id)
+        .fetch_optional(&mut *conn)
+        .await?
+        .flatten();
 
     // ── Step 4a: 起讫地桥接（rr_stop：ref_left=产品, ref_right=场所 id, ck_category=出发/到达）──
     // 产品对（主 sales + 镜像 purchase）同起讫；写件单源 contract_writer::insert_product_stops_tx
@@ -652,7 +988,7 @@ pub async fn create_full(
         sqlx::query_scalar(
             r#"INSERT INTO "isahl"."zc_id_prod-payload_rr_stor-container"
                (id, code, notice, comments, ref_left, ref_right, qk_qty, created_by_id)
-               VALUES (isahl.gen_next_uid(517), $1, $2, $3, $4, $5, $6, $7)
+               VALUES (isahl.gen_next_uid(498), $1, $2, $3, $4, $5, $6, $7)
                RETURNING id"#,
         )
         .bind(format!("ORD-INV-{}", consign_code))
@@ -826,9 +1162,9 @@ pub async fn create_full(
     // ── Step 5c: 关联货描标签到装载包装产品
     for tag_id in &req.goods_tag_ids {
         sqlx::query(
-            r#"INSERT INTO "isahl"."zc_id_prod-loading_r_goods-tag"
+            r#"INSERT INTO "isahl"."zc_id_prod-loading_r_description"
                (id, code, ref_left, ref_right, created_by_id)
-               VALUES (isahl.gen_next_uid(892), $1, $2, $3, $4)"#,
+               VALUES (isahl.gen_next_uid(356), $1, $2, $3, $4)"#,
         )
         .bind(format!("GT-{}-{}", consign_code, tag_id))
         .bind(loading_product_id)
@@ -857,7 +1193,7 @@ pub async fn create_full(
         sqlx::query(
             r#"INSERT INTO "isahl"."zc_id_order_rr_demand"
                (id, code, notice, ref_left, ref_right, created_by_id, updated_by_id)
-               SELECT isahl.gen_next_uid(467), $1, $2, $3, $4, $5, $5
+               SELECT isahl.gen_next_uid(619), $1, $2, $3, $4, $5, $5
                WHERE NOT EXISTS (
                  SELECT 1 FROM "isahl"."zc_id_order_rr_demand"
                  WHERE ref_left = $3 AND ref_right = $4 AND deleted_at IS NULL)
@@ -872,12 +1208,22 @@ pub async fn create_full(
         .await?;
     }
 
+    // 委托创建审计（canonical outbox；与源数据同事务，零丢失）
+    let event = crud::audit_outbox::OutboxEvent::for_table(
+        "isahl.zc_id_orde-land",
+        consignment_id,
+        crud::audit_outbox::AuditAction::Insert,
+    )
+    .with_user(ctx.actor_user_id);
+    crud::audit_outbox::enqueue_conn(conn, &event).await?;
+
     Ok(CreateConsignmentOutput {
         consignment_id,
         product_id,
         loading_product_id,
         inventory_id,
         code: consign_code,
+        party_authorization,
     })
 }
 
@@ -1656,5 +2002,269 @@ pub async fn update_consignment_structures_tx(
     {
         apply_carrier_tx(&mut *conn, consignment_id, user_id, carrier).await?;
     }
+
+    // 大委托编辑 → 小委托共享字段同步：拆分出来的小委托继承货描/起讫/时段；
+    // 货量/单价/金额是分配口径，MUST NOT 覆盖（各子单独立）。
+    sync_child_consignments_shared_tx(&mut *conn, consignment_id, input, user_id).await?;
     Ok(())
+}
+
+/// 同步大委托 → 子委托（`SPL-%` 父子桥，递归）的共享字段。
+///
+/// 只同步货描 / 起讫 / 服务时段；货量、单价、金额、承运商不同步。
+async fn sync_child_consignments_shared_tx(
+    conn: &mut PgConnection,
+    parent_id: i64,
+    input: &UpdateStructuresInput,
+    user_id: i64,
+) -> Result<(), AliothError> {
+    let children: Vec<i64> = sqlx::query_scalar(
+        r#"WITH RECURSIVE ch AS (
+               SELECT d.ref_left AS id
+               FROM "isahl"."zc_id_order_rr_demand" d
+               WHERE d.ref_right = $1 AND d.deleted_at IS NULL AND d.code LIKE 'SPL-%'
+               UNION ALL
+               SELECT d2.ref_left
+               FROM "isahl"."zc_id_order_rr_demand" d2
+               JOIN ch ON d2.ref_right = ch.id
+               WHERE d2.deleted_at IS NULL AND d2.code LIKE 'SPL-%'
+           )
+           SELECT id FROM ch"#,
+    )
+    .bind(parent_id)
+    .fetch_all(&mut *conn)
+    .await
+    .map_err(AliothError::from_sqlx)?;
+    if children.is_empty() {
+        return Ok(());
+    }
+
+    if let Some(cargo) = input
+        .cargo
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        for child in &children {
+            let detail_id = ensure_detail_row_tx(&mut *conn, *child, user_id).await?;
+            sqlx::query(
+                r#"UPDATE "isahl"."zc_id_deta-trade_order"
+                   SET notice = $1, comments = $1, updated_by_id = $2, updated_at = NOW()
+                   WHERE id = $3"#,
+            )
+            .bind(cargo)
+            .bind(user_id)
+            .bind(detail_id)
+            .execute(&mut *conn)
+            .await
+            .map_err(AliothError::from_sqlx)?;
+        }
+    }
+    if let Some(origin) = input
+        .origin
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        for child in &children {
+            apply_stop_tx(&mut *conn, *child, user_id, StopSide::Origin, origin).await?;
+        }
+    }
+    if let Some(dest) = input
+        .dest
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        for child in &children {
+            apply_stop_tx(&mut *conn, *child, user_id, StopSide::Dest, dest).await?;
+        }
+    }
+    if input.pickup_time.is_some() || input.eta.is_some() {
+        // 时段与大委托同源：子委托产品直接复用大委托产品的 `qk_period` 行
+        // （拆单时即如此；编辑后继续指向同一行，避免同源日期多行漂移）。
+        let parent_period: Option<i64> = sqlx::query_scalar(
+            r#"SELECT qk_period FROM "isahl"."zc_id_prod-freight_road-sales"
+               WHERE fk_previous = $1 AND deleted_at IS NULL AND code LIKE 'PRD-%'
+                 AND qk_period IS NOT NULL
+               ORDER BY id LIMIT 1"#,
+        )
+        .bind(parent_id)
+        .fetch_optional(&mut *conn)
+        .await
+        .map_err(AliothError::from_sqlx)?
+        .flatten();
+        if let Some(period_id) = parent_period {
+            sqlx::query(
+                r#"UPDATE "isahl"."zc_id_prod-freight_road-sales"
+                   SET qk_period = $1, updated_by_id = $2, updated_at = NOW()
+                   WHERE fk_previous = ANY($3) AND deleted_at IS NULL AND code LIKE 'PRD-%'"#,
+            )
+            .bind(period_id)
+            .bind(user_id)
+            .bind(&children)
+            .execute(&mut *conn)
+            .await
+            .map_err(AliothError::from_sqlx)?;
+        }
+    }
+    Ok(())
+}
+
+/// 给**任意锚点**挂「装载包装产品 + 货描标签」链（用户 2026-10-13 裁决：货物描述挂链、不以 `comments`
+/// 等自由文本列承载）。与委托创建链（Step 4b/5c）**同表同跳**，仅装载包装产品的 `fk_previous` 锚点不同：
+///
+/// - `anchor_id`：装载包装产品 `fk_previous`（委托单 id 或**合同 id**）
+/// - `code` / `notice`：装载包装产品码与展示名（合同侧 = `LDG-CT-{合同码}` / 建单所选货描名）
+/// - `tag_id`：货描标签 id（`zc_id_tags-retail-description.id`）
+///
+/// 约束：
+/// - 坐标三元组经 `coords::resolve_coords(WriterDk::LoadingPackage)` 静态绑定解析（§6.12/§4.3.3，禁硬编码 ZUID）；
+/// - 装载包装属**交易域（GC/FJA）**⇒ 该轴的 resolve 只在平台 writer 内进行（ns 服务不得自行解析该轴，
+///   判据 ns 服务粒度：service 只能 resolve 其声明表所属轴）——故合同侧建链经本函数单源落地；
+/// - `anchor_id` 的表属语义由调用方保证（委托链传委托 id、合同链传合同 id），本函数不做锚点校验。
+pub async fn write_goods_tag_chain_tx(
+    conn: &mut sqlx::PgConnection,
+    anchor_id: i64,
+    code: &str,
+    notice: &str,
+    tag_id: i64,
+    actor_user_id: i64,
+) -> Result<i64, sqlx::Error> {
+    let (dk_scene, dk_factor, dk_function) =
+        crate::coords::resolve_coords(conn, crate::coords::WriterDk::LoadingPackage).await?;
+    let loading_product_id: i64 = sqlx::query_scalar(
+        r#"INSERT INTO "isahl"."zc_id_prod-loading-request"
+           (id, code, notice, fk_previous, created_by_id, dk_scene, dk_factor, dk_function)
+           VALUES (isahl.gen_next_zuid(), $1, $2, $3, $4, $5, $6, $7)
+           RETURNING id"#,
+    )
+    .bind(code)
+    .bind(notice)
+    .bind(anchor_id)
+    .bind(actor_user_id)
+    .bind(dk_scene)
+    .bind(dk_factor)
+    .bind(dk_function)
+    .fetch_one(&mut *conn)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "isahl"."zc_id_prod-loading_r_description"
+           (id, code, ref_left, ref_right, created_by_id)
+           VALUES (isahl.gen_next_uid(356), $1, $2, $3, $4)"#,
+    )
+    .bind(format!("GT-{code}-{tag_id}"))
+    .bind(loading_product_id)
+    .bind(tag_id)
+    .bind(actor_user_id)
+    .execute(&mut *conn)
+    .await?;
+    Ok(loading_product_id)
+}
+
+#[cfg(test)]
+mod party_match_tests {
+    use super::*;
+
+    fn row(rel_id: i64, contract_id: i64, region: Option<&str>, valid: bool) -> ExecRow {
+        ExecRow {
+            rel_id,
+            contract_id,
+            region: region.map(str::to_string),
+            valid,
+        }
+    }
+
+    #[test]
+    fn region_marker_parses_semicolon_segments() {
+        assert_eq!(
+            comments_marker(Some("region=CN-EAST;price=88.5"), "region="),
+            Some("CN-EAST".to_string())
+        );
+        assert_eq!(comments_marker(Some("price=1"), "region="), None);
+        assert_eq!(comments_marker(Some("region="), "region="), None);
+        assert_eq!(comments_marker(None, "region="), None);
+    }
+
+    #[test]
+    fn signatory_short_circuits_even_with_exec_list() {
+        let chain = vec![(1, None)];
+        let d = decide_party_match(&chain, true, Some(1), &[]);
+        assert_eq!(d, PartyMatchDecision::Signatory);
+    }
+
+    #[test]
+    fn no_exec_list_is_legacy_non_party() {
+        let chain = vec![(1, None)];
+        let d = decide_party_match(&chain, false, None, &[]);
+        assert_eq!(d, PartyMatchDecision::NoAuthorizationMode);
+    }
+
+    #[test]
+    fn unauthorized_and_expired_and_region_mismatch_reasons() {
+        let chain = vec![(1, None)];
+        assert_eq!(
+            decide_party_match(&chain, false, Some(1), &[]),
+            PartyMatchDecision::Rejected("未授权")
+        );
+        assert_eq!(
+            decide_party_match(&chain, false, Some(1), &[row(9, 1, None, false)]),
+            PartyMatchDecision::Rejected("授权已过期或未生效")
+        );
+        // 授权行 region=R，订单（合同）无区域标记 → 区域专属授权不适用
+        assert_eq!(
+            decide_party_match(&chain, false, Some(1), &[row(9, 1, Some("R"), true)]),
+            PartyMatchDecision::Rejected("授权区域与合同区域不匹配")
+        );
+    }
+
+    #[test]
+    fn batch_list_narrows_framework_authorization() {
+        // 批次 2 挂框架 1；批次只授权 S2（行 20），框架授权 S1（行 10）。
+        // S1 在批次下单：批次有自有名单 ⇒ 框架行不参与 ⇒ 未授权（spec 批次收窄场景）。
+        let chain = vec![(2, None), (1, None)];
+        let rows = vec![row(10, 1, None, true)];
+        assert_eq!(
+            decide_party_match(&chain, false, Some(2), &rows),
+            PartyMatchDecision::Rejected("未授权")
+        );
+        // S2：批次行命中 ⇒ kind=batch
+        let rows = vec![row(10, 1, None, true), row(20, 2, None, true)];
+        let d = decide_party_match(&chain, false, Some(2), &rows);
+        match d {
+            PartyMatchDecision::Matched(a) => {
+                assert_eq!(a.authorization_id, 20);
+                assert_eq!(a.kind, PartyAuthorizationKind::Batch);
+            }
+            other => panic!("应命中批次授权: {other:?}"),
+        }
+        // 批次无名单 ⇒ 回退框架 ⇒ kind=framework
+        let d = decide_party_match(&chain, false, Some(1), &rows);
+        match d {
+            PartyMatchDecision::Matched(a) => {
+                assert_eq!(a.authorization_id, 10);
+                assert_eq!(a.kind, PartyAuthorizationKind::Framework);
+            }
+            other => panic!("应回退框架授权: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn region_specific_beats_all_region() {
+        let chain = vec![(1, Some("region=R".to_string()))];
+        let rows = vec![row(10, 1, None, true), row(11, 1, Some("R"), true)];
+        match decide_party_match(&chain, false, Some(1), &rows) {
+            PartyMatchDecision::Matched(a) => {
+                assert_eq!(a.authorization_id, 11, "区域专属授权 MUST 优先");
+                assert_eq!(a.kind, PartyAuthorizationKind::Framework);
+            }
+            other => panic!("应命中区域专属授权: {other:?}"),
+        }
+        // 订单区域不同 ⇒ 区域专属行不适用，回落全区域行
+        let chain = vec![(1, Some("region=S".to_string()))];
+        match decide_party_match(&chain, false, Some(1), &rows) {
+            PartyMatchDecision::Matched(a) => assert_eq!(a.authorization_id, 10),
+            other => panic!("应回落全区域授权: {other:?}"),
+        }
+    }
 }

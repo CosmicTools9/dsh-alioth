@@ -4,15 +4,7 @@
 use sqlx::PgPool;
 
 async fn test_pool() -> PgPool {
-    let url = std::env::var("DATABASE_URL")
-        .or_else(|_| std::env::var("SSO_TEST_DATABASE_URL"))
-        .unwrap_or_else(|_| {
-            let user = std::env::var("USER").unwrap_or_else(|_| "postgres".to_string());
-            format!("postgres://{user}@localhost:5432/aliothstudio_test")
-        });
-    PgPool::connect(&url)
-        .await
-        .expect("测试库不可达（reset-db.sh --test）")
+    common::testing::connect_test_db().await
 }
 
 #[tokio::test]
@@ -55,7 +47,7 @@ async fn dead_schema_retired_after_ensure() {
     .unwrap();
     assert_eq!(
         keep.0, 3,
-        "业务根表 ak_* 三列不受退役影响（OWNERSHIP_CTE 消费）"
+        "业务根表 ak_* 三列不受退役影响（ngac_host::ownership_cte() 消费）"
     );
     let oa_rid: (i64,) = sqlx::query_as(
         "SELECT COUNT(*) FROM information_schema.columns WHERE table_schema='isahl_auth' \

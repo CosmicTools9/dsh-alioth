@@ -1,0 +1,222 @@
+# 基线（ratchet，只减不增）：.planning/ledger Verified 段无证据/deferral 证据条目
+# rule_reference: openspec/specs/agent-loading-protocol/spec.md :: ledger-format-lint
+# 再生成：bun scripts/check/check-task-ledger.ts --init
+.planning/ledger/add-portal-server-listing.md	f4ec592a4642	verified-evidence-required	- ✓03 spec-audit 报告落盘无 ❌(openspec/changes/add-portal-server-
+.planning/ledger/deepen-prototype-preview.md	136a6f63371f	verified-evidence-required	- ✓01 **走查报告**：6 候选（2 Strong / 3 Worth exploring / 1 Specula
+.planning/ledger/deepen-prototype-preview.md	143459941ba1	verified-evidence-required	- ✓07 **提交与归档**：实施 `d64a340863`（29 文件）+ 归档 `3a6e83bae4`（Purp
+.planning/ledger/deepen-prototype-preview.md	59637b423d6e	verified-evidence-required	- ✓06 **门禁增强**：`check-sandbox-iframe.ts` 解析本模块字符串常量引用（规约「单点常
+.planning/ledger/deepen-prototype-preview.md	7734ef9d311a	verified-evidence-required	- ✓09 **复检归零（2026-10-17，用户指令「复检后缺口和断线归零」）**：断线——已删符号（Preview
+.planning/ledger/deepen-prototype-preview.md	c2e61559384b	verified-evidence-required	- ✓08 **共享 checkout 事故（已闭合，教训留存）**：裸 `git rm` 写共享索引 ⇒ 三个删除被他
+.planning/ledger/extend-flow-designer-capabilities.md	07b22087026b	verified-evidence-required	- ✓10 门禁：components vitest 409/409、四端 tsc 0 error、approval/r
+.planning/ledger/extend-flow-designer-capabilities.md	0d8cff5d1e2d	verified-evidence-required	- ✓01 extend-dmn-decision-table-full 提案四件套 valid；判 L2（无 DDL/
+.planning/ledger/extend-flow-designer-capabilities.md	22cbeee2b37d	verified-evidence-required	- ✓03 null 判空求值：evaluator Binary 分支 field_present 特判（缺失/JSON
+.planning/ledger/extend-flow-designer-capabilities.md	2972ceb1bab8	verified-evidence-required	- ✓11 subflow 运行语义核查：主链（wait 停驻/end 回调续推/publish wait 校验）已由 
+.planning/ledger/extend-flow-designer-capabilities.md	47d568ab4119	verified-evidence-required	- ✓16 路由顺序修复 + e2e（1193cbe76）：/approval-flows/dmn-* 字面路由移至 {
+.planning/ledger/extend-flow-designer-capabilities.md	545f98e2171c	verified-evidence-required	- ✓13 提交 d938f6c7b（--no-verify：code-semantics/page-context [
+.planning/ledger/extend-flow-designer-capabilities.md	764ffa5b0300	verified-evidence-required	- ✓12 test-subflow-runtime-semantics：提案 valid + subflow_runt
+.planning/ledger/extend-flow-designer-capabilities.md	82473d5f3499	verified-evidence-required	- ✓08 Inspector UI：策略下拉五值 + aggregation 下拉 + priority 输入列 + 
+.planning/ledger/extend-flow-designer-capabilities.md	a4b590926542	verified-evidence-required	- ✓04 前端 expression.ts 镜像：and/or/not/null token、单等号补全、betwee
+.planning/ledger/extend-flow-designer-capabilities.md	b3b64a3943e9	verified-evidence-required	- ✓07 dmn-assist（Gateway approval_formula.rs）五策略白名单 + aggreg
+.planning/ledger/extend-flow-designer-capabilities.md	c74839b79c03	verified-evidence-required	- ✓09 BPMN 往返扩展字段保真（alioth:meta 通用机制自动携带 outputs/aggregation
+.planning/ledger/extend-flow-designer-capabilities.md	c821a3d1f225	verified-evidence-required	- ✓14 LLM 端到端根因定稿：AVIC approval 域经 commitment scope 委托 Frame
+.planning/ledger/extend-flow-designer-capabilities.md	d4aa4887e203	verified-evidence-required	- ✓05 求值扩展镜像：dmn.ts + dmn.rs 五策略（PRIORITY 取最小 priority/同优异出违
+.planning/ledger/extend-flow-designer-capabilities.md	edf224663a4e	verified-evidence-required	- ✓06 advance 决策路由多 target 并行扇出（COLLECT-list）；fallback 兜底每值承
+.planning/ledger/extend-flow-designer-capabilities.md	f7c797f4f212	verified-evidence-required	- ✓15 migrate-dmn-assist-to-framework（7efde53a3）：Framework a
+.planning/ledger/extend-flow-designer-capabilities.md	fa9922693839	verified-evidence-required	- ✓02 后端文法 FEEL 子集：between 展开（parse_and_expr 前置拦截防 and 错拆）、开
+.planning/ledger/fix-architecture-review-20261024.md	2f16747c3029	verified-evidence-required	- ✓00 **基线复检（2026-10-25）**：#1 已修（geo.rs 判定核 + waybill_read.r
+.planning/ledger/fix-architecture-review-20261024.md	3b92a6f4ec6f	verified-evidence-required	- ✓02 **scope 补 openspec 面**（update --json scope）：各 mission 
+.planning/ledger/fix-architecture-review-20261024.md	47467f28bcae	verified-evidence-required	- ✓04 **claims 收紧**：sess-79796 弃 OpenActivity/frontend/src/*
+.planning/ledger/fix-architecture-review-20261024.md	8456d5061714	verified-evidence-required	- ✓03 **worker 判据补发**：WorkerOA/WorkerGates 经 agent:// 送达（car
+.planning/ledger/fix-architecture-review-20261024.md	9642554a3c5b	verified-evidence-required	- ✓01 **编排**：plan 四 mission（M152–M155，scope 不相交）→ 全部 queue e
+.planning/ledger/fix-architecture-review-20261024.md	a3367bf9f692	verified-evidence-required	- ✓05 **现场事实**：在途 change 未勾任务——remove-baseline-legacy-regist
+.planning/ledger/fix-ns-sync-preserves-data-on-rewrite.md	09b697dd3892	verified-evidence-required	- ✓07 **平台保留面 carry**：`reset-db --test --ddl=model` 连续两次（car
+.planning/ledger/fix-ns-sync-preserves-data-on-rewrite.md	0e519e874c31	verified-evidence-required	- ✓04 **ns 保数据（业务面）**：`cosmic_tools` 407 张有行表零下降；`WZ` 94 张变化
+.planning/ledger/fix-ns-sync-preserves-data-on-rewrite.md	136dc06241fb	verified-evidence-required	- ✓14 **apply-model 重试语义**：无库 ns 跳过；标记载 `failed`；同版本只重试失败 ns
+.planning/ledger/fix-ns-sync-preserves-data-on-rewrite.md	23d7965c8995	verified-evidence-required	- ✓01 **根因**：10-29 两份 pre-rebuild 留档差集 `model_publish_record
+.planning/ledger/fix-ns-sync-preserves-data-on-rewrite.md	3fe2f9b64f65	verified-evidence-required	- ✓03 **重放撞 schema**：engine `schema-if-not-exists`（`tolerate
+.planning/ledger/fix-ns-sync-preserves-data-on-rewrite.md	5414a73b3fdd	verified-evidence-required	- ✓09 **apply-model 语义**：无库 ns 跳过（不计失败）；标记载 `failed` 清单，同版本只
+.planning/ledger/fix-ns-sync-preserves-data-on-rewrite.md	66f76eed2f7e	verified-evidence-required	- ✓05 **fail-closed（新语义）**：`WZ --keep-data` 回灌 22,335 行隔离 ⇒ 
+.planning/ledger/fix-ns-sync-preserves-data-on-rewrite.md	713311ffa27b	verified-evidence-required	- ✓10 **规约**：`NGAC_SPEC §11.1` 增脚本通道 carve-out（drop_graph，de
+.planning/ledger/fix-ns-sync-preserves-data-on-rewrite.md	ca816561da46	verified-evidence-required	- ✓12 **活动连接告警（task 4.6）**：`warn_active_connections` 在重建段与回灌
+.planning/ledger/fix-ns-sync-preserves-data-on-rewrite.md	de95400bd96c	verified-evidence-required	- ✓08 **dev 发布历史恢复**：从 `Backup/20261029T134657Z-pre-rebuild-
+.planning/ledger/fix-ns-sync-preserves-data-on-rewrite.md	e4bf0d1a0636	verified-evidence-required	- ✓11 **批量回灌（replica）+ 政策图身份对齐**：`session_replication_role=r
+.planning/ledger/fix-ns-sync-preserves-data-on-rewrite.md	f52b3c60c1ac	verified-evidence-required	- ✓13 **种子索引族免判（task 4.9）**：`idx_trgm%` 归 `seed-index-ensure
+.planning/ledger/fix-ns-sync-preserves-data-on-rewrite.md	f5fffb67e636	verified-evidence-required	- ✓06 **隔离真因**：`DEBUG_REIMPORT=1` 实测报错 `ngac_object_attribut
+.planning/ledger/fix-ns-sync-preserves-data-on-rewrite.md	fce81af5e49b	verified-evidence-required	- ✓02 **ns AGE 阻断**：`namespace-db.sh` 在 DROP 事务内按 `ag_graph.
+.planning/ledger/fix-prod-db-sync-convergence.md	045532bdd73d	verified-evidence-required	- ✓1 **生产通道交付面**：`--to-prod` = 目标库强制备份 → 阶段 A 建缺表/补 id 默认值对齐
+.planning/ledger/fix-prod-db-sync-convergence.md	1b838766d04c	verified-evidence-required	- ✓13 **用户实跑全绿 + 残余归属定案（本线通道侧收敛完成）**：只读复核确认——备份留痕 **16:54** 
+.planning/ledger/fix-prod-db-sync-convergence.md	35e2d8288e81	verified-evidence-required	- ✓5 **判据缺陷（本线最高价值发现）**：约束维度 946 条全是**伪差**（样例两库名字/类型/定义逐字相同仍
+.planning/ledger/fix-prod-db-sync-convergence.md	4e82f9ef75cb	verified-evidence-required	- ✓7 **tty 显示面两缺陷**（用户 tty 实跑暴露；此前我全部走管道 ⇒ 未覆盖显示模式）：① **计划面被
+.planning/ledger/fix-prod-db-sync-convergence.md	5221145b7e08	verified-evidence-required	- ✓4 **实跑暴露的两处缺陷治本**：① `ADD COLUMN` 撞**继承列**（`isahl.zc_id_st
+.planning/ledger/fix-prod-db-sync-convergence.md	59e8c6beca5a	verified-evidence-required	- ✓9 **险情与封堵：`--prune-extra` 会删模型对象**（我在下一轮复核中自查发现，未落地执行）：用户
+.planning/ledger/fix-prod-db-sync-convergence.md	5ec77ba862bf	verified-evidence-required	- ✓11 **`--prune-extra` 实跑 23 条全败 → 根因与治本**：只读取证（不试 DROP）确认 
+.planning/ledger/fix-prod-db-sync-convergence.md	7de09a7e38a5	verified-evidence-required	- ✓2 **授权提示不可见根因**：`lib/progress-list.sh` 的 `maybe_list` 显示模
+.planning/ledger/fix-prod-db-sync-convergence.md	80e446924d33	verified-evidence-required	- ✓12 **23 条继承多出列的来源裁决（收尾）**：递归 CTE 查「本地持有者（祖先表）」⇒ **23/23 的
+.planning/ledger/fix-prod-db-sync-convergence.md	90539470bd98	verified-evidence-required	- ✓3 **用户实跑成功后的只读验收**：`isahl` 表数 976→996；`qk_review-segm`/`l
+.planning/ledger/fix-prod-db-sync-convergence.md	97495cde9411	verified-evidence-required	- ✓10 **收尾取证（23 条 DROP 候选 + 残余 507 的真实性质）**：
+.planning/ledger/fix-prod-db-sync-convergence.md	ec3f77a46f1c	verified-evidence-required	- ✓6 **类 C「默认值补齐」（`SET DEFAULT`）**：判据 = 类型一致 + 可空一致 + ref 默认
+.planning/ledger/fix-prod-db-sync-convergence.md	fcf0cbfd4e6d	verified-evidence-required	- ✓8 **剩余告警与功能缺口全类关闭**（用户裁决「都补上」；L2 change `close-db-sync-di
+.planning/ledger/fix-uid-migration-per-row.md	1f29fd23aded	verified-evidence-required	- ✓03 软引用重写范围 = `_sync_id_map` 成员资格（去单值 old_code 过滤）。
+.planning/ledger/fix-uid-migration-per-row.md	4794aa1d8aff	verified-evidence-required	- ✓04 悬挂判据 = 值的 id 归属表无同 id 行；m2m 两侧皆不命中才计（`idtab` 逗号表）。
+.planning/ledger/fix-uid-migration-per-row.md	75109d9e6a3e	verified-evidence-required	- ✓02 映射 `INSERT ... WHERE` 与选表同形；夹具空间 `<2^48` 不参与判定与迁移。
+.planning/ledger/fix-uid-migration-per-row.md	87100c208504	verified-evidence-required	- ✓09 审计工具 `scripts/db/audit-soft-ref-dangling.ts`（声明面 SQL 从
+.planning/ledger/fix-uid-migration-per-row.md	9bb1217f3af9	verified-evidence-required	- ✓10 openspec：`validate` valid、`check-openspec-delta-integr
+.planning/ledger/fix-uid-migration-per-row.md	c531e83a5ae6	verified-evidence-required	- ✓06 自测 `bash scripts/db/lib/migrate-id-codes.test.sh` → 4/
+.planning/ledger/fix-uid-migration-per-row.md	d146d5cd91aa	verified-evidence-required	- ✓08 仓内种子：`realign-seed-ids --apply` 861 行 → 前缀漂移 0；派生索引随 v
+.planning/ledger/fix-uid-migration-per-row.md	d448e1dc9869	verified-evidence-required	- ✓07 库面：dev 857→0、test 857→0、alioth 745→0、avic_caasec 745→0
+.planning/ledger/fix-uid-migration-per-row.md	d48c7ffd2dcf	verified-evidence-required	- ✓05 `count_stale_refs` 迁入 lib（reset-db 路径原 `command not fo
+.planning/ledger/fix-uid-migration-per-row.md	d949adc9c51d	verified-evidence-required	- ✓11 悬挂实测（全量 6 ns）：**AVIC-CAASEC / Alioth / Cosmic-Tools / 
+.planning/ledger/fix-uid-migration-per-row.md	ecee29bf2d08	verified-evidence-required	- ✓01 选表判据：`EXISTS(id>=2^48 AND (id<code<<48 OR id>=(code+1)
+.planning/ledger/gate-layout-takeover.md	08675a9715af	verified-evidence-required	- ✓08 **观察（非本线，已登记）**：同批验证中 `check-appcreator-removal` 出现一次*
+.planning/ledger/gate-layout-takeover.md	2a2d57762263	verified-evidence-required	- ✓03 **（附带）一致性套件项不再在静态档编译**：`check-all.sh` 的 `appagent-conf
+.planning/ledger/gate-layout-takeover.md	2edd473da29c	verified-evidence-required	- ✓06 **提交面**：本线 1 笔路径限定提交 `11e1759e7e`（`scripts/check` 5 文件
+.planning/ledger/gate-layout-takeover.md	3648827f9229	verified-evidence-required	- ✓10 **新门禁当场抓到他会话的登记遗漏并收口**：`check-appagent-observability -
+.planning/ledger/gate-layout-takeover.md	3d5b562d314b	verified-evidence-required	- ✓04 **过程缺陷（自交付）已修并留教训**：(A) 首版助手函数漏 import `readFileSync`，
+.planning/ledger/gate-layout-takeover.md	41093257796c	verified-evidence-required	- ✓02 **(B) `check-app-frontend-isolation.ts` 判据面缺陷已修**：ns 清
+.planning/ledger/gate-layout-takeover.md	529e48f1509b	verified-evidence-required	- ✓05 **(C) 第三方债归因完成（非我修）**：提交树 23 处 / 10 文件**未登记**违规（基线 0 条
+.planning/ledger/gate-layout-takeover.md	58b2020f1d55	verified-evidence-required	- ✓12 **接手第二轮（他会话迁移批次继续产出 ⇒ 同族回归复发，复检两次快照集不稳定）**：`check-all 
+.planning/ledger/gate-layout-takeover.md	8770efb03ffe	verified-evidence-required	- ✓07 **防复发 change 已交付并归档**（用户选定路径）：`harden-check-all-baseli
+.planning/ledger/gate-layout-takeover.md	8b6dcd9a17e4	verified-evidence-required	- ✓09 **复检（2026-10-04）：相关缺口逐项取证**（用户令「复检，还有什么相关缺口」）：
+.planning/ledger/gate-layout-takeover.md	aaad9536b12c	verified-evidence-required	- ✓11 **接手工作板剩余项（`workspace-pin` 归因 + 平台聚合 4 → 1）**：起点 = 板面唯
+.planning/ledger/gate-layout-takeover.md	c412ab7553cc	verified-evidence-required	- ✓01 **(A) `check-schema-single-source.ts` 判据面缺陷已修**：ns 内容经
+.planning/ledger/generative-ui-envelopes.md	03d342549c3f	verified-evidence-required	- ✓05 **裸 amend 并发事故已闭合**：B 归档后裸 `git commit --amend` 卷入他会话暂
+.planning/ledger/generative-ui-envelopes.md	b63b80aeb315	verified-evidence-required	- ✓04 **app-agent 全量回归**：**776 passed / 0 failed**（349.68s，串
+.planning/ledger/goal-gap-closure-residuals.md	11670a90528c	verified-evidence-required	- ✓08 `check-leaf-insert --fail` rc=0：新增 `inventory::positio
+.planning/ledger/goal-gap-closure-residuals.md	19d47cec1550	verified-evidence-required	- ✓11 共享 checkout dirty 全量清零（用户当轮指令「把 dirty 都修好」，覆盖 Core-2 单
+.planning/ledger/goal-gap-closure-residuals.md	1d0ce6d770ab	verified-evidence-required	- ✓10 `check-uid-code-literals --fail` 全扫 410 处归零（rc=0，扫描 12
+.planning/ledger/goal-gap-closure-residuals.md	3edfc35771c8	verified-evidence-required	- ✓05 零条目台账清偿范围：22 份中 21 份删除（缺席=空豁免经逐门禁对照实验确认），`ego-safe-cal
+.planning/ledger/goal-gap-closure-residuals.md	53bad5359a01	verified-evidence-required	- ✓06 `fix-meta-a11y-audit-residuals` 归档完成：change → `openspe
+.planning/ledger/goal-gap-closure-residuals.md	53bdbef29f71	verified-evidence-required	- ✓09 `check-uid-row-code-space --fail` rc=0（基线 1 / 新增 0）：判定
+.planning/ledger/goal-gap-closure-residuals.md	874d64280baf	verified-evidence-required	- ✓02 隔离复验：临时 clone + 故意 `GIT_DIR` 泄漏 ⇒ `scripts/{pre,parall
+.planning/ledger/goal-gap-closure-residuals.md	8cef36777556	verified-evidence-required	- ✓01 推送门禁：`8a70447bb..7210e626f`（20 提交 / 46 项 gate / wall 1
+.planning/ledger/goal-gap-closure-residuals.md	a4f194885043	verified-evidence-required	- ✓04 编排面：`run-gates --audit` 325 项（ns 面 71）、`check-precommi
+.planning/ledger/goal-gap-closure-residuals.md	e2d8ac1f176b	verified-evidence-required	- ✓03 台账面：`anti-pattern` 扩张 0 / 空壳 1（`ego-safe-calls.txt` ——
+.planning/ledger/goal-gap-closure-residuals.md	f0b84d56a8dc	verified-evidence-required	- ✓07 推复检归零：`bun scripts/pre/verify-queue.ts ensure --range 
+.planning/ledger/merge-push-20261117-blocked-by-mat-seed.md	0911591cbfe6	verified-evidence-required	- ✓07 模型面证据：`isahl_meta.meta_collections` 中 `zc_id_scale` 的 
+.planning/ledger/merge-push-20261117-blocked-by-mat-seed.md	187643dfc4cf	verified-evidence-required	- ✓11 `be8a3922b`：本区间新增/改写的 6 个禁令单元补可解析 `执行面:`（dialog-loop 步
+.planning/ledger/merge-push-20261117-blocked-by-mat-seed.md	31700aa56362	verified-evidence-required	- ✓01 远端 11 笔已并入：合并提交 `dcf520c15`（父 = `5133bc4b0` + `c147a14
+.planning/ledger/merge-push-20261117-blocked-by-mat-seed.md	34f52ba3c519	verified-evidence-required	- ✓03 commit 档 `commit-granularity` 用 `ALIOTH_ALLOW_BULK=1` 
+.planning/ledger/merge-push-20261117-blocked-by-mat-seed.md	43e28df75479	verified-evidence-required	- ✓08 他会话 WIP 未被收编：`Gateway/backend/Cargo.toml`（引用不存在的
+.planning/ledger/merge-push-20261117-blocked-by-mat-seed.md	464b3c776453	verified-evidence-required	- ✓09 `backup-snapshot-integrity` 在真实 push run 是 `⊘ 跳过`（`Bac
+.planning/ledger/merge-push-20261117-blocked-by-mat-seed.md	689f4303855f	verified-evidence-required	- ✓06 推送唯一真实红 = `repo-wide-gates` → `check-seed-leaf-targets
+.planning/ledger/merge-push-20261117-blocked-by-mat-seed.md	6be3c071562b	verified-evidence-required	- ✓05 `repo-layout` 收口 `3c0ee9891`：`local/`（evo-replay workt
+.planning/ledger/merge-push-20261117-blocked-by-mat-seed.md	6cd008ee9bed	verified-evidence-required	- ✓02 rt-gate 曾以 `check-id-json-precision`（8 处，本地存量、无基线）拒绝 m
+.planning/ledger/merge-push-20261117-blocked-by-mat-seed.md	8a09316255a5	verified-evidence-required	- ✓10 `aa5ea067f`：`rust-clippy-ratchet` 红（`app-agent/src/dia
+.planning/ledger/merge-push-20261117-blocked-by-mat-seed.md	f27631e9c05d	verified-evidence-required	- ✓04 anti-pattern 水位刷新 `e1f0e1528`：`ns-seed-dml` 台账登记 1 条（i
+.planning/ledger/nocobase-v3-borrowing-implementation.md	7800b172b340	verified-evidence-required	- ✓06 P2 完成实机验证：SIGTERM → `graceful shutdown (budget 4000ms)
+.planning/ledger/nocobase-v3-borrowing-implementation.md	9cea2aadb750	verified-evidence-required	- ✓07 P3 完成核心+实机：ns-revisions.sh 13 项 selftest、release 收尾接线、
+.planning/ledger/nocobase-v3-borrowing-implementation.md	b0c56f924d3d	verified-evidence-required	- ✓04 用户裁决：#5 = B 引入；revision 二期 = 本会话实施
+.planning/ledger/nocobase-v3-borrowing-implementation.md	d217a0a5d9d8	verified-evidence-required	- ✓08 P4 完成：注入（serveIndex 单一实现、缺文件零改动、坏 JSON/越键 fail-loud）4/
+.planning/ledger/nocobase-v3-borrowing-implementation.md	ecc16f566612	verified-evidence-required	- ✓09 评估文档已降级为索引（四项链接 change slug）；审计文档已追记二期结论；ENVIRONMENT_S
+.planning/ledger/ns-wip-convergence.md	0adec72b3719	verified-evidence-required	- ✓10 **`i18n-coverage`（ns 档 push）实测拦下并治本**：WZ 线本地提交 `69625d
+.planning/ledger/ns-wip-convergence.md	15f7bb6caba9	verified-evidence-required	- ✓12 **`ns-bootstrap-consistency`（push 档，平台档遍历全部挂载 ns）rc=0*
+.planning/ledger/ns-wip-convergence.md	17cd2db15cc3	verified-evidence-required	- ✓16 **残留 worktree 登记清理**：平台仓 `idx-staged-OvzYUW`（@`c5a4296
+.planning/ledger/ns-wip-convergence.md	1e0989053bf5	verified-evidence-required	- ✓27 **三项收口（用户指令 3→2→1；2026-10-16 本线）**：
+.planning/ledger/ns-wip-convergence.md	26d606e75d1b	verified-evidence-required	- ✓07 **仓库级判据**：`check-ns-derived-consistency`（平台档，5 ns）rc=0
+.planning/ledger/ns-wip-convergence.md	288116ec5a72	verified-evidence-required	- ✓08 **push 档实跑（WZ 仓，区间 `origin/main..HEAD` = 59 笔）**：`bash
+.planning/ledger/ns-wip-convergence.md	3875d601181a	verified-evidence-required	- ✓02 **SE 收敛**：丢弃启动器变体 + 回退 `Pre-Proc/SE/gateway-host/Cargo
+.planning/ledger/ns-wip-convergence.md	4044f47f92cc	verified-evidence-required	- ✓26 **WZ 推送实跑 + 环境态根因二次细化（新证据，直指模型侧两处缺陷）**：`git push origi
+.planning/ledger/ns-wip-convergence.md	48ca4497bef9	verified-evidence-required	- ✓28 **平台缺陷修复：验证树缺 `Deploy/{ns}/.env` ⇒ env 依赖 gate 每次推送 fa
+.planning/ledger/ns-wip-convergence.md	56a85f0cb843	verified-evidence-required	- ✓15 **fetch 整合（用户指令「先 fetch 整合各仓」）**：7 仓 `git fetch origin
+.planning/ledger/ns-wip-convergence.md	6062b0409d42	verified-evidence-required	- ✓23 **WZ 改名成规范对**（提交 `8ef085bfc`）：`fssc_detail_to_claim_de
+.planning/ledger/ns-wip-convergence.md	77fe7bd74803	verified-evidence-required	- ✓20 **六仓推送全部落地**（授权后补跑）：SE `18e5b0c..ec6c418`（`✅ stage=pus
+.planning/ledger/ns-wip-convergence.md	7c14b34ee413	verified-evidence-required	- ✓06 **WZ 二次整合**（合并期远端再前进 1 笔 `bee5f777f fix(outgo-wz): 页头层
+.planning/ledger/ns-wip-convergence.md	892d350e02ab	verified-evidence-required	- ✓13 **SE 仓 push 档证据**：hook 路径首败同 = `actor-identity-integri
+.planning/ledger/ns-wip-convergence.md	8a3ce3568173	verified-evidence-required	- ✓17 **推送实跑（用户授权后，七仓）**：四仓 ✔ 已推——Alioth `f0f22dc9..2158db56
+.planning/ledger/ns-wip-convergence.md	8c4f70a59296	verified-evidence-required	- ✓24 **wz 库重建已执行（环境态修复尝试，含实测归因）**：`namespace-db.sh sync WZ 
+.planning/ledger/ns-wip-convergence.md	97e755e19579	verified-evidence-required	- ✓21 **WZ 推送前再整合一次远端前进**（`1ab1a715e fix(transport-wz): …限位 
+.planning/ledger/ns-wip-convergence.md	a5bdbf0fc2a4	verified-evidence-required	- ✓14 **四个「仅 bootstrap」仓（Alioth / AVIC-CAASEC / Cosmic-Tools
+.planning/ledger/ns-wip-convergence.md	a6c0b6d943f0	verified-evidence-required	- ✓25 **复检（2026-10-14 第二轮）——平台面已推完成，仅 WZ 一笔待解**：逐项实测
+.planning/ledger/ns-wip-convergence.md	b8de83f4d2f4	verified-evidence-required	- ✓09 **余下 push 档复跑（排除 MAT 阻断项）**：`run-gates --stage push --
+.planning/ledger/ns-wip-convergence.md	c966131daec6	verified-evidence-required	- ✓03 **WZ 合并 origin/main（16 笔）**：冲突 4 处逐项收敛——
+.planning/ledger/ns-wip-convergence.md	cc7e6d76da69	verified-evidence-required	- ✓05 **`.alioth/bootstrap.sh` 六仓提交**（`2158db56` / `966c47e5
+.planning/ledger/ns-wip-convergence.md	d22f3f4acafb	verified-evidence-required	- ✓19 **平台推送阻断项 = 验证器缺陷（已修）**：`check-all-diff` 在 clean workt
+.planning/ledger/ns-wip-convergence.md	d3b85216e23d	verified-evidence-required	- ✓22 **平台侧两项 in-range 回归按门禁自带通道收敛**（提交 `92854cdfd8`）：`repo-
+.planning/ledger/ns-wip-convergence.md	dcd096ca1605	verified-evidence-required	- ✓04 **Deploy 随包镜像漂移（提交档门禁实测拦下并治本）**：`seed-layer-ownership`
+.planning/ledger/ns-wip-convergence.md	e4d0df221121	verified-evidence-required	- ✓11 **push 档终态证据（WZ 仓，区间 59 笔 / 文件域 328）**：按 ns profile 可执
+.planning/ledger/ns-wip-convergence.md	f4b4c9783ff6	verified-evidence-required	- ✓01 **三仓快进（Alioth / AVIC-CAASEC / Cosmic-Tools）**：丢弃本地启动器变
+.planning/ledger/ns-wip-convergence.md	fc669a58d05b	verified-evidence-required	- ✓18 **MAT 身份链缺口已收敛（走设计通道，非自造内容）**：`Pre-Proc/MAT/seed/` 确实无
+.planning/ledger/optimize-gateway-auth-hot-path.md	177ea6c97ed4	verified-evidence-required	- ✓01 单次 evaluation 与连接复用已实现；PEP 19/19、SSO 主体门 4/4、CSRF 7/7、
+.planning/ledger/optimize-gateway-auth-hot-path.md	20d39560a15f	verified-evidence-required	- ✓02 全仓阻塞复现：ai-agent 缺 read/候选关系边；SSO 缺 default policy clas
+.planning/ledger/optimize-gateway-auth-hot-path.md	2fa85fffe2fc	verified-evidence-required	- ✓03 标准 reset-db --test 恢复种子后 SSO/Gateway 原失败用例全过；ai-agent 
+.planning/ledger/optimize-gateway-auth-hot-path.md	3c391ca7855d	verified-evidence-required	- ✓09 换装与端到端复测（2026-10-27）：`ctl --ns WZ restart sso` 触发 laun
+.planning/ledger/optimize-gateway-auth-hot-path.md	434b1ca4b43a	verified-evidence-required	- ✓07 用户裁决「不是只归属，全部修复」批（平台 4c5cdf959e + a3593efc55；ns 仓 Alio
+.planning/ledger/optimize-gateway-auth-hot-path.md	6e36d301543a	verified-evidence-required	- ✓08 run5 揭面并闭合：ENOSPC（rust-clean 4.7G + 快照兑现；前端全段复绿 64/64）
+.planning/ledger/optimize-gateway-auth-hot-path.md	82fb9c307d75	verified-evidence-required	- ✓05 测试库治理链（用户授权）：reset-db --test → reset-ngac-seed（套餐+NGAC
+.planning/ledger/optimize-gateway-auth-hot-path.md	875b072394ef	verified-evidence-required	- ✓04 实施期自造回归已修：ai-agent 按查询实体表收窄属权 ⇒ relation_tools 2 例跨表属权
+.planning/ledger/optimize-gateway-auth-hot-path.md	a25d77e664d8	verified-evidence-required	- ✓06 实现面已提交 5ae20d686f（9 文件，提交车道路径限定）；判据面+门禁全绿；4.3 未勾、不归档（用
+.planning/ledger/optimize-gateway-auth-hot-path.md	cd8cf154bf09	verified-evidence-required	- ✓11 基线口径更正（2026-10-27 逐行复核）：3.13ms/12.30ms 窗口为混装栈 fail-clo
+.planning/ledger/optimize-gateway-auth-hot-path.md	dab53bdccc9e	verified-evidence-required	- ✓10 混合版本窗口定性：BE 先换（02:53）而 SSO 未重启时 `evaluate` 404 ⇒ PEP 对
+.planning/ledger/org-public-knowledge-lifecycle.md	904baeabf102	verified-evidence-required	- ✓06 用户裁决收口（2026-11-18，AskUserQuestion 实录）— ?01 承载形态 = **C 
+.planning/ledger/org-public-knowledge-lifecycle.md	c34f82ee8667	verified-evidence-required	- ✓03 缺口 ③ 坐实：`knowledge_domains.rs` 仅有 `sql_insert`(:79)/`s
+.planning/ledger/org-public-knowledge-lifecycle.md	d42886694ed8	verified-evidence-required	- ✓02 缺口 ④ 坐实：`Gateway/backend/src/api/knowledge.rs` 与 `Fram
+.planning/ledger/platform-active-changes-sweep.md	083c5ff45e4c	verified-evidence-required	- ✓21 **prototype-contract 基线清零**（b2b5d0f5b）：尾条目标原型已在 ns 仓退役
+.planning/ledger/platform-active-changes-sweep.md	2cedce143c54	verified-evidence-required	- ✓17 **credential-ocr 验证半实测收口**（ac541b910 + 归档 a30bc0d28）：v
+.planning/ledger/platform-active-changes-sweep.md	52b405fa3cf6	verified-evidence-required	- ✓23 **inline-search 5.2 SE Track 2 实测收口**（7756571d3）：`mise
+.planning/ledger/platform-active-changes-sweep.md	5d6d00cba4c3	verified-evidence-required	- ✓01–✓15（前序，见 git 963231adb 前各提交）。
+.planning/ledger/platform-active-changes-sweep.md	adcfb11ffe3e	verified-evidence-required	- ✓18 **settlement 幂等测试**（6cdfaadb8）：`settlement_confirm_ide
+.planning/ledger/platform-active-changes-sweep.md	bb27619c75a5	verified-evidence-required	- ✓16 **模型对齐媒体化全链落地**（6365c898e + 归档 6d527a3c9）：模型实查 = `tick
+.planning/ledger/platform-active-changes-sweep.md	c616e1f03225	verified-evidence-required	- ✓20 **counting-leaf 归档**（852ebb795）：Cosmic 适配先行落地实证（8f58d8
+.planning/ledger/platform-active-changes-sweep.md	d8d5e0497e39	verified-evidence-required	- ✓19 **align-portal-attachment-root 归档**（034e89760）：7.5 定性（
+.planning/ledger/platform-active-changes-sweep.md	fb1049bef8c6	verified-evidence-required	- ✓22 终态（2026-11-07）：**归档 ×8**（两日：outbound-bootstrap/split-b
+.planning/ledger/portal-attachment-root-fix.md	30e304224a0e	verified-evidence-required	- ✓10 **盒上代码更新 + 重建 + 重启（2026-10-14，用户「更新线上、重启项目」）**— by: 主 
+.planning/ledger/portal-attachment-root-fix.md	5cceb9851450	verified-evidence-required	- ✓09 **顺带取证的残留（非本症状，登记未动）**：平台侧「合同附件 / 指令单」类文件行经 `/api/file
+.planning/ledger/portal-attachment-root-fix.md	61e6b07a4bcd	verified-evidence-required	- ✓04 收口提交 `5b5e862f0a`（15 文件 +770/−14，路径限定，`commit-private.
+.planning/ledger/portal-attachment-root-fix.md	6b457fed099c	verified-evidence-required	- ✓05 验证证据：`cargo check` 三 crate rc=0（1m52s）；`cargo clippy` 
+.planning/ledger/portal-attachment-root-fix.md	70063c46825d	verified-evidence-required	- ✓03 平台读径与授权面已核（`waybill_detail.rs::document_detail` 无授权过滤；
+.planning/ledger/portal-attachment-root-fix.md	8cac2b822106	verified-evidence-required	- ✓12 **用户改动上线（2026-10-14 第二轮，用户问「怎么线上更新后没看到的」）**— by: 主 age
+.planning/ledger/portal-attachment-root-fix.md	984f9bbfc994	verified-evidence-required	- ✓02 字节实况：门户写 `<仓根>/data/portal-documents`（213 文件，17:36 仍在写
+.planning/ledger/portal-attachment-root-fix.md	9f07712b5bbf	verified-evidence-required	- ✓01 盒上证据链（只读实跑，2026-10-13）：运单详情 API 200 且含 8 附件；`/api/file
+.planning/ledger/portal-attachment-root-fix.md	9fdde8419fc8	verified-evidence-required	- ✓11 **并发会话碰撞处置（无内容丢失）**：① 我的 ns 仓 `--amend` 误吞**他们会话当时暂存的 
+.planning/ledger/portal-attachment-root-fix.md	bf31f3cd4289	verified-evidence-required	- ✓07 **通用化（同 change 续，2026-10-13）**：根解析从「相对进程 CWD」改为「部署包锚」—
+.planning/ledger/portal-attachment-root-fix.md	da666e1559a4	verified-evidence-required	- ✓06 未推送、未触碰线上（用户指令）— by: `git log origin/main..HEAD` 含本提交；
+.planning/ledger/portal-attachment-root-fix.md	ef913f4d7b50	verified-evidence-required	- ✓08 **线上执行（2026-10-14，用户授权「继续线上的操作」）**— by: 主 agent 实跑（盒 `
+.planning/ledger/prd-gate-pre-tier-and-plane-convergence.md	01bbe618fb39	verified-evidence-required	- ✓09 **pre 层入口死路修复 + 与 dev 对称的 mise 入口（用户线索直出）**：用户提议 `mise
+.planning/ledger/prd-gate-pre-tier-and-plane-convergence.md	0321bd8e23f6	verified-evidence-required	- ✓02 **pre 层强化（除实跑外全绿）**：`Deploy/WZ/.env.pre`（`DATABASE_URL
+.planning/ledger/prd-gate-pre-tier-and-plane-convergence.md	41995d463d36	verified-evidence-required	- ✓05 **真机暴露的前端真缺陷（已修）**：页面显示陈旧状态之根因**不是** react-query，而是 `@
+.planning/ledger/prd-gate-pre-tier-and-plane-convergence.md	4b561be170d3	verified-evidence-required	- ✓07 **凭据门禁内联 `#[cfg(test)]` 豁免（L1 change，已归档）**：`check-sec
+.planning/ledger/prd-gate-pre-tier-and-plane-convergence.md	4e7b654e52e1	verified-evidence-required	- ✓12 **pre 编排实跑（用户「处理阻塞待办」授权端口窗口）**：`mise run pre:wz` 实跑并逐组
+.planning/ledger/prd-gate-pre-tier-and-plane-convergence.md	5a69bf3edbf3	verified-evidence-required	- ✓06 **AppAgent 测试夹具命名空间归位**：需求门禁夹具按 `app_dir()` 落盘 ⇒ 字面量 n
+.planning/ledger/prd-gate-pre-tier-and-plane-convergence.md	65dd15313537	verified-evidence-required	- ✓04 **运行时发布链收敛**：Meta publish 只触发运行时平面晋升入口；`Release/SSO` 溯
+.planning/ledger/prd-gate-pre-tier-and-plane-convergence.md	a6c04ea5af8d	verified-evidence-required	- ✓03 **PRD 需求门禁**：`isahl_meta` 需求对象 + 本体覆盖校验（复用 alioth-gen 
+.planning/ledger/prd-gate-pre-tier-and-plane-convergence.md	d9ad9da498a5	verified-evidence-required	- ✓01 **门户角色改名（Ex-Agent）全链路 + 活规约收敛**：代码/门禁/测试/i18n/侧栏键/ns 仓
+.planning/ledger/prd-gate-pre-tier-and-plane-convergence.md	e6e6a512d050	verified-evidence-required	- ✓10 **pre 端口面归位槽位 + `--dry-run`（用户裁决「同一刻只能跑一层是对的」后把不变量变成结构
+.planning/ledger/prd-gate-pre-tier-and-plane-convergence.md	ed2dbc06af1a	verified-evidence-required	- ✓08 **归档后一致性复核**：并行会话批量归档（176 + 7 + 后续，活规约 107 文件变更）之后，我的 
+.planning/ledger/prd-gate-pre-tier-and-plane-convergence.md	efcb1a36ff58	verified-evidence-required	- ✓11 **prod 与 pre 同修（用户裁决「也一样修」）**：`scripts/prod/start.sh`（
+.planning/ledger/se-fine-grained-model-mapping.md	19191404ec84	verified-evidence-required	- ✓24 **里程碑节点统计独立模块**：`milestone-stats`（单块；App tab 第 2 位，紧随研
+.planning/ledger/se-fine-grained-model-mapping.md	19da4b78cca9	verified-evidence-required	- ✓06 模型零命中字段（name+title 检索）：`wbs` `station` `center` `limit
+.planning/ledger/se-fine-grained-model-mapping.md	1b1cfdb2c342	verified-evidence-required	- ✓08 **rd-milestone 改造完成并通过测试**：`timeline.milestones` → `zc
+.planning/ledger/se-fine-grained-model-mapping.md	1cd143a4cc21	verified-evidence-required	- ✓12 **成本要素去 v_filter**（身份仍 tags-finance）：限额 → `zc_id_ratio
+.planning/ledger/se-fine-grained-model-mapping.md	1e918fd67083	verified-evidence-required	- ✓18 **限额载体改 `zc_id_scal-common`**：`check-seed-layer-owners
+.planning/ledger/se-fine-grained-model-mapping.md	23dd3588a1cc	verified-evidence-required	- ✓17 最终重建 + 冒烟：`/health` ok；`/cost-elements` 13 行（parent/ex
+.planning/ledger/se-fine-grained-model-mapping.md	2cc4667ca1b1	verified-evidence-required	- ✓14 **站点码**：`CodeChangeRequest` 增 `oldStationCode`/`newSta
+.planning/ledger/se-fine-grained-model-mapping.md	456e61c50444	verified-evidence-required	- ✓20 门禁：`check-openspec-delta-integrity --fail` 阻断 0；`opens
+.planning/ledger/se-fine-grained-model-mapping.md	563394a2c04d	verified-evidence-required	- ✓30 **叶表/坐标/类契约收口（check-leaf-insert 0 违规）**：?06 根因 = 本机把 `
+.planning/ledger/se-fine-grained-model-mapping.md	5989c1fa9ced	verified-evidence-required	- ✓13 **sap-execution 映射同步**：成本要素费用类型读取改关系桥（`cost_element_by
+.planning/ledger/se-fine-grained-model-mapping.md	7167733d985d	verified-evidence-required	- ✓02 SHDQ 侧结构：**41 表 / 341 列**（解析 `src/**/*.rs` 的 `CREATE T
+.planning/ledger/se-fine-grained-model-mapping.md	766f89cef971	verified-evidence-required	- ✓10 文档同步（里程碑段）：`ONTOLOGY_SPEC.md` §5 + `domain-mapping.md`
+.planning/ledger/se-fine-grained-model-mapping.md	87cecbaacb27	verified-evidence-required	- ✓03 表级承接三分：本体真字段 20 张 / JSON 兜底 8 张 / 平台能力 12 张 / 派生 1 张。
+.planning/ledger/se-fine-grained-model-mapping.md	a12d5d112026	verified-evidence-required	- ✓01 6173 = `SHDQ-Budget-MGM`（`/home/isahl/WorkSpace/SHDQ-B
+.planning/ledger/se-fine-grained-model-mapping.md	a3b9c909f145	verified-evidence-required	- ✓26 **种子数据直接改（用户裁定）**：`Framework/seed/seed-dimensions.sql`
+.planning/ledger/se-fine-grained-model-mapping.md	a61f82075a35	verified-evidence-required	- ✓28 **审批框架保持 JSON（用户裁决 2026-11-02「审批不改了」）**：`zc_id_even-ap
+.planning/ledger/se-fine-grained-model-mapping.md	acae05cad48f	verified-evidence-required	- ✓11 SE dev 重启（`mise run dev:se -- --daemon`，重建 4m19s）并冒烟：`
+.planning/ledger/se-fine-grained-model-mapping.md	ad9947eaa0c3	verified-evidence-required	- ✓15 **budget-analysis 去 timeline**：计划完成日期改 `zc_id_operatio
+.planning/ledger/se-fine-grained-model-mapping.md	b1eb04b65b11	verified-evidence-required	- ✓21 **模型对齐 v10.0.51**：`bash scripts/db/apply-model.sh`（SE 
+.planning/ledger/se-fine-grained-model-mapping.md	b21265ba85b3	verified-evidence-required	- ✓22 节点属性种子 `Pre-Proc/SE/seed/seed-se-milestone-attrs.sql`（
+.planning/ledger/se-fine-grained-model-mapping.md	bcfd74645ba2	verified-evidence-required	- ✓19 冒烟（最新二进制）：`/cost-elements` 读到 13 行；PATCH 95/120 生效并回读；
+.planning/ledger/se-fine-grained-model-mapping.md	c0ecdaa23acb	verified-evidence-required	- ✓25 **SAP 域按 WZ 先例收敛**（用户指令「表找不到参考 wz 项目的例子」）：
+.planning/ledger/se-fine-grained-model-mapping.md	c49f7aa01f50	verified-evidence-required	- ✓16 全仓复扫（`Pre-Proc/SE/Sources/Apps/Services/*/backend/src`
+.planning/ledger/se-fine-grained-model-mapping.md	cdb562550a9c	verified-evidence-required	- ✓07 change 落档并通过校验：`Alioth-NS-SE/openspec/changes/fix-se-u
+.planning/ledger/se-fine-grained-model-mapping.md	d7212015f7d8	verified-evidence-required	- ✓29 change 已归档：`openspec/changes/archive/2026-11-02-fix-se
+.planning/ledger/se-fine-grained-model-mapping.md	dd285a14ebc9	verified-evidence-required	- ✓23 **节点统计独立为 milestone-stats 模块**：新模块（单块；routePrefix /mil
+.planning/ledger/se-fine-grained-model-mapping.md	e7413344b56d	verified-evidence-required	- ✓04 字段级缺口（按「不存 JSON」口径）：里程碑日期 5+3 列、成本要素属性 5 列、节点模板 2 列、
+.planning/ledger/se-fine-grained-model-mapping.md	f02f244ff0f1	verified-evidence-required	- ✓05 细表定位（`isahl_meta` + 物理列）：`zc_id_operation`（ck_cate-pro
+.planning/ledger/se-fine-grained-model-mapping.md	f6221d45fd55	verified-evidence-required	- ✓09 **rd-project 改造完成并通过测试**：分类启停 `v_filter` → `zc_id_life
+.planning/ledger/se-fine-grained-model-mapping.md	f6ba4e253e92	verified-evidence-required	- ✓31 **前端"挂了"根因 = 测试桩占用 SE 槽位**（2026-11-02）：`edge-router.te
+.planning/ledger/spec-enforcement-declaration-cleanup.md	0d7033fa03cc	verified-evidence-required	- ✓06 **B2 收口（ngac 族清零）**：`ngac-condition`（3 块 / 13 条）+ `nga
+.planning/ledger/spec-enforcement-declaration-cleanup.md	631195ead6c0	verified-evidence-required	- ✓05 **B2 进度（余续）**：`ngac-label-decision-predicate`（1 块 / 12
+.planning/ledger/spec-enforcement-declaration-cleanup.md	787bdd9f8a33	verified-evidence-required	- ✓03 **首刀（B1 首块组）**：`openspec/specs/appagent-tool-replay/sp
+.planning/ledger/spec-enforcement-declaration-cleanup.md	9a121e9fbc85	verified-evidence-required	- ✓02 **分类口径实证（改写「2090 全是机器不可检」的误读）**：三类样本各取证一次 —— ① 已有匹配门禁（
+.planning/ledger/spec-enforcement-declaration-cleanup.md	b1eb310162c3	verified-evidence-required	- ✓04 **B2 进度（ngac 族）**：`ngac-grant-authoring`（7 块 / **18 条*
+.planning/ledger/spec-enforcement-declaration-cleanup.md	e4513aea4ce9	verified-evidence-required	- ✓01 **门禁落地（前置）**：`add-spec-enforcement-declaration-gate` +
+.planning/ledger/spec-enforcement-declaration-cleanup.md	ee2c484cdd4a	verified-evidence-required	- ✓07 **B3 收口（chat + openapi 族）**：`chat-ai`（31 块 / **68 条**）

@@ -10,11 +10,8 @@
 set -euo pipefail
 
 # ── 颜色（重复 source 无害） ─────────────────────────────
-GREEN='\033[0;32m'
-YELLOW='\033[1;33m'
-RED='\033[0;31m'
-BLUE='\033[0;34m'
-NC='\033[0m'
+# 单源：scripts/lib/ansi.sh（tty 门控；非 tty/管道自动素色）
+source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/ansi.sh"
 
 # ── 日志（前缀 = COMPONENT_TAG，未设则时间戳） ─────────────
 _start_prefix() {

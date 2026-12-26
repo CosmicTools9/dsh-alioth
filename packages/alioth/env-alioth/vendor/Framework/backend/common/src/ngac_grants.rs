@@ -197,6 +197,96 @@ where
 }
 
 /// **撤销**指定 right 集（差异收缩，唯一实现）——[`grant_rights`] 的反向对偶：
+/// UA 名 → `ngac_user_attribute.id`（唯一实现：ns 业务面 MUST NOT 手写该读径，
+/// `ngac-decision-chain-single-source` 规则 P3；软删行不可见，`deleted_at IS NULL`）。
+/// 未命中 ⇒ `None`（调用方 fail-visible，MUST NOT 静默建 UA）。
+pub async fn user_attribute_id_by_name<'c, E>(
+    exec: E,
+    ua_name: &str,
+) -> Result<Option<i64>, AliothError>
+where
+    E: Executor<'c, Database = Postgres>,
+{
+    let id: Option<i64> = sqlx::query_scalar(
+        "SELECT id FROM isahl_auth.ngac_user_attribute \
+         WHERE o_name = $1 AND deleted_at IS NULL LIMIT 1",
+    )
+    .bind(ua_name)
+    .fetch_optional(exec)
+    .await
+    .map_err(AliothError::from_sqlx)?;
+    Ok(id)
+}
+
+/// 按名幂等确保 UA（部门/角色等业务授权标签）：已存在返回其 id，否则在指定策略类
+/// （缺省取首个类）下插入。无可用策略类 ⇒ `None`（调用方 fail-visible，MUST NOT 静默造类）。
+pub async fn ensure_named_user_attribute(
+    pool: &sqlx::PgPool,
+    ua_name: &str,
+    policy_class_name: Option<&str>,
+) -> Result<Option<i64>, AliothError> {
+    if let Some(id) = user_attribute_id_by_name(pool, ua_name).await? {
+        return Ok(Some(id));
+    }
+    let id: Option<i64> = sqlx::query_scalar(
+        "INSERT INTO isahl_auth.ngac_user_attribute(id, o_name, fk_policy_class) \
+         SELECT isahl.gen_next_zuid(), $1, pc.id \
+           FROM isahl_auth.ngac_policy_class pc \
+          WHERE ($2::text IS NULL \
+                 AND pc.id = (SELECT id FROM isahl_auth.ngac_policy_class ORDER BY id LIMIT 1)) \
+             OR pc.o_name = $2 \
+          LIMIT 1 RETURNING id",
+    )
+    .bind(ua_name)
+    .bind(policy_class_name)
+    .fetch_optional(pool)
+    .await
+    .map_err(AliothError::from_sqlx)?;
+    Ok(id)
+}
+
+/// 按可读标识前缀批量撤销 right（部门文件清理等），与 [`revoke_rights`] 同一
+/// 「软删/收缩」语义；`identifier_like` 使用 SQL LIKE 模式（如 `%/%/%`）。
+pub async fn revoke_rights_matching_identifier<'c, E>(
+    exec: E,
+    resource_type: &str,
+    ua_name: &str,
+    identifier_like: &str,
+    rights: &[&str],
+) -> Result<u64, AliothError>
+where
+    E: Executor<'c, Database = Postgres>,
+{
+    let sql = "WITH target AS ( \
+                 SELECT a.id, \
+                        ARRAY(SELECT x FROM unnest(a.ak_access_rights) x \
+                              WHERE x <> ALL(ARRAY(SELECT id FROM isahl_auth.ngac_access_right \
+                                                   WHERE o_name = ANY($5)))) AS remaining \
+                   FROM isahl_auth.ngac_association a \
+                   JOIN isahl_auth.ngac_user_attribute ua ON ua.id = a.fk_user_attribute \
+                   JOIN isahl_auth.ngac_object_attribute oa ON oa.id = a.fk_object_attribute \
+                  WHERE ua.o_name = $1 AND ua.deleted_at IS NULL \
+                    AND oa.resource_type = $2 AND oa.resource_identifier LIKE $3 \
+                    AND oa.deleted_at IS NULL AND a.deleted_at IS NULL \
+               ) \
+               UPDATE isahl_auth.ngac_association a \
+                  SET ak_access_rights = t.remaining, \
+                      deleted_at = CASE WHEN cardinality(t.remaining) = 0 THEN NOW() ELSE a.deleted_at END \
+                 FROM target t \
+                WHERE a.id = t.id AND a.ak_access_rights <> t.remaining";
+    let rights_vec: Vec<String> = rights.iter().map(|r| (*r).to_string()).collect();
+    let result = sqlx::query(sql)
+        .bind(ua_name)
+        .bind(resource_type)
+        .bind(identifier_like)
+        .bind(&rights_vec)
+        .bind(&rights_vec)
+        .execute(exec)
+        .await
+        .map_err(AliothError::from_sqlx)?;
+    Ok(result.rows_affected())
+}
+
 /// 从匹配 association 的 `ak_access_rights` 中剔除给定 right；剩余为空 ⇒ 软删该行
 /// （`deleted_at = NOW()`，不再供权）；剩余非空 ⇒ 原地收缩。right 集内不存在的码为 no-op。
 ///

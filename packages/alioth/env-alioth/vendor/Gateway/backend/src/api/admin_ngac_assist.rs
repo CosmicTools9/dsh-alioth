@@ -522,7 +522,7 @@ pub(crate) async fn propose(
         }
     };
 
-    // LLM 装配（turn seam 单入口：approval::llm_assist 单实现；不可用 fail-closed）
+    // LLM 装配（turn seam 单入口：llm::assist 单实现；不可用 fail-closed）
     let llm = match turn::load_llm(pool).await {
         Ok(s) => s,
         Err(e) => {

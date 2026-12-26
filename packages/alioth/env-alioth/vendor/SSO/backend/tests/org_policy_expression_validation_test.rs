@@ -51,30 +51,30 @@ async fn actor(pool: &PgPool) -> (i64, String) {
 }
 
 async fn cleanup_actor(pool: &PgPool, uid: i64) {
-    let _ = sqlx::query(
+    let _ = ::common::testing::cleanup_exec!(
+        pool,
         "DELETE FROM isahl_audit.audit_events WHERE user_id = $1 AND operation LIKE 'policy.%'",
-    )
-    .bind(uid)
-    .execute(pool)
-    .await;
-    let _ = sqlx::query("DELETE FROM isahl_auth.auth_users WHERE id = $1")
-        .bind(uid)
-        .execute(pool)
-        .await;
+        uid
+    );
+    let _ = ::common::testing::cleanup_exec!(
+        pool,
+        "DELETE FROM isahl_auth.auth_users WHERE id = $1",
+        uid
+    );
 }
 
 async fn cleanup(pool: &PgPool, code_prefix: &str) {
-    let _ = sqlx::query(
+    let _ = ::common::testing::cleanup_exec!(
+        pool,
         "DELETE FROM isahl_auth.org_policy_rule WHERE policy_class_id IN \
          (SELECT id FROM isahl_auth.org_policy_class WHERE code LIKE $1)",
-    )
-    .bind(format!("{code_prefix}%"))
-    .execute(pool)
-    .await;
-    let _ = sqlx::query("DELETE FROM isahl_auth.org_policy_class WHERE code LIKE $1")
-        .bind(format!("{code_prefix}%"))
-        .execute(pool)
-        .await;
+        format!("{code_prefix}%")
+    );
+    let _ = ::common::testing::cleanup_exec!(
+        pool,
+        "DELETE FROM isahl_auth.org_policy_class WHERE code LIKE $1",
+        format!("{code_prefix}%")
+    );
 }
 
 fn class_input(

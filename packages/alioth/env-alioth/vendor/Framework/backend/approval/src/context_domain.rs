@@ -73,8 +73,8 @@ pub fn flow_context_insert_sql(domain: &str, table: &str) -> Option<&'static str
         "zc_id_even-alert" => Some(
             r#"INSERT INTO isahl."zc_id_even-alert" (notice, _t_, created_by_id, dk_scene, dk_factor, dk_function) VALUES ($1, 'flow-context', $2, $3, $4, $5) RETURNING id"#,
         ),
-        "zc_id_even-counting" => Some(
-            r#"INSERT INTO isahl."zc_id_even-counting" (notice, _t_, created_by_id, dk_scene, dk_factor, dk_function) VALUES ($1, 'flow-context', $2, $3, $4, $5) RETURNING id"#,
+        "zc_id_task-counting" => Some(
+            r#"INSERT INTO isahl."zc_id_task-counting" (notice, _t_, created_by_id, dk_scene, dk_factor, dk_function) VALUES ($1, 'flow-context', $2, $3, $4, $5) RETURNING id"#,
         ),
         "zc_id_even-issue" => Some(
             r#"INSERT INTO isahl."zc_id_even-issue" (notice, _t_, created_by_id, dk_scene, dk_factor, dk_function) VALUES ($1, 'flow-context', $2, $3, $4, $5) RETURNING id"#,

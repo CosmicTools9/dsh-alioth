@@ -32,7 +32,21 @@ const SCRIPT_ROOT = resolve(import.meta.dirname, "../..");
  * 仓身份判定因此有第二份 TS 实现 → 门禁 `check-repo-root-single-source.ts`）。
  */
 export function callerRepoRoot(): string {
-  const top = repoRootOf(process.cwd());
+  return callerRepoRootOf(SCRIPT_ROOT);
+}
+
+/**
+ * 调用方仓根（可注入回落根与起点目录）。
+ *
+ * 供**共用工具**复用（如 `ns-mounts.ts::resolveToolScope`）：工具的作用域缺省 = 调用方仓，
+ * 但其「模块位置兜底」是工具自身仓根，故回落值必须由调用方给入——语义仍由本函数单点持有，
+ * MUST NOT 在工具内重写「有 `Pre-Proc/` 才算调用方仓」的判断。
+ */
+export function callerRepoRootOf(
+  fallbackRoot: string,
+  cwd: string = process.cwd(),
+): string {
+  const top = repoRootOf(cwd);
   if (top !== null && existsSync(join(top, "Pre-Proc"))) return top;
-  return SCRIPT_ROOT;
+  return fallbackRoot;
 }

@@ -1,0 +1,18 @@
+# ns-business 能力基线（归属 Alioth-NS-<ns> 的存量冻结集；ratchet，只减不增）
+# 再生：bun scripts/check/check-openspec-index-drift.ts --dump-ns-business > scripts/check/baselines/ns-business-capabilities.txt
+# 规约引用：openspec/specs/spec-governance（platform-capability-admission）
+accounts-receivable
+airworthiness-contract-alignment
+alioth-modules
+alioth-modules-services
+carrier-portal
+consign-chain-data-integrity
+dict-components
+dk-static-binding
+fence-data-chain
+flow-designer
+material-master
+se-budget
+vehicle-form-dict
+wz-order
+yecai-payable

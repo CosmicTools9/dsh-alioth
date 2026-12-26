@@ -248,9 +248,25 @@ pub async fn create_vehicle_plate(
     }
 
     // 坐标三元组：身份族 = JE / FJA / ↑_DA（与 identity-org 既有身份写径同源）
+    let plate_kind_label = common::plate::plate_kind_label(plate);
     let identity_id: i64 = match existing_identity {
         // 复用既有活动身份行（同值同分类一行；本段与既有绑定期间不重叠）
-        Some(id) => id,
+        Some(id) => {
+            if let Some(label) = plate_kind_label {
+                sqlx::query(
+                    "UPDATE \"isahl\".\"zc_id_identity\" \
+                        SET dname = $1, updated_by_id = $2 \
+                      WHERE id = $3 AND deleted_at IS NULL AND dname IS DISTINCT FROM $1",
+                )
+                .bind(label)
+                .bind(user_id)
+                .bind(id)
+                .execute(&mut *tx)
+                .await
+                .map_err(ApiError::from_sqlx)?;
+            }
+            id
+        }
         None => {
             let (dk_scene, dk_factor, dk_function) =
                 ontology_binding::resolve_conn(&mut tx, ("JE", "FJA", "↑_DA"))
@@ -265,11 +281,12 @@ pub async fn create_vehicle_plate(
                 .unwrap_or_else(|| format!("车牌-{plate}"));
             sqlx::query_scalar(
                 "INSERT INTO \"isahl\".\"zc_id_identity\" \
-                 (notice, identity, ck_category, created_by_id, updated_by_id, dk_scene, dk_factor, dk_function) \
-                 VALUES ($1, $2, $3, $4, $4, $5, $6, $7) RETURNING id",
+                 (notice, identity, dname, ck_category, created_by_id, updated_by_id, dk_scene, dk_factor, dk_function) \
+                 VALUES ($1, $2, $3, $4, $5, $5, $6, $7, $8) RETURNING id",
             )
             .bind(&description)
             .bind(plate)
+            .bind(plate_kind_label)
             .bind(category_id)
             .bind(user_id)
             .bind(dk_scene)

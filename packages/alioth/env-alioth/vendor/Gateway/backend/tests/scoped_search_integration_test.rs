@@ -8,12 +8,21 @@
 use actix_web::{test, web, App};
 use alioth_gateway::api::legal_search::configure_routes as legal_routes;
 use alioth_gateway::api::standard_search::configure_routes as standard_routes;
+use common::sql_dispatch::{DynamicSql, Ident, SqlPart};
 use common::testing::connect_test_db;
 use serde_json::{json, Value};
 use sqlx::PgPool;
 
 const LEGAL_KW: &str = "KM-T-SS-LEGAL-KW";
 const STD_KW: &str = "KM-T-SS-STD-KW";
+/// level 过滤夹具（公共域 air-caac：不受 org 行级可见性影响；测试自建自清）
+const STD_AIR_CODE: &str = "KM-T-SS-STD-AIR";
+const STD_AIR_KW: &str = "KM-T-SS-AIR-KW";
+const STD_AIR_LEVEL: &str = "enterprise";
+/// org 域夹具（`zc_id_stan-operation`）：未认证请求 MUST fail-closed 零命中
+const STD_OP_CODE: &str = "KM-T-SS-STD-OP";
+const STD_OP_KW: &str = "KM-T-SS-OP-KW";
+const STD_OP_LEVEL: &str = "enterprise";
 
 /// legal fixtures：civil 4 条（首条 notice 与关键词全等）+ intl 1 条（含关键词）
 const LEGAL_CIVIL: &[(&str, &str)] = &[
@@ -66,17 +75,28 @@ async fn cleanup(pool: &PgPool) {
         "zc_id_law-intl-article",
         "zc_id_stan-fin-ifrs-article",
         "zc_id_stan-fin-gaap-article",
+        "zc_id_stan-air-caac-article",
+        "zc_id_stan-operation",
     ] {
-        let sql = format!(r#"DELETE FROM isahl."{table}" WHERE code LIKE 'KM-T-SS-%'"#);
-        let _ = sqlx::query(sqlx::AssertSqlSafe(sql)).execute(pool).await;
+        let _ = ::common::testing::cleanup_run(
+            pool,
+            "KM-T-SS-",
+            &[::common::testing::CleanupTarget::new(
+                "isahl", table, "code",
+            )],
+        )
+        .await;
     }
 }
 
 async fn seed(pool: &PgPool, table: &str, rows: &[(&str, &str)]) {
     for (code, notice) in rows {
-        let sql =
-            format!(r#"INSERT INTO isahl."{table}" (code, notice, comments) VALUES ($1, $2, $3)"#);
-        sqlx::query(sqlx::AssertSqlSafe(sql))
+        let sql = DynamicSql::build(
+            "INSERT INTO isahl.{} (code, notice, comments) VALUES ($1, $2, $3)",
+            &[SqlPart::Ident(Ident::parse(table).expect("合法表名"))],
+        )
+        .expect("装配 INSERT");
+        sqlx::query(sql.sql_safe())
             .bind(code)
             .bind(notice)
             .bind(format!("fixture {code}"))
@@ -84,6 +104,22 @@ async fn seed(pool: &PgPool, table: &str, rows: &[(&str, &str)]) {
             .await
             .unwrap_or_else(|e| panic!("插入 {table} fixture {code} 失败: {e}"));
     }
+}
+
+async fn seed_leveled(pool: &PgPool, table: &str, code: &str, notice: &str, level: &str) {
+    let sql = DynamicSql::build(
+        "INSERT INTO isahl.{} (code, notice, comments, \"_t_\") VALUES ($1, $2, $3, $4)",
+        &[SqlPart::Ident(Ident::parse(table).expect("合法表名"))],
+    )
+    .expect("装配 INSERT");
+    sqlx::query(sql.sql_safe())
+        .bind(code)
+        .bind(notice)
+        .bind(format!("fixture {code}"))
+        .bind(level)
+        .execute(pool)
+        .await
+        .unwrap_or_else(|e| panic!("插入 {table} fixture {code} 失败: {e}"));
 }
 
 #[actix_web::test]
@@ -162,6 +198,23 @@ async fn standard_search_scoped_contract() {
     cleanup(&pool).await;
     seed(&pool, "zc_id_stan-fin-ifrs-article", STD_IFRS).await;
     seed(&pool, "zc_id_stan-fin-gaap-article", STD_GAAP).await;
+    seed_leveled(
+        &pool,
+        "zc_id_stan-air-caac-article",
+        STD_AIR_CODE,
+        STD_AIR_KW,
+        STD_AIR_LEVEL,
+    )
+    .await;
+    // org 域夹具：用于证明未认证请求 fail-closed（不命中）
+    seed_leveled(
+        &pool,
+        "zc_id_stan-operation",
+        STD_OP_CODE,
+        STD_OP_KW,
+        STD_OP_LEVEL,
+    )
+    .await;
 
     // 命中 + 真 total（4 > 返回页 2）+ 三档排序（全等优先）
     let (status, body) = send(
@@ -216,22 +269,23 @@ async fn standard_search_scoped_contract() {
     assert_eq!(total(&body), 0);
     assert!(hits(&body).is_empty());
 
-    // level 过滤：以 operation 种子行（notice 非空 ∧ `_t_` 非空）为关键词，
-    // 期望值在 Rust 侧按同一谓词（大小写不敏感包含）对库内实况计数。
+    // level 过滤：自建公共域夹具（notice 非空 ∧ `_t_` 非空），期望值在 Rust 侧按同一谓词计数。
+    // 公共域不受 org 行级可见性影响，可在无认证测试上下文中稳定验证 level 过滤。
     let seeded: Option<(String, String)> = sqlx::query_as(
-        r#"SELECT notice, "_t_" FROM isahl."zc_id_stan-operation"
+        r#"SELECT notice, "_t_" FROM isahl."zc_id_stan-air-caac-article"
            WHERE deleted_at IS NULL AND notice IS NOT NULL AND notice <> '' AND "_t_" IS NOT NULL
            ORDER BY id LIMIT 1"#,
     )
     .fetch_optional(&pool)
     .await
-    .expect("operation 种子行查询失败");
-    let (kw, level) = seeded.expect("test 库须有 operation 种子行（notice/_t_ 非空）");
-    let rows: Vec<(Option<String>, Option<String>, Option<String>)> =
-        sqlx::query_as(r#"SELECT notice, comments, "_t_" FROM isahl."zc_id_stan-operation""#)
-            .fetch_all(&pool)
-            .await
-            .expect("operation 全表读取失败");
+    .expect("air-caac 夹具行查询失败");
+    let (kw, level) = seeded.expect("测试须有 air-caac 夹具行（notice/_t_ 非空）");
+    let rows: Vec<(Option<String>, Option<String>, Option<String>)> = sqlx::query_as(
+        r#"SELECT notice, comments, "_t_" FROM isahl."zc_id_stan-air-caac-article""#,
+    )
+    .fetch_all(&pool)
+    .await
+    .expect("air-caac 全表读取失败");
     let needle = kw.to_lowercase();
     let matches = |fields: &[&Option<String>]| {
         fields
@@ -248,7 +302,7 @@ async fn standard_search_scoped_contract() {
     let (status, body) = send(
         &pool,
         "/standard/search",
-        json!({"keywords": [kw], "scopes": ["operation"], "max_results": 20}),
+        json!({"keywords": [kw], "scopes": ["air-caac"], "max_results": 20}),
     )
     .await;
     assert_eq!(status, 200);
@@ -257,7 +311,7 @@ async fn standard_search_scoped_contract() {
     let (status, body) = send(
         &pool,
         "/standard/search",
-        json!({"keywords": [kw], "scopes": ["operation"], "level": level, "max_results": 20}),
+        json!({"keywords": [kw], "scopes": ["air-caac"], "level": level, "max_results": 20}),
     )
     .await;
     assert_eq!(status, 200);
@@ -276,11 +330,26 @@ async fn standard_search_scoped_contract() {
     let (status, body) = send(
         &pool,
         "/standard/search",
-        json!({"keywords": [kw], "scopes": ["operation"], "level": "KM-T-SS-NOPE"}),
+        json!({"keywords": [kw], "scopes": ["air-caac"], "level": "KM-T-SS-NOPE"}),
     )
     .await;
     assert_eq!(status, 200);
     assert_eq!(total(&body), 0, "不存在的 level MUST 全量过滤");
+
+    // org 域 fail-closed：无认证上下文时 operation/quality 可见集为空 ⇒ 恒零命中
+    // （add-org-public-knowledge-lifecycle 的显式语义；公共域不受影响）
+    let (status, body) = send(
+        &pool,
+        "/standard/search",
+        json!({"keywords": [STD_OP_KW], "scopes": ["operation"]}),
+    )
+    .await;
+    assert_eq!(status, 200);
+    assert_eq!(
+        total(&body),
+        0,
+        "未认证请求 MUST NOT 命中 org 域（fail-closed）"
+    );
 
     cleanup(&pool).await;
 }

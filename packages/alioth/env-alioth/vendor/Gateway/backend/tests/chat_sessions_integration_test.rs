@@ -88,19 +88,19 @@ async fn ensure_registry(pool: &sqlx::PgPool) {
 
 async fn cleanup(pool: &sqlx::PgPool, session_ids: &[i64], msg_ids: &[i64]) {
     // FK 级联覆盖物理删（chat_message_meta/feedback ON DELETE CASCADE）
-    sqlx::query(
+    ::common::testing::cleanup_exec!(
+        pool,
         r#"DELETE FROM isahl."zc_id_msgs-chat_ai" WHERE id = ANY($1) OR fk_thread = ANY($2)"#,
+        msg_ids,
+        session_ids
     )
-    .bind(msg_ids)
-    .bind(session_ids)
-    .execute(pool)
-    .await
     .ok();
-    sqlx::query(r#"DELETE FROM isahl."zc_id_thre-ai_session" WHERE id = ANY($1)"#)
-        .bind(session_ids)
-        .execute(pool)
-        .await
-        .ok();
+    ::common::testing::cleanup_exec!(
+        pool,
+        r#"DELETE FROM isahl."zc_id_thre-ai_session" WHERE id = ANY($1)"#,
+        session_ids
+    )
+    .ok();
 }
 
 /// 建一条联系方式叶行（isahl 数据面；测试用，负 id 段自清）。
@@ -451,6 +451,8 @@ async fn pinned_agent_short_circuits_routing() {
         max_retries: 0,
         generation_params: Default::default(),
         roles: Default::default(),
+        protocol: Default::default(),
+        provider_params: serde_json::Value::Null,
     })
     .expect("dummy llm");
 

@@ -434,7 +434,7 @@ pub struct CreateSubjectRequest {
     /// 备注（可选；与 kind 合并为 comments JSON）
     #[serde(default)]
     pub comments: Option<String>,
-    /// 岗位 id（可选；有值挂到指定岗位，为空且需写视角标签时自动建默认岗位 POST-AUTO-<id> 挂接）
+    /// 岗位 id（可选；有值挂到指定岗位，为空且需写视角标签时自动建雇员岗位 POST-AUTO-<id> 挂接）
     #[serde(default, with = "common::serde_zuid::opt")]
     pub position_id: Option<i64>,
     /// 交易视角 code 列表（可选；创建事务内直接落标签关系，与 PUT view-tags 同差量语义）
@@ -909,7 +909,7 @@ pub async fn put_subject_view_tags(
     // 主体名下视角关联行（subj-post_rr_view: ref_left=岗位, ref_right=被视角主体）
     // 标签宿主 = 关联行；同步范围 = 该主体名下**全部存活关联行**（与读路径同范围）。
     // 无关联行且目标标签为空 → 无操作直接成功（基本信息保存不应被门禁阻断）；
-    // 无关联行但要写标签 → 自动建默认岗位挂接（缺则自建，不再 400）
+    // 无关联行但要写标签 → 自动建雇员岗位挂接（缺则自建，不再 400）
     let mut pair_ids = subject_view_pair_ids(&mut tx, subject_id).await?;
     if pair_ids.is_empty() {
         if body.view_tags.is_empty() {
@@ -1112,7 +1112,7 @@ async fn subject_view_pair_ids(
 
 /// 确保主体已挂视角关联行：返回该主体名下**全部存活关联行 id**（升序）。
 /// - 指定岗位：校验存在后幂等挂接 `zc_id_subj-post_rr_view`（ref_left=岗位, ref_right=主体）
-/// - 未指定：自动建默认岗位 `POST-AUTO-<subject_id>` 并挂接（与存量回填种子 seed-wz-defaults.sql 同模式）
+/// - 未指定：自动建正式员工岗位 `POST-AUTO-<subject_id>` 并挂接（与存量回填种子 seed-wz-defaults.sql 同模式）
 pub async fn ensure_subject_view_pairs(
     tx: &mut sqlx::Transaction<'_, Postgres>,
     subject_id: i64,
@@ -1146,35 +1146,42 @@ pub async fn ensure_subject_view_pairs(
         return subject_view_pair_ids(tx, subject_id).await;
     }
 
-    // 无指定岗位：自动建默认岗位 POST-AUTO-<subject_id>（幂等，与种子回填一致）
+    // 无指定岗位：自动建正式员工岗位 POST-AUTO-<subject_id>（幂等，与种子回填一致）
     // id 显式 gen_next_zuid（与 wz 库 zc_id_subj-position 表默认同生成器；测试库无表默认亦可用）
     // 坐标三元组（§6.12 声明即必须）：值经 ontology_binding 解析 code→ZUID，禁硬编码 ZUID
     let (dk_scene, dk_factor, dk_function) =
         ontology_binding::resolve_conn(tx, ("TX", "FJA", "↓_GG"))
             .await
             .map_err(ApiError::from)?;
-    let inserted: Option<i64> = sqlx::query_scalar(
-    "INSERT INTO \"isahl\".\"zc_id_subj-position\" (id, notice, code, created_by_id, dk_scene, dk_factor, dk_function) \
-     SELECT isahl.gen_next_zuid(), '默认岗位', 'POST-AUTO-' || $1::text, $2, $3, $4, $5 \
-     WHERE NOT EXISTS (SELECT 1 FROM \"isahl\".\"zc_id_subj-position\" p \
-                       WHERE p.code = 'POST-AUTO-' || $1::text AND p.deleted_at IS NULL) \
-     RETURNING id",
-)
-.bind(subject_id)
-.bind(user_id)
-.bind(dk_scene)
-.bind(dk_factor)
-.bind(dk_function)
-.fetch_optional(&mut **tx)
-.await
-.map_err(ApiError::from_sqlx)?;
-    let post_id = match inserted {
+    let (form, layer) = trigger_registry::lifecycle::derive_form_type("↓_GG").ok_or_else(|| {
+        ApiError::Internal("雇员岗位 function code ↓_GG 无法派生类列".to_string())
+    })?;
+    // 已有该主体的正式员工/历史雇员岗位则复用，避免同一主体再建第二个岗位。
+    let existing: Option<i64> = sqlx::query_scalar(
+        "SELECT p.id FROM \"isahl\".\"zc_id_subj-position\" p \
+           JOIN \"isahl\".\"zc_id_subj-org_rr_position\" r \
+             ON r.ref_right = p.id AND r.ref_left = $1 AND r.deleted_at IS NULL \
+          WHERE p.deleted_at IS NULL AND p.notice IN ('正式员工', '雇员岗位') \
+          ORDER BY (p.code = 'POST-AUTO-' || $1::text) DESC, p.id DESC LIMIT 1",
+    )
+    .bind(subject_id)
+    .fetch_optional(&mut **tx)
+    .await
+    .map_err(ApiError::from_sqlx)?;
+    let post_id = match existing {
         Some(post_id) => post_id,
         None => sqlx::query_scalar(
-            "SELECT id FROM \"isahl\".\"zc_id_subj-position\" \
-         WHERE code = 'POST-AUTO-' || $1::text AND deleted_at IS NULL",
+            "INSERT INTO \"isahl\".\"zc_id_subj-position\" (id, notice, code, created_by_id, dk_scene, dk_factor, dk_function, _f_, _t_) \
+             SELECT isahl.gen_next_zuid(), '正式员工', 'POST-AUTO-' || $1::text, $2, $3, $4, $5, $6, $7 \
+             RETURNING id",
         )
         .bind(subject_id)
+        .bind(user_id)
+        .bind(dk_scene)
+        .bind(dk_factor)
+        .bind(dk_function)
+        .bind(form)
+        .bind(layer)
         .fetch_one(&mut **tx)
         .await
         .map_err(ApiError::from_sqlx)?,
@@ -1314,10 +1321,14 @@ pub async fn write_subject_identity(
             // 值经 ontology_binding 解析 code→ZUID，禁硬编码 ZUID
             let (dk_scene, dk_factor, dk_function) =
                 ontology_binding::resolve_conn(tx, ("JE", "FJA", "↑_DA")).await?;
+            let (form, layer) =
+                trigger_registry::lifecycle::derive_form_type("↑_DA").ok_or_else(|| {
+                    ApiError::Internal("主体证照 function code ↑_DA 无法派生类列".to_string())
+                })?;
             sqlx::query_scalar(
                 r#"INSERT INTO "isahl"."zc_id_identity"
-                   (code, notice, identity, dname, ck_category, created_by_id, updated_by_id, dk_scene, dk_factor, dk_function)
-                   VALUES ($1, $2, $3, $4, $5, $6, $6, $7, $8, $9) RETURNING id"#,
+                   (code, notice, identity, dname, ck_category, created_by_id, updated_by_id, dk_scene, dk_factor, dk_function, _f_, _t_)
+                   VALUES ($1, $2, $3, $4, $5, $6, $6, $7, $8, $9, $10, $11) RETURNING id"#,
             )
             .bind(cert_no)
             .bind(format!("{} 证照 {}", subject_notice, index + 1))
@@ -1328,6 +1339,8 @@ pub async fn write_subject_identity(
             .bind(dk_scene)
             .bind(dk_factor)
             .bind(dk_function)
+            .bind(form)
+            .bind(layer)
             .fetch_one(&mut **tx)
             .await
             .map_err(ApiError::from_sqlx)?
@@ -1350,6 +1363,49 @@ pub async fn write_subject_identity(
     .execute(&mut **tx)
     .await
     .map_err(ApiError::from_sqlx)?;
+
+    // 「证件更新保留旧证、页面只显示新证」（2026-11-09 用户裁决，与门户同口径）：
+    // 同主体同分类仅保留**当前**一条在册证照；其余（换证号前的历史行 / 既有重复行）
+    // 软删留档（`deleted_at`，历史可查、读径不可见），桥同步软删。
+    // 排除 plate：车牌走 `vehicle_plates.rs` 独立口径（一车可多牌、换牌留史）。
+    let plate_cat: Option<i64> = sqlx::query_scalar(
+        r#"SELECT id FROM "isahl"."zc_id_cate-identity"
+           WHERE code = 'plate' AND deleted_at IS NULL ORDER BY id LIMIT 1"#,
+    )
+    .fetch_optional(&mut **tx)
+    .await
+    .map_err(ApiError::from_sqlx)?;
+    if plate_cat != Some(category_id) {
+        sqlx::query(
+            r#"UPDATE "isahl"."zc_id_entity_rr_identity" r
+                  SET deleted_at = NOW(), deleted_by_id = $3
+                WHERE r.ref_left = $1 AND r.deleted_at IS NULL AND r.ref_right <> $2
+                  AND EXISTS (SELECT 1 FROM "isahl"."zc_id_identity" i
+                               WHERE i.id = r.ref_right AND i.ck_category = $4
+                                 AND i.deleted_at IS NULL)"#,
+        )
+        .bind(subject_id)
+        .bind(identity_id)
+        .bind(user_id)
+        .bind(category_id)
+        .execute(&mut **tx)
+        .await
+        .map_err(ApiError::from_sqlx)?;
+        sqlx::query(
+            r#"UPDATE "isahl"."zc_id_identity" i
+                  SET deleted_at = NOW(), deleted_by_id = $3
+                WHERE i.ck_category = $2 AND i.deleted_at IS NULL AND i.id <> $1
+                  AND EXISTS (SELECT 1 FROM "isahl"."zc_id_entity_rr_identity" r
+                               WHERE r.ref_right = i.id AND r.ref_left = $4)"#,
+        )
+        .bind(identity_id)
+        .bind(category_id)
+        .bind(user_id)
+        .bind(subject_id)
+        .execute(&mut **tx)
+        .await
+        .map_err(ApiError::from_sqlx)?;
+    }
 
     Ok(identity_id)
 }
@@ -1406,28 +1462,43 @@ pub async fn create_subject(
     // subject_leaf_table fail-fast（2026-08-29 裁决）：未知/中间层类型 400——
     // 旧行为静默回退 subj-group 造成错分类，已废除；
     // 只插父表则业务侧查子表（natural-persons/司机下拉等）看不到，事后补子表会双行
-    let sql: &'static str =
-        crate::models::subject_leaf_insert_sql(body.subject_type.as_deref().unwrap_or(""))
-            .ok_or_else(|| {
-                ApiError::BadRequest(format!(
-                    "未知或缺失主体类型: {:?}（法人须明确叶表：非银行法人/商业银行）",
-                    body.subject_type
-                ))
-            })?;
-    // 表名与 SQL 均为白名单字面量（编译期常量，无 format! 插值 → 无需 AssertSqlSafe）
+    let leaf = crate::models::subject_leaf_spec(body.subject_type.as_deref().unwrap_or(""));
+    let Some(leaf) = leaf else {
+        return Err(ApiError::BadRequest(format!(
+            "未知或缺失主体类型: {:?}（法人须明确叶表：非银行法人/商业银行）",
+            body.subject_type
+        )));
+    };
+    // 表名与 SQL 均为白名单字面量（编译期常量，无 format! 插值 → 无需 AssertSqlSafe）。
+    // 坐标/类列按叶表实体绑定（YAML 声明正本）；无声明实体绑 NULL（规则 A 不判）。
+    let (dk_scene, dk_factor, dk_function, form, layer) = match leaf.entity {
+        Some(entity) => {
+            let (scene, factor, function) =
+                crate::repository::resolve_entity(pool.get_ref(), entity).await?;
+            let (form, layer) = crate::repository::form_layer(entity)?;
+            (Some(scene), Some(factor), function, Some(form), Some(layer))
+        }
+        None => (None, None, None, None, None),
+    };
 
-    let id: i64 = sqlx::query_scalar(sql)
+    let id: i64 = sqlx::query_scalar(leaf.insert_sql)
         .bind(&notice)
         .bind(&code)
         .bind(&comments)
         .bind(user_id)
+        .bind(dk_scene)
+        .bind(dk_factor)
+        .bind(dk_function)
+        .bind(form)
+        .bind(layer)
         .fetch_one(&mut *tx)
         .await
         .map_err(ApiError::from_sqlx)?;
 
     // 挂岗 + 视角标签（事务内一次落库，避免创建后 PUT view-tags 无岗位 400）
     // view_tags 为空但指定了岗位 → 仍挂岗（基本信息保存完整落库）；
-    // 两者皆空 → 不强制建岗（列表 viewTags 为空即可，后续 PUT 会自建）
+    // 组织/机构类主体两者皆空 → 仍默认建一个「正式员工」（POST-AUTO-<主体id>），
+    // 保证后续「先选主体、再选其下岗位」有岗可选；其他主体不强制建岗。
     let view_tags = body.view_tags.clone().unwrap_or_default();
     if !view_tags.is_empty() {
         let pair_ids = ensure_subject_view_pairs(&mut tx, id, body.position_id, user_id).await?;
@@ -1436,6 +1507,10 @@ pub async fn create_subject(
         }
     } else if body.position_id.is_some() {
         ensure_subject_view_pairs(&mut tx, id, body.position_id, user_id).await?;
+    } else if leaf.table.contains("orga-") || leaf.table.contains("bank-") {
+        // 组织/机构类主体：即使未选岗位，也默认建一个「正式员工」
+        // （code = POST-AUTO-<主体id>，幂等）。后续可在该主体下选岗/任职。
+        ensure_subject_view_pairs(&mut tx, id, None, user_id).await?;
     }
 
     // 联系方式落「实体↔联系人↔联系方式」本体链（元数据实名，remap-subject-bank-invoice-isahl）：
@@ -1506,16 +1581,22 @@ pub async fn create_subject(
             ontology_binding::resolve_conn(&mut tx, ("ZJ", "LNC", "↓_EH"))
                 .await
                 .map_err(ApiError::from)?;
+        let (form, layer) =
+            trigger_registry::lifecycle::derive_form_type("↓_EH").ok_or_else(|| {
+                ApiError::Internal("雇员 function code ↓_EH 无法派生类列".to_string())
+            })?;
         let employee_id: i64 = sqlx::query_scalar(
             r#"INSERT INTO "isahl"."zc_id_empl-natural"
-               (id, notice, created_by_id, dk_scene, dk_factor, dk_function)
-               VALUES (isahl.gen_next_zuid(), $1, $2, $3, $4, $5) RETURNING id"#,
+               (id, notice, created_by_id, dk_scene, dk_factor, dk_function, _f_, _t_)
+               VALUES (isahl.gen_next_zuid(), $1, $2, $3, $4, $5, $6, $7) RETURNING id"#,
         )
         .bind(format!("{} 雇员", notice))
         .bind(user_id)
         .bind(dk_scene)
         .bind(dk_factor)
         .bind(dk_function)
+        .bind(form)
+        .bind(layer)
         .fetch_one(&mut *tx)
         .await
         .map_err(ApiError::from_sqlx)?;
@@ -1539,18 +1620,23 @@ pub async fn create_subject(
     // repository/ontology_binding.rs coords_for_entity 静态绑定），值经 ontology_binding 解析
     let (cash_dk_scene, cash_dk_factor, cash_dk_function) =
         ontology_binding::resolve(pool.get_ref(), ("TX", "FJA", "↓_EV")).await?;
+    let (form, layer) = trigger_registry::lifecycle::derive_form_type("↓_EV").ok_or_else(|| {
+        ApiError::Internal("默认储元 function code ↓_EV 无法派生类列".to_string())
+    })?;
     // 物权分类（`zc_id_cate-real_rights`）：缺省储元是主体**自带承载位** ⇒ 所有权；
     // code → 字典 id（ZUID 跨库不通用，MUST NOT 硬编码）
     let ownership_right = resolve_real_rights_id(pool.get_ref(), "OWNERSHIP").await?;
     let cash_id: i64 = sqlx::query_scalar(
-        r#"INSERT INTO "isahl"."zc_id_stor-acc-cash" (notice, created_by_id, dk_scene, dk_factor, dk_function)
-           VALUES ($1, $2, $3, $4, $5) RETURNING id"#,
+        r#"INSERT INTO "isahl"."zc_id_stor-acc-cash" (notice, created_by_id, dk_scene, dk_factor, dk_function, _f_, _t_)
+           VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING id"#,
     )
     .bind(format!("{} 现金账户", notice))
     .bind(user_id)
     .bind(cash_dk_scene)
     .bind(cash_dk_factor)
     .bind(cash_dk_function)
+    .bind(form)
+    .bind(layer)
     .fetch_one(&mut *tx)
     .await
     .map_err(ApiError::from_sqlx)?;
@@ -1568,14 +1654,16 @@ pub async fn create_subject(
     .await
     .map_err(ApiError::from_sqlx)?;
     let place_id: i64 = sqlx::query_scalar(
-        r#"INSERT INTO "isahl"."zc_id_stor-plc-asset" (notice, created_by_id, dk_scene, dk_factor, dk_function)
-           VALUES ($1, $2, $3, $4, $5) RETURNING id"#,
+        r#"INSERT INTO "isahl"."zc_id_stor-plc-asset" (notice, created_by_id, dk_scene, dk_factor, dk_function, _f_, _t_)
+           VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING id"#,
     )
     .bind(format!("{} 财产储位", notice))
     .bind(user_id)
     .bind(cash_dk_scene)
     .bind(cash_dk_factor)
     .bind(cash_dk_function)
+    .bind(form)
+    .bind(layer)
     .fetch_one(&mut *tx)
     .await
     .map_err(ApiError::from_sqlx)?;
@@ -1700,7 +1788,7 @@ pub struct SubjectDeleteCascade {
     pub view_pairs: u64,
     /// `zc_id_relation-post_view_r_tags`（标签宿主 = 视角关联行 id）
     pub view_tags: u64,
-    /// `zc_id_subj-position` 自动默认岗位（`code = POST-AUTO-<主体id>`）
+    /// `zc_id_subj-position` 自动雇员岗位（`code = POST-AUTO-<主体id>`）
     pub auto_positions: u64,
     /// 任职/成员桥（`zc_id_subj-post_rr_employee` + `-org_rr_employee` + `-group_rr_member`）
     pub memberships: u64,
@@ -1913,7 +2001,7 @@ pub async fn delete_subject_cascade(
         )
         .await?;
 
-    // ⑥ 视角链：标签行（宿主 = 关联行 id）→ 关联行 → 自动默认岗位
+    // ⑥ 视角链：标签行（宿主 = 关联行 id）→ 关联行 → 自动雇员岗位
     if !pair_ids.is_empty() {
         cascaded.view_tags = sqlx::query(
             r#"UPDATE "isahl"."zc_id_relation-post_view_r_tags"
@@ -2310,9 +2398,11 @@ pub async fn add_entity_contact(
         ontology_binding::resolve_conn(tx, ("TX", "FJA", "↓_GG"))
             .await
             .map_err(ApiError::from)?;
+    let (form, layer) = trigger_registry::lifecycle::derive_form_type("↓_GG")
+        .ok_or_else(|| ApiError::Internal("联系人 function code ↓_GG 无法派生类列".to_string()))?;
     let contact_row = sqlx::query_scalar::<_, i64>(
-    r#"INSERT INTO "isahl"."zc_id_contacts" (id, code, notice, created_by_id, dk_scene, dk_factor, dk_function)
-       VALUES (isahl.gen_next_zuid(), $1, $2, $3, $4, $5, $6) RETURNING id"#,
+    r#"INSERT INTO "isahl"."zc_id_contacts" (id, code, notice, created_by_id, dk_scene, dk_factor, dk_function, _f_, _t_)
+       VALUES (isahl.gen_next_zuid(), $1, $2, $3, $4, $5, $6, $7, $8) RETURNING id"#,
 )
 .bind(format!("CT-ENT-{}", entity_id))
 .bind(contact_name.unwrap_or(&format!("{} 联系方式", display_name)))
@@ -2320,6 +2410,8 @@ pub async fn add_entity_contact(
 .bind(dk_scene)
 .bind(dk_factor)
 .bind(dk_function)
+.bind(form)
+.bind(layer)
 .fetch_one(&mut **tx)
 .await
 .map_err(ApiError::from_sqlx)?;
@@ -2346,7 +2438,7 @@ pub async fn add_entity_contact(
     sqlx::query(
         r#"INSERT INTO "isahl"."zc_id_entity_rr_contacts"
        (id, code, notice, ref_left, ref_right, default_contact, created_by_id)
-       VALUES (isahl.gen_next_uid(251), $1, $2, $3, $4, $5, $6)"#,
+       VALUES (isahl.gen_next_uid(307), $1, $2, $3, $4, $5, $6)"#,
     )
     .bind(format!("REL-CT-{}", entity_id))
     .bind(format!("{} 联系方式", display_name))

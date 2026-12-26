@@ -9,9 +9,13 @@ use actix_web::{web, HttpRequest, HttpResponse};
 use chrono::{DateTime, Utc};
 use common::error::AliothError;
 use common::search::like_pattern;
+use common::sql_dispatch::{DynamicSql, SqlPart, StaticSql};
 use common::{ApiResponse, PaginatedResponse};
+use crud::entity::AliothDbEntity;
 use serde::{Deserialize, Serialize};
 use sqlx::{FromRow, PgPool};
+
+use crate::models::ApprovalFlow;
 
 /// 设计·实例（`_f_='设计' AND (_t_='实例' OR _t_ IS NULL)`，function 前缀 `↑_`）——
 /// `_t_ IS NULL` 为设计·模板行（历史 monitor ↓_BA 共享行遗留形态——如 GTPL-*；
@@ -61,40 +65,17 @@ pub struct LifecycleFlowRow {
     pub class_t: Option<String>,
 }
 
-const LIFECYCLE_SELECT: &str = concat!(
-    "e.id, e.notice AS name, e.code, e.t_color_, e.comments, e.meta, \
-     (SELECT rc.ref_right FROM isahl.\"zc_id_process_rr_context\" rc \
-      WHERE rc.ref_left = e.id AND rc.deleted_at IS NULL \
-      ORDER BY rc.id LIMIT 1) AS fk_context, ",
-    common::leaf_relname!(e),
-    " AS branch, \
-     (SELECT c.notice FROM isahl.\"zc_id_proc-context\" c \
-      JOIN isahl.\"zc_id_process_rr_context\" rc2 ON rc2.ref_right = c.id AND rc2.deleted_at IS NULL \
-      WHERE rc2.ref_left = e.id AND rc2.deleted_at IS NULL AND c.deleted_at IS NULL \
-      ORDER BY rc2.id LIMIT 1) AS context_concept, \
-     (SELECT ",
-    common::leaf_relname!(c),
-    " FROM isahl.\"zc_id_proc-context\" c \
-      JOIN isahl.\"zc_id_process_rr_context\" rc3 ON rc3.ref_right = c.id AND rc3.deleted_at IS NULL \
-      WHERE rc3.ref_left = e.id AND rc3.deleted_at IS NULL AND c.deleted_at IS NULL \
-      ORDER BY rc3.id LIMIT 1) AS context_leaf, \
-     (SELECT s.code FROM isahl.\"zc_id_lifecycle_r_primary-status\" ls \
-      JOIN isahl.\"zc_id_stus-process\" s ON s.id = ls.ref_right \
-      WHERE ls.ref_left = e.id AND ls.deleted_at IS NULL) AS status, \
-     e.tpl_id, e.created_at, e.updated_at, e._t_ AS class_t"
-);
+/// 生命周期卡片差异列：投影主体 = `ApprovalFlow::SELECT_FIELDS`（唯一正本），
+/// 本类只在正本列集之后追加模板锚点（tpl_id）与类属（_t_）。
+const LIFECYCLE_EXTRA_COLUMNS: &str = ", e.tpl_id, e._t_ AS class_t";
 
 const LIFECYCLE_FROM: &str = "FROM isahl.zc_id_process e";
 
 #[derive(Debug, Deserialize)]
 pub struct LifecycleListQuery {
-    #[serde(default, with = "common::serde_zuid::opt")]
-    pub page: Option<i64>,
-    #[serde(alias = "pageSize", default, with = "common::serde_zuid::opt")]
-    pub page_size: Option<i64>,
-    /// name/code 模糊搜索（% 通配符剥离，防注入式宽匹配）
-    #[serde(default)]
-    pub search: Option<String>,
+    /// 分页/搜索公共面（框架 `ListQuery` 单源；`pageSize` 经 alias 兼容）
+    #[serde(flatten)]
+    pub base: common::ListQuery,
 }
 
 /// GET /approval-flows/lifecycle/{class} — 按生命周期类列流程卡片数据。
@@ -113,10 +94,11 @@ pub async fn list_by_class(
         ),
     })?;
 
-    let page = query.page.unwrap_or(1).max(1);
-    let page_size = query.page_size.unwrap_or(100).clamp(1, 200);
+    let page = query.base.page.max(1);
+    let page_size = query.base.page_size.clamp(1, 200);
     let offset = (page - 1) * page_size;
     let needle = query
+        .base
         .search
         .as_deref()
         .map(|s| like_pattern(s.trim()))
@@ -127,30 +109,44 @@ pub async fn list_by_class(
     let where_sql = "WHERE e.deleted_at IS NULL AND e._f_ = $1 AND (e._t_ = $2 OR e._t_ IS NULL) \
                      AND ($3::text IS NULL OR e.notice ILIKE $3 OR e.code ILIKE $3)";
 
-    let list_sql = format!(
-        "SELECT {LIFECYCLE_SELECT} {LIFECYCLE_FROM} {where_sql} \
-         ORDER BY e.created_at DESC LIMIT $4 OFFSET $5"
-    );
-    let items: Vec<LifecycleFlowRow> =
-        sqlx::query_as::<_, LifecycleFlowRow>(sqlx::AssertSqlSafe(list_sql.as_str()))
-            .bind(f)
-            .bind(t)
-            .bind(needle.as_deref())
-            .bind(page_size)
-            .bind(offset)
-            .fetch_all(pool.get_ref())
-            .await
-            .map_err(AliothError::from)?;
+    let list_sql = DynamicSql::build(
+        "SELECT {} {} {} {} \
+         ORDER BY e.created_at DESC LIMIT $4 OFFSET $5",
+        &[
+            SqlPart::Static(StaticSql::new(
+                <ApprovalFlow as AliothDbEntity>::SELECT_FIELDS,
+            )),
+            SqlPart::Static(StaticSql::new(LIFECYCLE_EXTRA_COLUMNS)),
+            SqlPart::Static(StaticSql::new(LIFECYCLE_FROM)),
+            SqlPart::Static(StaticSql::new(where_sql)),
+        ],
+    )
+    .map_err(|e| AliothError::Internal(e.to_string()))?;
+    let items: Vec<LifecycleFlowRow> = sqlx::query_as::<_, LifecycleFlowRow>(list_sql.sql_safe())
+        .bind(f)
+        .bind(t)
+        .bind(needle.as_deref())
+        .bind(page_size)
+        .bind(offset)
+        .fetch_all(pool.get_ref())
+        .await
+        .map_err(AliothError::from)?;
 
-    let total: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(
-        format!("SELECT COUNT(*) {LIFECYCLE_FROM} {where_sql}").as_str(),
-    ))
-    .bind(f)
-    .bind(t)
-    .bind(needle.as_deref())
-    .fetch_one(pool.get_ref())
-    .await
-    .map_err(AliothError::from)?;
+    let count_sql = DynamicSql::build(
+        "SELECT COUNT(*) {} {}",
+        &[
+            SqlPart::Static(StaticSql::new(LIFECYCLE_FROM)),
+            SqlPart::Static(StaticSql::new(where_sql)),
+        ],
+    )
+    .map_err(|e| AliothError::Internal(e.to_string()))?;
+    let total: i64 = sqlx::query_scalar(count_sql.sql_safe())
+        .bind(f)
+        .bind(t)
+        .bind(needle.as_deref())
+        .fetch_one(pool.get_ref())
+        .await
+        .map_err(AliothError::from)?;
 
     Ok(
         HttpResponse::Ok().json(ApiResponse::success(PaginatedResponse::new(
@@ -307,6 +303,7 @@ pub async fn generate_template(
     }
 
     // 5. 同叶表克隆（静态 match 分发 + 编译期固化 SQL；对齐 repositories::create）
+    let unknown_branch_msg = |other: &str| format!("未知流程叶表分支 '{other}'——不可克隆");
     let insert_sql: &'static str = match branch.as_str() {
         "zc_id_proc-approve" => CLONE_SQL_APPROVE,
         "zc_id_proc-cicd" => CLONE_SQL_CICD,
@@ -318,14 +315,14 @@ pub async fn generate_template(
         other => {
             return Err(AliothError::Validation {
                 field: "branch".into(),
-                message: format!("未知流程叶表分支 '{other}'——不可克隆"),
+                message: unknown_branch_msg(other),
             });
         }
     };
-    let created: (i64, String, Option<String>) = sqlx::query_as(sqlx::AssertSqlSafe(insert_sql))
+    let created: (i64, String, Option<String>) = sqlx::query_as(insert_sql)
         .bind(design_id)
         .bind(exemplar_fn_id)
-        // 静态 SQL（表名编译期常量 + 参数化值），AssertSqlSafe 声明已审计
+        // 静态 SQL（表名编译期常量 + 参数化值，`&'static str` ⇒ 天然免逃逸）
         .fetch_one(pool)
         .await
         .map_err(AliothError::from)?;

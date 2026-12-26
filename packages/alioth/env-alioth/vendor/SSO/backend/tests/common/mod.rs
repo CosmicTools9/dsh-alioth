@@ -387,33 +387,48 @@ pub async fn cleanup_test_users(pool: &PgPool) -> Result<(), sqlx::Error> {
     .fetch_all(&mut *tx)
     .await?;
     if !user_ids.is_empty() {
-        sqlx::query("DELETE FROM isahl_auth.auth_user_emails WHERE fk_user = ANY($1)")
-            .bind(&user_ids)
-            .execute(&mut *tx)
-            .await?;
-        sqlx::query("DELETE FROM isahl_auth.session_revocations WHERE user_id = ANY($1)")
-            .bind(&user_ids)
-            .execute(&mut *tx)
-            .await?;
-        sqlx::query("DELETE FROM isahl_auth.ngac_access_request WHERE fk_user = ANY($1)")
-            .bind(&user_ids)
-            .execute(&mut *tx)
-            .await?;
-        sqlx::query("DELETE FROM isahl_auth.ngac_binding_request WHERE fk_user = ANY($1)")
-            .bind(&user_ids)
-            .execute(&mut *tx)
-            .await?;
-        sqlx::query(
+        ::common::testing::cleanup_exec!(
+            &mut *tx,
+            "DELETE FROM isahl_auth.auth_user_emails WHERE fk_user = ANY($1)",
+            &user_ids
+        )?;
+        // webauthn 子行无 ON DELETE CASCADE：先删，否则 auth_users 删除触发 FK 违例并回滚整批清理
+        ::common::testing::cleanup_exec!(
+            &mut *tx,
+            "DELETE FROM isahl_auth.webauthn_challenges WHERE user_id = ANY($1)",
+            &user_ids
+        )?;
+        ::common::testing::cleanup_exec!(
+            &mut *tx,
+            "DELETE FROM isahl_auth.webauthn_credentials WHERE user_id = ANY($1)",
+            &user_ids
+        )?;
+        ::common::testing::cleanup_exec!(
+            &mut *tx,
+            "DELETE FROM isahl_auth.session_revocations WHERE user_id = ANY($1)",
+            &user_ids
+        )?;
+        ::common::testing::cleanup_exec!(
+            &mut *tx,
+            "DELETE FROM isahl_auth.ngac_access_request WHERE fk_user = ANY($1)",
+            &user_ids
+        )?;
+        ::common::testing::cleanup_exec!(
+            &mut *tx,
+            "DELETE FROM isahl_auth.ngac_binding_request WHERE fk_user = ANY($1)",
+            &user_ids
+        )?;
+        ::common::testing::cleanup_exec!(
+            &mut *tx,
             "DELETE FROM isahl_auth.ngac_delegation \
-             WHERE fk_delegator = ANY($1) OR fk_delegatee = ANY($1)",
-        )
-        .bind(&user_ids)
-        .execute(&mut *tx)
-        .await?;
-        sqlx::query("DELETE FROM isahl_auth.auth_users WHERE id = ANY($1)")
-            .bind(&user_ids)
-            .execute(&mut *tx)
-            .await?;
+                 WHERE fk_delegator = ANY($1) OR fk_delegatee = ANY($1)",
+            &user_ids
+        )?;
+        ::common::testing::cleanup_exec!(
+            &mut *tx,
+            "DELETE FROM isahl_auth.auth_users WHERE id = ANY($1)",
+            &user_ids
+        )?;
     }
     tx.commit().await?;
     Ok(())
@@ -440,18 +455,29 @@ pub async fn cleanup_user_by_email(pool: &PgPool, email: &str) -> Result<(), sql
             .fetch_all(pool)
             .await?;
     // 子行全清（含该用户其余邮箱行，与 email 冗余列时代的 `fk_user IN (…)` 语义一致）
-    sqlx::query(
+    ::common::testing::cleanup_exec!(
+        pool,
         "DELETE FROM isahl_auth.auth_user_emails \
          WHERE email = $1 OR fk_user = ANY($2)",
-    )
-    .bind(email)
-    .bind(&user_ids)
-    .execute(pool)
-    .await?;
-    sqlx::query("DELETE FROM isahl_auth.auth_users WHERE id = ANY($1)")
-        .bind(&user_ids)
-        .execute(pool)
-        .await?;
+        email,
+        &user_ids
+    )?;
+    // webauthn 子行无 ON DELETE CASCADE：先删，避免删号 FK 失败导致残留
+    ::common::testing::cleanup_exec!(
+        pool,
+        "DELETE FROM isahl_auth.webauthn_challenges WHERE user_id = ANY($1)",
+        &user_ids
+    )?;
+    ::common::testing::cleanup_exec!(
+        pool,
+        "DELETE FROM isahl_auth.webauthn_credentials WHERE user_id = ANY($1)",
+        &user_ids
+    )?;
+    ::common::testing::cleanup_exec!(
+        pool,
+        "DELETE FROM isahl_auth.auth_users WHERE id = ANY($1)",
+        &user_ids
+    )?;
     Ok(())
 }
 

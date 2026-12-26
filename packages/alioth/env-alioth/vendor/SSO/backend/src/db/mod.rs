@@ -12,10 +12,27 @@ impl Database {
             config.db_pool_max,
             mask_database_url(&config.database_url)
         );
+        let opts: sqlx::postgres::PgConnectOptions = config
+            .database_url
+            .parse::<sqlx::postgres::PgConnectOptions>()
+            .map_err(|e| anyhow::anyhow!("DATABASE_URL 解析失败: {e}"))?
+            // 连接自证身份（运维排查 pg_stat_activity / ns 重建活动连接时可见）
+            .application_name("sso");
         let pool = PgPoolOptions::new()
             .max_connections(config.db_pool_max)
             .acquire_timeout(std::time::Duration::from_secs(30))
-            .connect(&config.database_url)
+            // NGAC 属权 CTE 点查 `isahl.zc_id_lifecycle WHERE id=$3` 是 503 分支继承族：
+            // 自定义计划每次要枚举全部子表（实测绑定阶段 1–3.3s）。强制通用计划后
+            // 同一 prepared statement 只规划一次，单次降到 ~20ms（2026-10-26 合同提交 4s 定位）。
+            .after_connect(|conn, _meta| {
+                Box::pin(async move {
+                    sqlx::query("SET plan_cache_mode = force_generic_plan")
+                        .execute(conn)
+                        .await?;
+                    Ok(())
+                })
+            })
+            .connect_with(opts)
             .await?;
 
         log::info!("Database pool created successfully");

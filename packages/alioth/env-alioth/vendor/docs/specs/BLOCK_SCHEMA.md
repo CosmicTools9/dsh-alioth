@@ -10,7 +10,7 @@
 
 ## 1. 字段总表
 
-以下字段规格来自三 NS（Alioth / AVIC-CAASEC / WZ）共有的 `_schema/block.schema.json`。所有三份副本的 `properties` 和 `required` 集合一致。
+以下字段规格来自 `_schema/block.schema.json`。schema 单源链：各 ns `Pre-Proc/{ns}/_schema/*.schema.json` →（符号链接）→ 本 ns 仓 `scripts/schema/` →（符号链接）→ 平台仓 `scripts/schema/*.schema.json`（canonical，六 ns 链同源；判据 `scripts/check/check-schema-single-source.ts`）。所有副本的 `properties` 和 `required` 集合一致。
 
 ### 1.1 REQUIRED（block.schema.json 强制）
 
@@ -30,9 +30,44 @@
 
 | 字段             | 类型     | 说明                                                                                                                                                                       |
 | ---------------- | -------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `presets`         | `array`    | **预设变体**（2026-10-24，change `add-block-reuse-ergonomics`）：`[{id, name, description?, settings?, settingsSchema?}]`，`id` kebab-case 且同块内唯一。定义归块、选择归 `module.json#blockAssembly.blocks[].preset`（形状判据 R12、悬空判据 R14，`scripts/check/check-block-json.ts`）。`settingsSchema` 声明后 `settings` MUST 符合该契约（判据 R16）；未声明 `settingsSchema` 时 `settings` 形状由块实现自定义（向后兼容）。缺省 = 无变体（原生形态）。 |
 | `namespace`      | `string` | 所属 namespace。**路径权威**：以 `Pre-Proc/{namespace}/Sources/Apps/Blocks/{id}/` 目录名为唯一真相源，字段可选；存在则必须与路径一致（交叉校验，防复制/移动漂移），缺失不报错。 |
 | `flows`          | `array`  | 工作流定义数组。AVIC-CAASEC(30/30)、Alioth(9/14) 使用。WZ 不使用此字段（通过 Service 层处理流程）。                                                                        |
 | `workbenchPosts` | `array`  | 工作台 post 定义。同上覆盖率模式。                                                                                                                                         |
+
+#### 1.2.1 `presets[].settingsSchema` 契约（可选，R16）
+
+`settingsSchema` 是**受限 JSON Schema**，声明该 preset `settings` 载荷的形状契约。空手契约（不声明）保持既有自由形状——存量块零改动。
+
+- **支持子集**：`type`（`object` / `array` / `string` / `number` / `integer` / `boolean`）、`enum`、`required`、`properties`、`items`、`additionalProperties`（布尔或子 schema），以及 `description` / `title` 元数据。
+- **不支持即驳回**：`$ref`、`oneOf` / `anyOf` / `allOf`、`patternProperties`、条件关键字等不可判形态，或环引用 / 深嵌套（>32 层）——检查器 MUST NOT 静默放行。
+- **判定**：声明 `settingsSchema` 后，`settings` 存在则 MUST 符合（`required` 字段、类型、`enum`、`additionalProperties=false` 的未知字段）；`settings` 缺失且 schema 含非空 `required` ⇒ 违规。未声明 `settingsSchema` 的 preset 完全跳过本规则。
+- **实现**：`scripts/check/check-block-json.ts` R16（`validateSettingsSchema` / `validateSettingsAgainstSchema` 纯函数）；canonical schema = `scripts/schema/block.schema.json#properties.presets.items.properties.settingsSchema`。
+- **危险键**：`__proto__` / `constructor` / `prototype` MUST NOT 作为 `required` / `properties` / `settings` 字段名（原型链继承名不构成有效必填或载荷字段）。
+
+执行面: scripts/check/check-block-json.ts
+
+```json
+{
+  "presets": [
+    {
+      "id": "compact",
+      "name": "精简",
+      "settingsSchema": {
+        "type": "object",
+        "required": ["density"],
+        "additionalProperties": false,
+        "properties": {
+          "density": { "type": "string", "enum": ["compact", "comfortable"] },
+          "columns": { "type": "integer" },
+          "tags": { "type": "array", "items": { "type": "string" } }
+        }
+      },
+      "settings": { "density": "compact", "columns": 3, "tags": ["a"] }
+    }
+  ]
+}
+```
 
 ### 1.3 NS-EXTENDED（schema 未列出，但存在实例）
 
@@ -73,7 +108,7 @@
 
 **可复用单元（`mode: "shared"`）**：`consumers` MUST ≥ 2 且逐项可达——这是「同一 block 被多模块复用」的唯一声明机制（`BLOCK_SCHEMA` 之外无 `reusable`/`template` 字段）。
 **归属一致性（校验器 R9）**：`ownerModule` 存在时，其指向模块的 `module.json#blockAssembly.blocks[]` MUST 登记本块 `id`——未登记即 Gateway Navigator 不可达（`module-block-assembly` 能力的 `block-json-must-register-in-module-json`；漂移修复按实现面改写 `ownerModule`，见 `BLOCK_READY_UNWIRED_REGISTRY.md`）。
-**组装检索面**：`GET /blocks`（Meta）返回 `services[]`/`factors[]`/`sharing{mode,ownerModule,consumers}`/`status`/`hasBackend`，AppAgent 组装时按能力与复用声明检索既有单元，无需逐文件读取（`blocks.rs::BlockInfo`）。
+**组装检索面**：`GET /blocks`（Meta）返回 `services[]`/`factors[]`/`presets[]`/`sharing{mode,ownerModule,consumers,consumerStatus[]}`/`status`/`hasBackend`，AppAgent 组装时按能力与复用声明检索既有单元，无需逐文件读取（`blocks.rs::BlockInfo`）。`consumerStatus[]` 为**派生面**（join 消费者模块 `blockAssembly.blocks[].blockVersion` 依赖钉）：`aligned`（钉版本 == 当前 `version`）/ `pending`（不等，待跟进）/ `unpinned`（未钉）；`GET /blocks?updates=pending` 过滤存在待跟进消费者的块（非法 `updates` 值 400）。**证据门槛**：`mode=shared` 且 `consumers≥1` 的块 MUST 声明 `prototypeVersion`（判据 R13；PASS 报告由推送档 declared-evidence 承接）——「无 demo 不入库」。
 
 ---
 
@@ -157,46 +192,32 @@ Block 的**前端产物**分两种形态，**至少具备其一**（判定依据
 
 ## 7. Block 粒度与视图轴
 
-> 判据来源：Cosmic-Tools 四 app 合并（92 块 → 域/操作粒度）实测。细目见 `openspec/changes/define-block-granularity-and-view-axis/`；跨 `ownerModule` 的同域收敛判据见 `openspec/changes/align-block-declaration-and-domain-merge/`。
+> 判据来源：Cosmic-Tools 四 app 合并（92 块 → 域/操作粒度）实测。细目正本 = `openspec/specs/block-granularity`（能力已生效）；本节仅保留摘要与执行面指针。
 
 ### 7.1 粒度判据
 
-块 = **业务域 × 操作闭环**（用户在一个域里连续做完一件事的范围）。MUST NOT 按 CRUD 页 / 子视图 / 状态页一一建块。
+块 = **业务域 × 操作闭环**（用户在一个域里连续做完一件事的范围），MUST NOT 按 CRUD 页 / 子视图 / 状态页一一建块；同 `ownerModule`、同 `services[]` 而仅筛选维度不同的两块 MUST 合并为单域块，跨 `ownerModule` 的同域子视图级块（派生列表 / 发布基线 / 受控明细等）亦 MUST 收敛为该域主块（`ownerModule` 相同仅是充分判据）。合并/收敛判据、`flows`/`consumers` 并集义务与全部 Scenario 正本 = `openspec/specs/block-granularity` Requirement「Block 粒度 MUST 为业务域 × 操作闭环」。
 
-**可机械判定的合并判据**：若 A、B 两块 `ownerModule` 相同、`services[]` 集合相同、且差异仅落在筛选维度（列表/新建/编辑/详情，或周/月/状态/阶段视图）⇒ 二者是同一域块的两个视图轴，**MUST 合并**，旧块 MUST 从 `Sources/Apps/Blocks/` 与 `Prototypes/Blocks/` 同步删除（禁多粒度并存）。
+**报告面（只读报告 / 看板）独立块判据**——上述判据的边界：`coordinates.function` 为模型中心签发**独立功能码**且承载只读报告面的块 MUST NOT 按视图轴合并、MUST 独立成块（可达性由同模块 `blockAssembly.blocks[]` 承载）；正本 = `openspec/specs/block-granularity` Requirement「报告面块 MUST 以模型签发的独立 function 码判定块边界」。
 
-**跨 `ownerModule` 的子视图级块**（`ownerModule` 相同仅是可机械判定的**充分**条件，非必要条件）：同一业务对象生命周期内的子视图级块（派生列表 / 发布基线 / 受控明细等），若 `services[]` 集合相同、且 `coordinates` 三元组相同（或为该域的派生视图坐标），**MUST 收敛**为该域主块（主块取承载主列表 / 工作台者），MUST NOT 以 `ownerModule` 不同为由保留为独立块。收敛时并入块的 `flows` MUST 并入主块、`consumers` MUST 取全部登记模块的并集（含 `ownerModule` 自身）；成员→主块映射与坐标留证 MUST 写入该 change 的 `design.md`（零模型中心写入）。
-
-**报告面（只读报告 / 看板）独立块判据**——上两支判据的边界：若某块的 `coordinates.function` 是模型中心签发的**独立功能码**（读径报告码，与主块功能码不同轴，如 `↓_GG`（操作执行）对 `↓_GN`（报告内容）），且该块承载**只读报告面**（KPI / 汇总 / 趋势类聚合读径，非同一数据集的切片），则二者 MUST NOT 视为「同一域块的两个视图轴」，该报告面 **MUST 独立成块**（可达性由同模块 `blockAssembly.blocks[]` 承载，MUST NOT 以页内 `data-section` 分区或 `?view=` 代替）。块 id 命名（如 `view-` 前缀）MUST NOT 参与判定。实测对照：Cosmic-Tools `org` 的 `block-manage-region`（`WE/FRA/↓_GG`）与 `block-view-operations-dashboard`（`WE/FRA/↓_GN`）为两个独立块（change `extract-operations-dashboard-block`）。
+执行面: 机器不可检 — 粒度/视图轴判据正本 = openspec/specs/block-granularity（该能力无独立静态门禁，由立项评审承载）
 
 ### 7.2 视图轴唯一合法表达
 
-| 表达 | 合法性 |
-| --- | --- |
-| 块内筛选 pill（**≤5 项**）/ filter-bar 控件 | ✅ MUST |
-| `?view=` 路由参数、子 tab 栏（块内视图切换） | ❌ MUST NOT |
-| 跳转到另一个块 | ❌ MUST NOT |
+视图轴 MUST 表达为块内筛选 pill（≤5 项）/ filter-bar 控件，MUST NOT 表达为 `?view=` 路由参数、子 tab 栏或跨块跳转（情形表正本 = `openspec/specs/block-granularity`）。判据：gate `block-json`（`scripts/pre/gates.ts` 登记）；原型对齐面另有 T1 项 `prototype-drift`。
 
-理由：块是 Gateway Navigator 的**可挂载单元**；视图轴若表达为路由或跨块跳转，`navigation.defaultBlock` 语义失效、块边界失真。pill 行 > 5 项在 tablet/mobile 宽度下溢出（视觉验证的窄屏维度）⇒ 是视图轴失控信号，应再合并或下沉为 filter-bar select。
+理由（本节独有）：块是 Gateway Navigator 的**可挂载单元**；视图轴若表达为路由或跨块跳转，`navigation.defaultBlock` 语义失效、块边界失真。pill 行 > 5 项在 tablet/mobile 宽度下溢出（视觉验证的窄屏维度）⇒ 是视图轴失控信号，应再合并或下沉为 filter-bar select。
+
+执行面: 机器不可检 — 粒度/视图轴判据正本 = openspec/specs/block-granularity（该能力无独立静态门禁，由立项评审承载）
 
 ### 7.3 合并块的坐标与 service 继承
 
-- `coordinates`（§3）MUST 从**主视图成员**（该域的主列表/工作台视图）**原样复制** —— 坐标是设计腿既定事实，合并不得改写布局意图。
-- 成员间坐标冲突时 MUST 以主视图成员为准，其余成员坐标仅作留证。
-- `services[]` / `flows[]` MUST 取成员**并集**（去重）；`serviceBindings` MUST 按目标块聚合 `services` 与 `dtoTypes` 并集。
+合并块 `coordinates`（§3）MUST 从**主视图成员**（该域的主列表/工作台视图）**原样复制**（坐标是设计腿既定事实，冲突以主视图成员为准、其余仅留证）；`services[]` / `flows[]` MUST 取成员并集（去重），`serviceBindings` MUST 按目标块聚合 `services` 与 `dtoTypes` 并集——判据与 Scenario 正本 = `openspec/specs/block-granularity` Requirement「合并块 MUST 继承主视图成员的坐标并取 service 并集」（gate `block-json` + `composition`，`scripts/pre/gates.ts` 登记）。
 
 ### 7.4 声明面唯一真相源
 
-块的**可达性**声明唯一真相源 = 实现模块的 `blockAssembly.blocks[]`（`MODULE_SPEC.md`）。`ownerModule` MUST 在自身 `blockAssembly.blocks[]` 登记其块（门禁 `scripts/check/check-block-json.ts` 的 R9）。
+块的**可达性**声明唯一真相源 = 实现模块的 `blockAssembly.blocks[]`（`MODULE_SPEC.md`）。`ownerModule` MUST 在自身 `blockAssembly.blocks[]` 登记其块（校验器 R9，正文见 §2 归属一致性）。
 
-`app.json#config.blocks[]` 是 **App 归属同步面**（`_schema/app.schema.json` 一等字段）：
+`app.json#config.blocks[]`（`_schema/app.schema.json` 一等字段）是 **App 归属同步面**，**不是**「独立块专用清单」：归属面 MUST 与 `sharing.ownerModule` 逐块对齐（机器判据 = `scripts/ns/sync-app-block-ownership.ts <ns> --check` rc=0；悬空 id 由 `check-composition` C3 `dangling-app-block` 拦截）——情形表、工具链口径与 Scenario 正本 = `openspec/specs/block-granularity` Requirement「块声明 MUST 由实现模块承载且 app.json 归属面 MUST 列全归属块」。
 
-| 情形 | 合法性 |
-| --- | --- |
-| 块的 `sharing.ownerModule` 所属模块已列入该 app 的 `config.modules[]` | ✅ **MUST 列全** —— `scripts/ns/sync-app-block-ownership.ts` 按 `sharing.ownerModule` 机械回填缺失项（只追加、幂等，`--check` 有差异即 rc=1）；门禁 `check-app-frontend-isolation` 以该字段计算「App 隔离特征」（未声明块 ⇒ 隔离特征不可计算） |
-| 声明**独立块**（无任何 module 登记它） | ✅ MAY —— schema 允许的正当用法 |
-| 声明在同 ns 无对应 `block.json` 的 id | ❌ MUST NOT —— `check-composition` **C3**（`dangling-app-block`）拦截，`sync-app-block-ownership.ts --check` 同判 |
-
-⚠️ 口径纠正：`config.blocks[]` **不是**「独立块专用清单」。把「已由 `config.modules[]` 覆盖」视为冗余声明与工具链**正面矛盾** —— 同一 id 既被模块登记、又出现在 App 归属面，是**预期形态**；归属面 MUST 与 `sharing.ownerModule` 逐块对齐，机器判据 = `sync-app-block-ownership.ts <ns> --check` rc=0。
-
-**合并过渡期**：模块已改指新块、旧块目录尚在时，R9 会短暂出现 —— 属**预期中间态**，删除面完成即 MUST 归零。**顺序约束**：先 build 新块原型（消 R10/T3）→ 再删旧目录（消 R9）；反序会使两类红灯同现、无法区分。
+**合并过渡期**：模块已改指新块、旧块目录尚在时，R9 会短暂出现 —— 属**预期中间态**，删除面完成即 MUST 归零。**顺序约束**：先 build 新块原型（消 R10/T3）→ 再删旧目录（消 R9）；反序会使两类红灯同现、无法区分（正本 Scenario「门禁 R9 在合并过渡期的表现」见 `openspec/specs/block-granularity`）。

@@ -1,0 +1,4 @@
+# 基线（ratchet，只减不增）：指针面对非门禁正本的 ≥40 字符逐字复述
+# rule_reference: openspec/specs/prompt-optimization/spec.md :: canon-restatement-pointer-only
+# 再生成：bun scripts/check/check-agent-prompt-refs.ts --init
+.omp/rules/schema-truth-source.md	inheritance-traversal	0d477bfaa59f	该规则 MUST 常驻注入并可被加载表路由	执行面: scripts/check/check-agent-adapter-face.ts

@@ -13,4 +13,3 @@
 #
 # 当前仅登记「适配器面缺席」一类（缺席面取值域 = adapter | lmap | contract）。
 carrier	adapter	auth_type=none：承运商出向按 code=carrier-{id} 直发 JSON（transport-dispatch/backend/src/carrier_outbound.rs），无签名/验签协议面，故不设 L-ADP 适配器（EXTERNAL_INTEGRATION_SPEC §8.2.1：none 认证用默认空实现）
-sap	adapter	SE 侧 SAP 出向由 sap-execution 服务内 integration/sap 经 outbound-client 治理层调用，未设独立 L-ADP 面（该集成不涉及 provider 特定签名协议）

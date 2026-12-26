@@ -102,6 +102,7 @@ type ScoresDoc = {
     id: string;
     score: number;
     dimensions: { dimension: string; status: string; score: number }[];
+    build?: { status: string; reason?: string } | null;
   }[];
 };
 
@@ -223,6 +224,38 @@ function latestScores(root: string): ScoresDoc | null {
   const planBody = planFile ? readFileSync(join(plansDir, planFile), 'utf8') : '';
   check('S6 plan 含自解决条款', planBody.includes('## 自解决条款'));
   check('S6 两次运行均 degraded 退出', first.status === 4 && second.status === 4, `${first.status}/${second.status}`);
+  rmSync(root, { recursive: true, force: true });
+}
+
+// ── S7：负例——--build 无已批准需求 → prd-blocked（不驱动 LLM、不伪造成功） ──
+{
+  const root = newRoot(CASES_YAML());
+  const r = run(['run', '--build'], root);
+  check('S7 无 approved 需求 → exit 4（degraded）', r.status === 4, `exit=${r.status} ${r.stderr.trim()}`);
+  const s = latestScores(root);
+  check(
+    'S7 build.status=prd-blocked',
+    s?.cases.every((c) => c.build?.status === 'prd-blocked') ?? false,
+    JSON.stringify(s?.cases.map((c) => [c.id, c.build?.status])),
+  );
+  const runDirs = existsSync(join(root, 'AppAgentTraces', 'eval'))
+    ? readdirSync(join(root, 'AppAgentTraces', 'eval')).sort()
+    : [];
+  const degradedFile = runDirs.length
+    ? join(root, 'AppAgentTraces', 'eval', runDirs[runDirs.length - 1], 'degraded.json')
+    : '';
+  let reasons: string[] = [];
+  if (existsSync(degradedFile)) {
+    const doc: unknown = JSON.parse(readFileSync(degradedFile, 'utf8'));
+    if (doc !== null && typeof doc === 'object' && 'reasons' in doc && Array.isArray(doc.reasons)) {
+      reasons = doc.reasons.filter((x): x is string => typeof x === 'string');
+    }
+  }
+  check(
+    'S7 降级原因载明 prd-blocked（不驱动 LLM）',
+    reasons.filter((x) => x.includes('prd-blocked')).length === s?.cases.length,
+    JSON.stringify(reasons.slice(0, 2)),
+  );
   rmSync(root, { recursive: true, force: true });
 }
 

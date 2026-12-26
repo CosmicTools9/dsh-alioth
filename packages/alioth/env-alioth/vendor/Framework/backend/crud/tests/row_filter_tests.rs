@@ -20,6 +20,9 @@ use crud::query_builder::QueryBuilder;
 use crud::{AliothDbEntity, HasReferenceJoins, ReferenceJoin};
 use sqlx::PgPool;
 
+/// 本文件全部用例共享同一张物理表（计数断言对并发插入敏感）⇒ 进程内串行。
+static SERIAL: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
 const TEST_TABLE: &str = r#""isahl"."zc_id_stus-project""#;
 
 macro_rules! status_row {
@@ -79,16 +82,18 @@ async fn insert_row(pool: &PgPool, notice: &str, code: Option<&str>) -> i64 {
 }
 
 async fn cleanup(pool: &PgPool, ids: &[i64]) {
-    sqlx::query(r#"DELETE FROM isahl."zc_id_stus-project" WHERE id = ANY($1)"#)
-        .bind(ids)
-        .execute(pool)
-        .await
-        .expect("cleanup test rows");
+    ::common::testing::cleanup_exec!(
+        pool,
+        r#"DELETE FROM isahl."zc_id_stus-project" WHERE id = ANY($1)"#,
+        ids
+    )
+    .expect("cleanup test rows");
 }
 
 /// ① 声明 ROW_FILTER：列表排除系统事实行，`total` 与谓词口径一致（count 与 items 同源）。
 #[tokio::test]
 async fn list_excludes_row_filter_rows_and_count_matches() {
+    let _serial = SERIAL.lock().await;
     let pool = connect_test_db().await;
     let fact = insert_row(&pool, "完成：实体状态推进 → x", Some("flip-990001")).await;
     let business = insert_row(&pool, "发动机适航指令", Some("RF-TEST-001")).await;
@@ -123,6 +128,7 @@ async fn list_excludes_row_filter_rows_and_count_matches() {
 /// ② 默认空 ROW_FILTER：行为与历史一致（零回归）——同表同数据全量可见。
 #[tokio::test]
 async fn list_without_row_filter_unaffected() {
+    let _serial = SERIAL.lock().await;
     let pool = connect_test_db().await;
     let fact = insert_row(&pool, "完成：实体状态推进 → x", Some("flip-990002")).await;
 
@@ -142,6 +148,7 @@ async fn list_without_row_filter_unaffected() {
 /// ③ 单条读径与列表口径一致：命中行在 get / get_refs 上不可读。
 #[tokio::test]
 async fn single_row_reads_share_row_filter_scope() {
+    let _serial = SERIAL.lock().await;
     let pool = connect_test_db().await;
     let fact = insert_row(&pool, "完成：NCR 流转 → closed", Some("flip-990003")).await;
     let business = insert_row(&pool, "结构检查指令", Some("RF-TEST-002")).await;
@@ -171,9 +178,72 @@ async fn single_row_reads_share_row_filter_scope() {
     cleanup(&pool, &[fact, business]).await;
 }
 
-/// ④ 谓词 NULL 安全：`code IS NULL` 的业务行不得被 `NOT LIKE` 误杀。
+/// ⑤ 批量软删与读径同口径：ROW_FILTER 命中行不被批量删除（跨作用域 id 零效果）。
+#[tokio::test]
+async fn batch_delete_respects_row_filter() {
+    let _serial = SERIAL.lock().await;
+    let pool = connect_test_db().await;
+    let fact = insert_row(&pool, "完成：实体状态推进 → y", Some("flip-990004")).await;
+    let business = insert_row(&pool, "批量删除边界", Some("RF-TEST-003")).await;
+
+    let rows = QueryBuilder::<ScopedEntity>::batch_soft_delete(&pool, &[fact, business], 1)
+        .await
+        .expect("batch soft delete");
+
+    assert_eq!(rows, 1, "仅业务行被软删");
+    let fact_alive: bool = sqlx::query_scalar(
+        r#"SELECT deleted_at IS NULL FROM isahl."zc_id_stus-project" WHERE id = $1"#,
+    )
+    .bind(fact)
+    .fetch_one(&pool)
+    .await
+    .expect("fact row");
+    assert!(
+        fact_alive,
+        "ROW_FILTER 命中行 MUST NOT 被批量软删（跨作用域 id 零效果）"
+    );
+
+    cleanup(&pool, &[fact, business]).await;
+}
+
+// 附：`COORDINATE_FILTER` 声明只在域内生效（同表多实体切片隔离）。
+status_row!(CoordEntity);
+impl AliothDbEntity for CoordEntity {
+    fn table_name() -> &'static str {
+        TEST_TABLE
+    }
+    const SELECT_FIELDS: &'static str = "id, notice, code";
+    const ENTITY_NAME: &'static str = "test-row-filter-coord";
+    const SOFT_DELETE: bool = true;
+    const COORDINATE_FILTER: &'static str = "code LIKE 'ct-%'";
+}
+
+#[tokio::test]
+async fn batch_delete_respects_coordinate_filter() {
+    let _serial = SERIAL.lock().await;
+    let pool = connect_test_db().await;
+    let inside = insert_row(&pool, "域内行", Some("ct-990001")).await;
+    let outside = insert_row(&pool, "域外行", Some("ot-990001")).await;
+
+    let rows = QueryBuilder::<CoordEntity>::batch_soft_delete(&pool, &[inside, outside], 1)
+        .await
+        .expect("batch soft delete");
+
+    assert_eq!(rows, 1, "仅域内行被软删");
+    let outside_alive: bool = sqlx::query_scalar(
+        r#"SELECT deleted_at IS NULL FROM isahl."zc_id_stus-project" WHERE id = $1"#,
+    )
+    .bind(outside)
+    .fetch_one(&pool)
+    .await
+    .expect("outside row");
+    assert!(outside_alive, "跨域 id MUST NOT 被批量软删");
+
+    cleanup(&pool, &[inside, outside]).await;
+}
 #[tokio::test]
 async fn null_code_rows_survive_row_filter() {
+    let _serial = SERIAL.lock().await;
     let pool = connect_test_db().await;
     let null_code = insert_row(&pool, "无编号适航指令", None).await;
 

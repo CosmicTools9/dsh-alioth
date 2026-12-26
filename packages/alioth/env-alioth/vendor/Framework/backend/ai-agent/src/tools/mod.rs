@@ -4,12 +4,17 @@
 //! 每个工具是一个可执行函数，由 LLM 根据上下文决定是否调用。
 
 pub mod action_catalogue;
+pub mod exchange_ontology;
 pub mod executor;
+pub mod fenced_select;
 pub mod form_contract;
 pub mod ngac_ops;
 pub mod proposal;
 pub mod registry;
 pub mod row_value;
+pub mod web_tools;
+
+pub use web_tools::{WebPage, WebSearchResult, WebTools};
 
 use crate::agents::tool_orchestrator::ActionHandler;
 use crate::agents::ToolDefinition;
@@ -60,4 +65,7 @@ pub struct ToolContext {
     /// `None` = 本 turn 无可用契约 ⇒ `validate_form` MUST fail-closed（`CONTRACT_UNAVAILABLE`），
     /// MUST NOT 回落模型自备 schema。
     pub form_contract: Option<crate::tools::form_contract::FormContract>,
+    /// 外部网页工具稳定端口（Search/Fetch）：由组合根注入；实现可包装 provider 客户端。
+    /// `None` ⇒ `web_search`/`web_fetch` MUST fail-closed（不静默回落其它链）。
+    pub web_tools: Option<std::sync::Arc<dyn WebTools>>,
 }

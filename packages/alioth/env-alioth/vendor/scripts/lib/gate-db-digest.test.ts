@@ -15,12 +15,13 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 import { cacheFile, cacheHit, cacheWrite, cacheDisabled } from './gate-db-digest';
+import { testGitEnv } from './test-git-env';
 
 let repo = '';
 
 beforeEach(() => {
   repo = mkdtempSync(join(tmpdir(), 'gate-digest-'));
-  spawnSync('git', ['init', '-q'], { cwd: repo });
+  spawnSync('git', ['init', '-q'], { cwd: repo, env: testGitEnv() });
 });
 
 afterEach(() => {

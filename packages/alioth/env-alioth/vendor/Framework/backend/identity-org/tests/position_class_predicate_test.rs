@@ -13,18 +13,11 @@
 //! handler 读 SQL 内联，无公开 handler 入口——`org_management_test.rs` 同约定）；
 //! 写径直接调 `org_write` 的真实公开入口。
 
-use sqlx::{AssertSqlSafe, PgPool};
+use common::sql_dispatch::{DynamicSql, SqlPart, StaticSql};
+use sqlx::PgPool;
 
 async fn test_pool() -> PgPool {
-    let url = std::env::var("DATABASE_URL")
-        .unwrap_or_else(|_| "postgres://isahl@localhost:5432/aliothstudio_test".to_string());
-    let pool = PgPool::connect(&url).await.expect("connect test db");
-    let db: String = sqlx::query_scalar("SELECT current_database()")
-        .fetch_one(&pool)
-        .await
-        .expect("current_database");
-    assert!(db.contains("_test"), "REFUSED: non-test db {db}");
-    pool
+    common::testing::connect_test_db().await
 }
 
 /// 动态测试 id 段（进程+纳秒派生，跨运行不冲突；测试不清理数据）
@@ -94,6 +87,9 @@ async fn real_position_predicate_visibility_and_guards() {
 
     const USER: i64 = 1;
     let pool = test_pool().await;
+    identity_org::org_scheme::ensure_org_design_scheme(&pool)
+        .await
+        .expect("同源建表");
 
     let base = tid(7100);
     let instance = insert_position(&pool, base, "T-类派生岗位", Some(("实现", "实例"))).await;
@@ -102,12 +98,15 @@ async fn real_position_predicate_visibility_and_guards() {
     let ids: Vec<i64> = vec![instance, template, legacy];
 
     // ── 列表读径（handler 同源 SQL + 生产谓词）──
-    let list_sql = format!(
+    let list_sql = DynamicSql::build(
         "{} WHERE p.deleted_at IS NULL AND {} AND p.id = ANY($1::BIGINT[]) ORDER BY p.id",
-        POSITION_SELECT,
-        common::real_position_row!(p)
-    );
-    let rows: Vec<PositionRow> = sqlx::query_as(AssertSqlSafe(list_sql.as_str()))
+        &[
+            SqlPart::Static(StaticSql::new(POSITION_SELECT)),
+            SqlPart::Static(StaticSql::new(common::real_position_row!(p))),
+        ],
+    )
+    .expect("build list sql");
+    let rows: Vec<PositionRow> = sqlx::query_as(list_sql.sql_safe())
         .bind(&ids)
         .fetch_all(&pool)
         .await
@@ -120,12 +119,15 @@ async fn real_position_predicate_visibility_and_guards() {
     );
 
     // ── 详情读径 ──
-    let detail_sql = format!(
+    let detail_sql = DynamicSql::build(
         "{} WHERE p.id = $1 AND p.deleted_at IS NULL AND {}",
-        POSITION_SELECT,
-        common::real_position_row!(p)
-    );
-    let detail_template: Option<PositionRow> = sqlx::query_as(AssertSqlSafe(detail_sql.as_str()))
+        &[
+            SqlPart::Static(StaticSql::new(POSITION_SELECT)),
+            SqlPart::Static(StaticSql::new(common::real_position_row!(p))),
+        ],
+    )
+    .expect("build detail sql");
+    let detail_template: Option<PositionRow> = sqlx::query_as(detail_sql.sql_safe())
         .bind(template)
         .fetch_optional(&pool)
         .await
@@ -134,7 +136,7 @@ async fn real_position_predicate_visibility_and_guards() {
         detail_template.is_none(),
         "编制范例行 MUST 不可经 /positions/{{id}} 读"
     );
-    let detail_instance: Option<PositionRow> = sqlx::query_as(AssertSqlSafe(detail_sql.as_str()))
+    let detail_instance: Option<PositionRow> = sqlx::query_as(detail_sql.sql_safe())
         .bind(instance)
         .fetch_optional(&pool)
         .await

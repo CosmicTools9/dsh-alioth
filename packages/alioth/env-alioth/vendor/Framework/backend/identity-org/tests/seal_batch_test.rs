@@ -9,15 +9,7 @@ use identity_org::repository::SealRepository;
 use sqlx::PgPool;
 
 async fn test_pool() -> PgPool {
-    let url = std::env::var("DATABASE_URL")
-        .unwrap_or_else(|_| "postgres://isahl@localhost:5432/aliothstudio_test".to_string());
-    let pool = PgPool::connect(&url).await.expect("connect test db");
-    let db: String = sqlx::query_scalar("SELECT current_database()")
-        .fetch_one(&pool)
-        .await
-        .expect("current_database");
-    assert!(db.contains("_test"), "REFUSED: non-test db {db}");
-    pool
+    common::testing::connect_test_db().await
 }
 
 /// 动态测试前缀（纳秒派生，跨运行不冲突；仅字母数字——batch 前缀约束）
@@ -69,10 +61,15 @@ fn req(
     }
 }
 
+const CLEANUP_TARGETS: &[common::testing::CleanupTarget<'static>] =
+    &[common::testing::CleanupTarget::new(
+        "isahl",
+        "zc_id_devi-seal",
+        "code",
+    )];
+
 async fn cleanup(pool: &PgPool, prefix: &str) {
-    sqlx::query(r#"DELETE FROM "isahl"."zc_id_devi-seal" WHERE code LIKE $1"#)
-        .bind(format!("{prefix}-%"))
-        .execute(pool)
+    common::testing::cleanup_run_plan(pool, prefix, &[], CLEANUP_TARGETS, &[])
         .await
         .expect("cleanup");
 }
@@ -401,7 +398,7 @@ async fn seal_waybill_prefers_order_bridge_over_projection() {
     sqlx::query(
         r#"INSERT INTO "isahl"."zc_id_orde-traffic_rr_devi-seal"
            (id, ref_left, ref_right, created_by_id)
-           VALUES (isahl.gen_next_uid(499), $1, $2, 1)"#,
+           VALUES (isahl.gen_next_uid(484), $1, $2, 1)"#,
     )
     .bind(bridge_wb_id)
     .bind(seal.id)

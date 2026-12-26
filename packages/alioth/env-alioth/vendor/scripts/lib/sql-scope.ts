@@ -437,12 +437,181 @@ export interface ScopeDecision {
   opaque: string[];
 }
 
+/** `DO`/`EXECUTE` 动态 SQL 的静态可判定部分：字面量（已反转义）与不可判定片段。 */
+export interface DynamicSqlParts {
+  /** `EXECUTE` 的字符串字面量（`''` 反转义、dollar-quote 原样取出），按出现顺序 */
+  literals: string[];
+  /** 与 `literals` 等长的**原文**片段（未反转义），用于从块体中剥除（反转义后无法按内容匹配原文） */
+  raw: string[];
+  /** 非字面量动态 SQL（`format()` / 变量 / 拼接 / 未闭合字面量）——无法静态判定，调用方 fail-closed */
+  unresolvable: string[];
+}
+
+/**
+ * 提取 SQL 文本中 `EXECUTE` 的动态 SQL 参数（plpgsql `DO` 体内动态 DDL 的判定入口）。
+ *
+ * 词法扫描（跳过行/块注释、字符串与 dollar-quote 区），命中 `EXECUTE` 后取其第一个参数：
+ * - 单引号字面量（含 `''` 转义）→ 反转义后入 `literals`；
+ * - `$tag$…$tag$` 字面量 → 原样入 `literals`；
+ * - 其它形态（`format()`、变量、`||` 拼接、未闭合）→ 入 `unresolvable`（调用方 fail-closed）。
+ *
+ * 与 AST 判定的分工：字面量内容随后交 `parseStatements` + `classifyStatement` 按**内容**判定，
+ * 使「`DO` 体内藏 `ALTER TABLE`」与「`DO` 体内的合法 `CREATE INDEX`」能被区分，而非整块放行或整块驳回。
+ */
+export function extractExecuteLiterals(sql: string): DynamicSqlParts {
+  const literals: string[] = [];
+  const raw: string[] = [];
+  const unresolvable: string[] = [];
+  const n = sql.length;
+  let i = 0;
+  while (i < n) {
+    const c = sql[i]!;
+    if (c === '-' && sql[i + 1] === '-') {
+      const j = sql.indexOf('\n', i);
+      i = j === -1 ? n : j + 1;
+      continue;
+    }
+    if (c === '/' && sql[i + 1] === '*') {
+      const j = sql.indexOf('*/', i + 2);
+      i = j === -1 ? n : j + 2;
+      continue;
+    }
+    if (c === "'") {
+      i++;
+      while (i < n) {
+        if (sql[i] === "'" && sql[i + 1] === "'") {
+          i += 2;
+          continue;
+        }
+        if (sql[i] === "'") {
+          i++;
+          break;
+        }
+        i++;
+      }
+      continue;
+    }
+    if (/[A-Za-z_]/.test(c)) {
+      let j = i;
+      while (j < n && /[A-Za-z0-9_]/.test(sql[j]!)) j++;
+      const word = sql.slice(i, j).toLowerCase();
+      if (word !== 'execute') {
+        i = j;
+        continue;
+      }
+      let k = j;
+      while (k < n && /\s/.test(sql[k]!)) k++;
+      if (sql[k] === "'") {
+        let buf = '';
+        let closed = false;
+        k++;
+        while (k < n) {
+          if (sql[k] === "'" && sql[k + 1] === "'") {
+            buf += "'";
+            k += 2;
+            continue;
+          }
+          if (sql[k] === "'") {
+            closed = true;
+            k++;
+            break;
+          }
+          buf += sql[k];
+          k++;
+        }
+        if (closed) {
+          literals.push(buf);
+          raw.push(sql.slice(j, k).replace(/^\s+/, ''));
+        }
+        else unresolvable.push('EXECUTE 字面量未闭合');
+      } else if (sql[k] === '$') {
+        const m = /^\$([A-Za-z_][A-Za-z0-9_]*)?\$/.exec(sql.slice(k));
+        if (m) {
+          const tag = m[0];
+          const end = sql.indexOf(tag, k + tag.length);
+          if (end === -1) unresolvable.push('EXECUTE dollar-quote 未闭合');
+          else {
+            literals.push(sql.slice(k + tag.length, end));
+            raw.push(sql.slice(k, end + tag.length));
+          }
+        } else {
+          unresolvable.push(sql.slice(k, k + 300).trim());
+        }
+      } else {
+        // 300 字符而非 80：`format('CREATE TRIGGER … ON isahl_meta.%I …')` 的目标在
+        // 前 80 字符之外；截断过早会让「非结构动作」判定失去目标信息而误报 fail-closed。
+        unresolvable.push(sql.slice(k, k + 300).trim());
+      }
+      i = j;
+      continue;
+    }
+    i++;
+  }
+  return { literals, raw, unresolvable };
+}
+
+/**
+ * 只从 `DO` 语句块提取动态 SQL（`CREATE FUNCTION` 函数体不扫——其 DDL 由库内事件触发器兜底）。
+ * 语句切分复用 `splitStatements`；块内**不**跳过 dollar-quote 区（`DO $$ … $$` 的定界符即在该区，
+ * 跳过会把整个块体吃掉——2026-11-02 实测因此整块漏判）。
+ */
+export function extractDoDynamicSql(sql: string): DynamicSqlParts {
+  const literals: string[] = [];
+  const raw: string[] = [];
+  const unresolvable: string[] = [];
+  for (const chunk of splitStatements(sql)) {
+    const at = stripLeadingComments(chunk.text);
+    if (!/^do\b/i.test(at)) continue;
+    const parts = extractExecuteLiterals(chunk.text);
+    literals.push(...parts.literals);
+    raw.push(...parts.raw);
+    unresolvable.push(...parts.unresolvable);
+  }
+  return { literals, raw, unresolvable };
+}
+
 /**
  * 内容级判定（异步：候选语句走 libpg_query；只读语句零解析）。
  *
  * `DO $$ … $$` 块体的内联命令按**动态命令行文本**词法扫描（plpgsql 非 SQL，无结构可解析）；
  * 函数体（`CREATE FUNCTION … AS $$ … $$`）不扫描——其 DDL 由 G1 库内事件触发器兜底。
  */
+/** `DO` 块体判定：先词法命中结构动作，再按 `EXECUTE` 字面量内容判定；不可判定 → opaque。 */
+async function auditDoBody(body: string, hits: ScopeHit[], opaque: string[]): Promise<void> {
+  const inner = lexicalHits(body);
+  if (inner.length > 0) {
+    hits.push(...inner);
+    return;
+  }
+  // 动态 SQL 按**字面量内容**判定：`EXECUTE '…'` 交真解析器（同顶层语句的允许/拦截集），
+  // `format()`/变量/拼接等不可静态判定 ⇒ opaque（fail-closed）。
+  const parts = extractExecuteLiterals(body);
+  if (parts.unresolvable.length > 0) {
+    opaque.push(...parts.unresolvable.map((s) => s.slice(0, 120)));
+    return;
+  }
+  let residual = body;
+  for (const [i, lit] of parts.literals.entries()) {
+    residual = residual.replace(parts.raw[i] ?? lit, '');
+    const parsedLit = await parseStatements(lit);
+    if ('error' in parsedLit) {
+      opaque.push(lit.trim().slice(0, 120));
+      continue;
+    }
+    for (const rs2 of parsedLit.stmts) {
+      const h2 = classifyStatement(rs2);
+      if (h2) hits.push(h2);
+    }
+  }
+  if (
+    /\b(?:CREATE|ALTER|DROP|TRUNCATE)\s+(?:TABLE|VIEW|FUNCTION|INDEX|TYPE)\b/i.test(
+      stripComments(residual),
+    )
+  ) {
+    opaque.push(body.trim().slice(0, 120));
+  }
+}
+
 export async function decideSqlScope(sql: string): Promise<ScopeDecision> {
   const hits: ScopeHit[] = [];
   const opaque: string[] = [];
@@ -455,6 +624,11 @@ export async function decideSqlScope(sql: string): Promise<ScopeDecision> {
     if (!h.candidate) continue;
     const parsed = await parseStatements(st.text);
     if ('error' in parsed) {
+      if (/^do\b/i.test(stripLeadingComments(st.text))) {
+        // plpgsql 块可能整体不可被 libpg_query 解析——其动态 SQL 仍按字面量内容判定
+        await auditDoBody(st.text, hits, opaque);
+        continue;
+      }
       const fb = lexicalHits(st.text);
       if (fb.length > 0) hits.push(...fb);
       else if (looksLikeDdl(st.text)) opaque.push(st.text.trim().slice(0, 120));
@@ -469,15 +643,7 @@ export async function decideSqlScope(sql: string): Promise<ScopeDecision> {
       for (const arg of rs.stmt.DoStmt?.args ?? []) {
         const body = arg.DefElem?.defname === 'as' ? arg.DefElem?.arg?.String?.sval : undefined;
         if (!body) continue;
-        const inner = lexicalHits(body);
-        if (inner.length > 0) hits.push(...inner);
-        else if (
-          /\b(?:CREATE|ALTER|DROP|TRUNCATE)\s+(?:TABLE|VIEW|FUNCTION|INDEX|TYPE)\b/i.test(
-            stripComments(body),
-          )
-        ) {
-          opaque.push(body.trim().slice(0, 120));
-        }
+        await auditDoBody(body, hits, opaque);
       }
     }
   }

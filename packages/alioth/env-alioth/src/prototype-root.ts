@@ -95,7 +95,7 @@ export function provisionPrototypeRoot(preProcRoot: string, contentRoot = path.d
   // 2) Merge copy — fills in what's missing, keeps pre-existing files.
   //    Pre-Proc merges through the REAL artifact root (never via the symlink —
   //    cpSync refuses to overwrite a symlinked directory even with force:false).
-  for (const dir of ['Gateway', 'SSO', 'Pre-Proc', '.agents', 'Framework', 'scripts']) {
+  for (const dir of ['Gateway', 'SSO', 'Pre-Proc', '.agents', 'Framework', 'scripts', 'Meta']) {
     const target = dir === 'Pre-Proc' ? resolvedPreProc : path.join(resolvedContent, dir)
     const source = path.join(VENDOR_ROOT, dir)
     if (existsSync(source)) {
@@ -275,7 +275,7 @@ export function provisionPrototypeRoot(preProcRoot: string, contentRoot = path.d
 
 /** Remove a provisioned content root's copied assets (tests). */
 export function removeProvisionedAssets(contentRoot: string): void {
-  for (const dir of ['.agents', 'Framework', 'Gateway', 'SSO', 'scripts']) {
+  for (const dir of ['.agents', 'Framework', 'Gateway', 'Meta', 'SSO', 'scripts']) {
     rmSync(path.join(contentRoot, dir), { recursive: true, force: true })
   }
   const preProcLink = path.join(contentRoot, 'Pre-Proc')

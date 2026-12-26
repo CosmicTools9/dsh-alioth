@@ -7,25 +7,28 @@
 #
 # 用法（source 后调用）：
 #   source scripts/lib/ns-env-file.sh
-#   ns_env_file <ns> [tier]        # Gateway/ns 面 env：dev → .env      | pre → .env.pre
-#   ns_open_env_file <ns> [tier]   # 门户面 env：      dev → Open/.env | pre → Open/.env.pre
+#   ns_env_file <ns> [tier]        # Gateway/ns 面 env：dev/prod → .env      | pre → .env.pre
+#   ns_open_env_file <ns> [tier]   # 门户面 env：      dev/prod → Open/.env | pre → Open/.env.pre
 #
 # 契约：
-#   · tier 缺省 dev；仅接受 dev|pre，未知 tier → rc=1（MUST NOT 静默默认为 dev）；
+#   · tier 缺省 dev；仅接受 dev|pre|prod，未知 tier → rc=1（MUST NOT 静默默认为 dev）；
 #   · 目标文件 MUST 存在（-f）；不存在 → rc=1 **且 MUST NOT 回落另一 tier 的文件**
 #     （回落 = 用 dev 库跑 pre 环境，是本 lib 要消灭的隐式降级）。
+#   · prod 与 dev 同读基文件（无 `.env.prod` 层——ENVIRONMENT_SPEC §5b：基文件 MAY 取
+#     `aliothstudio` = prod 层发布形态，prod 主机上基文件即生产值；层间差异由库绑定判据
+#     `check-ns-env-db-binding` 与 `guard-database-tier` 承担，不由文件名承担）。
 
 if [[ -z "${PROJECT_ROOT:-}" ]]; then
     PROJECT_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." 2>/dev/null && pwd)"
 fi
 
-# _ns_env_tier_suffix <tier> —— tier → 文件后缀（dev 空 / pre .pre）；未知 → rc=1
+# _ns_env_tier_suffix <tier> —— tier → 文件后缀（dev/prod 空 = 基文件 / pre .pre）；未知 → rc=1
 _ns_env_tier_suffix() {
     case "${1:-dev}" in
-        dev) printf '' ;;
+        dev | prod) printf '' ;;
         pre) printf '.pre' ;;
         *)
-            echo "ns-env-file: 未知环境层 '${1}'（仅 dev|pre）" >&2
+            echo "ns-env-file: 未知环境层 '${1}'（仅 dev|pre|prod）" >&2
             return 1
             ;;
     esac
@@ -74,6 +77,7 @@ ns_open_env_file() {
 if [[ "${BASH_SOURCE[0]}" == "${0}" ]]; then
     set -euo pipefail
     [[ "$(_ns_env_tier_suffix dev)" == "" ]] || { echo "自检失败: dev 后缀非空"; exit 1; }
+    [[ "$(_ns_env_tier_suffix prod)" == "" ]] || { echo "自检失败: prod 后缀非空（基文件）"; exit 1; }
     [[ "$(_ns_env_tier_suffix pre)" == ".pre" ]] || { echo "自检失败: pre 后缀"; exit 1; }
     if _ns_env_tier_suffix staging >/dev/null 2>&1; then
         echo "自检失败: 未知 tier 未被拒绝"; exit 1

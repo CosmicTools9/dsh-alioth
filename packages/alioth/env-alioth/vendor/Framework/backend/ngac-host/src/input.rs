@@ -8,7 +8,7 @@
 //! 认知/委托 CTE 常量仍归 `common::permissions` / `common::ngac_org`，本 crate 以
 //! 函数名直接调用）；亦不含组织面（heal / holders / member 解析——留 `common::ngac_org`）。
 
-use sqlx::{AssertSqlSafe, PgPool};
+use sqlx::PgPool;
 
 // ── admin 判据（自 common::permissions 迁入）──────────────────────────────────
 
@@ -56,8 +56,7 @@ macro_rules! org_policy_window_sql {
 pub const OWN_RES_CTE: &str = r#"
 own_res AS MATERIALIZED (
     SELECT created_by_id, deleted_at, ak_benefit_user, ak_permit_user, ak_access_user
-    FROM isahl.zc_id_lifecycle
-    WHERE id = $3
+    FROM isahl_auth.lifecycle_own_res($3, $4)
 )"#;
 
 /// 属权派生 CTE 的分支主体（与 [`ownership_cte`] 装配使用；直接消费请调 [`ownership_cte`]）。
@@ -155,54 +154,27 @@ pub async fn creator_ua_ids_by_instance_oa(
         }))
 }
 
-/// 创建者派生授权的**反向资源 id 集**（清单路径用：pip/list 的候选并入）。
-///
-/// 与 [`creator_derived_permits`] 同源（同一时效口径）；返回「创建者与判定用户共享有效 UA」的
-/// 全部 lifecycle 行 id。拆两段——① 先取创建者候选（`effective_ua_ids` 单源闭包），空集短路；
-/// ② 按 `created_by_id = ANY($1)` 定向取行。
-pub async fn creator_derived_resource_ids(pool: &PgPool, user_id: i64) -> sqlx::Result<Vec<i64>> {
-    let creators: Vec<i64> = sqlx::query_scalar(
-        r#"SELECT DISTINCT crr.fk_user
-           FROM isahl_auth.ngac_user_rr_attribute crr
-          WHERE crr.deleted_at IS NULL
-            AND (crr.expires_at IS NULL OR crr.expires_at > NOW())
-            AND crr.fk_user_attribute IN (SELECT ua_id FROM isahl_auth.effective_ua_ids($1))"#,
-    )
-    .bind(user_id)
-    .fetch_all(pool)
-    .await?;
-    if creators.is_empty() {
-        return Ok(Vec::new());
-    }
-    let rows: Vec<(i64,)> = sqlx::query_as(
-        r#"SELECT DISTINCT lr.id
-           FROM isahl.zc_id_lifecycle lr
-          WHERE lr.deleted_at IS NULL
-            AND lr.created_by_id = ANY($1)"#,
-    )
-    .bind(&creators)
-    .fetch_all(pool)
-    .await?;
-    Ok(rows.into_iter().map(|(id,)| id).collect())
-}
-
 /// 创建者派生授权的**独立标量谓词**（无候选管道的判定位用：matrix cell / review 行 / explain 辅证）。
 ///
 /// 语义与 [`CREATOR_DERIVED_EXISTS_OA`] 同源（同一时效口径、同一 rights 字面）；`operation`
 /// 不在 [`RIGHTS_CREATOR`] 内 ⇒ false。UA 闭包经 `isahl_auth.effective_ua_ids($1)`（PIP 单源）。
-pub async fn creator_derived_permits(
-    pool: &PgPool,
-    user_id: i64,
-    resource_id: i64,
-    operation: &str,
-) -> sqlx::Result<bool> {
+///
+/// `resource_type` + `resource_table`：表参经 [`crate::ownership_tables::resolve_ownership_table`]
+/// 解析（显式 `resource_table` → 进程级 type→table 注册表 → `resource_type` 本身为合法
+/// `zc_id_*` 表名 → `None`）。`lifecycle_own_res` 仅在表名可得时单表点查；不可得 ⇒ 空集
+/// （fail-closed；MUST NOT 回退 `isahl.zc_id_lifecycle` 全继承族扫描）。表名错误/族外表
+/// ⇒ 行不命中 ⇒ false（无越权面）。
+///
+/// SQL 文本 = 编译期常量（`OWN_RES_CTE` 的 `$3`→`$2` 读径变体 + `RIGHTS_CREATOR` 字面列表）的
+/// **一次性派生**（`LazyLock`）；执行口吃 `&'static str`（自然 `SqlSafeStr`）——零逃逸、零 `format!` 直进。
+static CREATOR_DERIVED_PERMITS_SQL: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
     let rights = RIGHTS_CREATOR
         .iter()
         .map(|r| format!("'{}'", r))
         .collect::<Vec<_>>()
         .join(", ");
     let own_res = OWN_RES_CTE.replace("$3", "$2");
-    let sql = format!(
+    format!(
         r#"WITH {own_res}
         SELECT EXISTS(
             SELECT 1
@@ -213,14 +185,28 @@ pub async fn creator_derived_permits(
               AND crr.deleted_at IS NULL
               AND (crr.expires_at IS NULL OR crr.expires_at > NOW())
               AND crr.fk_user_attribute IN (SELECT ua_id FROM isahl_auth.effective_ua_ids($1))
-        ) AND $3 = ANY(ARRAY[{rights}]::text[])"#,
-        own_res = own_res,
-        rights = rights
-    );
-    sqlx::query_scalar::<_, bool>(AssertSqlSafe(sql.as_str()))
+        ) AND $3 = ANY(ARRAY[{rights}]::text[])"#
+    )
+});
+
+pub async fn creator_derived_permits(
+    pool: &PgPool,
+    user_id: i64,
+    resource_type: &str,
+    resource_id: i64,
+    operation: &str,
+    resource_table: Option<&str>,
+) -> sqlx::Result<bool> {
+    if resource_id == 0 {
+        return Ok(false);
+    }
+    let resolved_table =
+        crate::ownership_tables::resolve_ownership_table(resource_type, resource_table);
+    sqlx::query_scalar::<_, bool>(CREATOR_DERIVED_PERMITS_SQL.as_str())
         .bind(user_id)
         .bind(resource_id)
         .bind(operation)
+        .bind(resolved_table)
         .fetch_one(pool)
         .await
 }
@@ -228,7 +214,7 @@ pub async fn creator_derived_permits(
 // ── 分级上限谓词（自 common::ngac_org 迁入）─────────────────────────────────
 /// 分级（密级）上限判定（单资源路径）：白名单资源类型上主体 clearance 低于资源标签 ⇒ 拒绝。
 ///
-/// SQL 由编译期宏展开（零运行时拼接、零 `format!` 插值——dynamic-table-name 门禁合规）。
+/// SQL 由编译期宏展开（零运行时拼接、零 `format!` 插值——静态分发判据合规，proc-align）。
 pub async fn label_clearance_denies(
     pool: &PgPool,
     resource_type: &str,
@@ -471,7 +457,37 @@ pub async fn ua_closure_rows(
     resource_type: &str,
     fk_resource: i64,
 ) -> sqlx::Result<Vec<(i64, String)>> {
-    let sql = format!(
+    ua_closure_rows_scoped(pool, user_id, resource_type, fk_resource, None).await
+}
+
+/// 用户资源作用域有效 UA 闭包行（带表参解析）。`resource_table` 经
+/// [`crate::ownership_tables::resolve_ownership_table`] 解析（显式 → 进程注册表 →
+/// `resource_type` 表名回退）；解析不出表 ⇒ `lifecycle_own_res` 空集 fail-closed
+/// （MUST NOT 回退全继承族扫描）。
+pub async fn ua_closure_rows_scoped(
+    pool: &PgPool,
+    user_id: i64,
+    resource_type: &str,
+    fk_resource: i64,
+    resource_table: Option<&str>,
+) -> sqlx::Result<Vec<(i64, String)>> {
+    // 表名仅作为**绑定参数**交给 DB 函数校验（白名单正则 + format %I + 族成员校验），
+    // Rust 侧不拼 SQL；表名缺失/非法/非族 ⇒ 函数返回空集。
+    let resolved_table =
+        crate::ownership_tables::resolve_ownership_table(resource_type, resource_table);
+    sqlx::query_as::<_, (i64, String)>(UA_CLOSURE_ROWS_SQL.as_str())
+        .bind(user_id)
+        .bind(resource_type)
+        .bind(fk_resource)
+        .bind(resolved_table)
+        .fetch_all(pool)
+        .await
+}
+
+/// `ua_closure_rows` 的完整 SQL——编译期常量（`ownership_cte()` = `OWN_RES_CTE` + `OWNERSHIP_BRANCHES`）
+/// 的**一次性派生**（`LazyLock`）；执行口吃 `&'static str`（自然 `SqlSafeStr`）——零逃逸、零 `format!` 直进。
+static UA_CLOSURE_ROWS_SQL: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
+    format!(
         "WITH RECURSIVE
         {ownership},
         user_attrs AS (
@@ -488,14 +504,8 @@ pub async fn ua_closure_rows(
         FROM user_attrs u
         JOIN isahl_auth.ngac_user_attribute x ON x.id = u.ua_id AND x.deleted_at IS NULL",
         ownership = ownership_cte(),
-    );
-    sqlx::query_as::<_, (i64, String)>(AssertSqlSafe(sql.as_str()))
-        .bind(user_id)
-        .bind(resource_type)
-        .bind(fk_resource)
-        .fetch_all(pool)
-        .await
-}
+    )
+});
 
 // ── Rhai 条件求值器（`{"rhai": …}` 第三形态的宿主侧唯一实现）────────────────────
 
@@ -596,7 +606,7 @@ pub fn validate_condition_keys(conditions: &serde_json::Value) -> Result<(), Str
 /// **fail-safe**：查询失败（表/列缺失、连接错误）⇒ 返回 `false`（照常审计）+ warn——
 /// 附加约束 MUST NOT 造成审计静默丢失。
 pub async fn audit_suppressed_for_resource_type(pool: &PgPool, resource_type: &str) -> bool {
-    // SQL 由编译期宏展开（零运行时拼接、零 `format!` 插值——dynamic-table-name 门禁合规）。
+    // SQL 由编译期宏展开（零运行时拼接、零 `format!` 插值——静态分发判据合规，proc-align）。
     match sqlx::query_scalar::<_, bool>(concat!(
         "SELECT EXISTS(SELECT 1 FROM isahl_auth.org_policy_class c \
           WHERE c.deleted_at IS NULL AND c.state = 'active' AND c.audit_required = FALSE \
@@ -620,6 +630,24 @@ pub async fn audit_suppressed_for_resource_type(pool: &PgPool, resource_type: &s
 mod tests {
     use super::*;
     use ngac_decision::ConditionContext;
+    /// 属权派生 CTE 的形状锁定（NGAC_SPEC §2.2；2026-10-17 goal 覆盖率）：
+    /// ``ownership_cte()`` = `OWN_RES_CTE`（无 UNION）+ `OWNERSHIP_BRANCHES`（3 处 UNION）——
+    /// 消费模板 MUST 直接插值该函数产物；新增分支 MUST 同批更新本测试的期望计数
+    /// （否则本条即红：防「模板/常量两处各长一套分支」与静默漂移）。
+    #[test]
+    fn ownership_cte_shape_is_pinned() {
+        let cte = ownership_cte();
+        assert!(
+            cte.trim_start().starts_with("own_res AS MATERIALIZED"),
+            "ownership_cte 首段 MUST 为 own_res AS MATERIALIZED（实测：{}）",
+            cte.trim_start().chars().take(40).collect::<String>()
+        );
+        assert_eq!(
+            cte.matches("UNION").count(),
+            3,
+            "ownership_cte 的 UNION 分支数 MUST 为 3（新增分支同批更新本期望）"
+        );
+    }
 
     /// 求值器实现口径（切片 B）：变量取自参数 + 条件上下文；失败 ⇒ false（fail-closed）。
     #[test]

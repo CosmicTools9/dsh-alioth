@@ -86,6 +86,10 @@ impl FileTableKind {
                 // office 类型」）：Word doc/docx、Excel xls/xlsx/xlsm/ods、PowerPoint ppt/pptx。
                 "pdf", "png", "jpg", "jpeg", "doc", "docx", "ods", "xls", "xlsx", "xlsm", "ppt",
                 "pptx", "txt", "md", "markdown", "csv", "tsv", "json", "log", "yaml", "yml", "xml",
+                // 音视频族（席位端语音 / 短视频回报附件）：归**既有** Document kind——不新增
+                // kind 变体 / 表 / 列（isahl 冻结）；8 个扩展名全部由 validate_magic 固定签名守门
+                // （不留免检兜底）。逐字集合正本 = `file-storage :: file-storage-upload-limits`。
+                "wav", "ogg", "opus", "m4a", "mp3", "mp4", "mov", "webm",
             ],
             Self::Image | Self::Avatar => &["png", "jpg", "jpeg"],
             Self::Package | Self::Versioned => &["zip"],
@@ -121,7 +125,7 @@ macro_rules! file_fields {
     () => {
         r#"
         f.id, f.created_at, f.created_by_id, f.notice, f.code, f.encoding::text AS encoding,
-        f.dk_scene, f.dk_factor, f.dk_function, f.ck_category,
+        f.dk_scene, f.dk_factor, f.dk_function, f.ck_document AS ck_category,
         f.ak_benefit_user, f.ak_permit_user, f.ak_access_user
     "#
     };
@@ -140,11 +144,14 @@ macro_rules! file_table_sql {
                 "\" f WHERE f.id = $1 AND f.deleted_at IS NULL"
             ),
             size_select: concat!(
-                "SELECT sd.mark::bigint
+                // qk_size 是 `zc_id_scal-data` 引用；门户上传件该引用可能为空，
+                // 大小只落在 comments `mime:…;size:N` ⇒ 读侧兜底，避免 UI 为拿大小下载整份文件。
+                "SELECT COALESCE(sd.mark::bigint,
+                                 NULLIF(substring(f.comments from 'size:([0-9]+)'), '')::bigint)
                FROM isahl.\"",
                 $table,
                 "\" f
-               JOIN isahl.\"zc_id_scal-data\" sd ON sd.id = f.qk_size
+               LEFT JOIN isahl.\"zc_id_scal-data\" sd ON sd.id = f.qk_size
                WHERE f.id = $1 AND f.deleted_at IS NULL"
             ),
             update: concat!(
@@ -172,7 +179,7 @@ macro_rules! file_table_sql {
                 $table,
                 "\"
                (id, notice, code, qk_size, created_by_id,
-                dk_scene, dk_factor, dk_function, ck_category,
+                dk_scene, dk_factor, dk_function, ck_document,
                 ak_benefit_user, ak_permit_user, ak_access_user)
                VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)"
             ),

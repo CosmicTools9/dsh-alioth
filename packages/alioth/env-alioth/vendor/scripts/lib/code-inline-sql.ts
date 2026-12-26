@@ -198,7 +198,7 @@ export async function judgeInlineCode(
   const rank: Record<string, number> = { channel: 5, anchor: 4, isahl: 3, unknown: 2, unresolvable: 1 };
   let best = 0;
   let cause: ScopeCause | 'channel' | null = null;
-  const bump = (c: ScopeCause, source: string, text: string): void => {
+  const bump = (c: Exclude<ScopeCause, null>, source: string, text: string): void => {
     result.payloads.push({ text, source });
     if ((rank[c] ?? 0) > best) {
       best = rank[c] ?? 0;

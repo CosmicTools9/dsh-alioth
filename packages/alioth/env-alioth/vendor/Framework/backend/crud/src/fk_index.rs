@@ -87,60 +87,55 @@ mod tests {
         );
     }
 
-    /// 盘点事件头（P0-2 SPEC-counting-event-fk-index-registration + P1-4
-    /// SPEC-counting-event-template-instance-links）：`zc_id_even-counting` 正向注册 MUST
-    /// 恰好为 live DB 真实物理列（place/qk_date/storage/subject/tpl_id，无 fk_production），
-    /// 反向注册 MUST 含 place/storage/subject 目标 reverse 条目；盘点范围桥接
-    /// `zc_id_event_rr_matter` MUST 注册正向（ref_left→event / ref_right→production）与
-    /// 两目标反向。
+    /// 盘点叶表 FK 注册（原 `counting_head_fk_registered`；模型 v10.0.63+ 把盘点从事件域
+    /// `zc_id_even-counting` 迁到任务域 `zc_id_task-counting`；模型后续演进把盘点行扩为
+    /// 完整任务域引用面——place/period/priority/storage/subject 五列并入）：正向注册 MUST
+    /// 恰为 live DB 真实物理引用列全集（10 条），反向注册 MUST 含各目标 reverse 条目；
+    /// 盘点桥接 `zc_id_event_rr_matter` MUST 注册正向（ref_left→task-counting /
+    /// ref_right→production）与两目标反向。
     #[test]
-    fn counting_head_fk_registered() {
-        // 重建自 meta_fields（DB 真相）+ rr 语义条目：even-counting 8 条带物理 local_key 的引用。
-        let fwd = lookup_forward_fk("zc_id_even-counting");
+    fn counting_leaf_fk_registered() {
+        // 重建自 meta_fields（DB 真相）+ rr 语义条目：task-counting 10 条带物理 local_key 的引用。
+        let fwd = lookup_forward_fk("zc_id_task-counting");
         assert_eq!(
             fwd.len(),
-            8,
-            "even-counting 应注册 8 条 forward FK，实际: {:?}",
+            10,
+            "task-counting 应注册 10 条 forward FK，实际: {:?}",
             fwd
         );
+        assert!(fwd.contains(&("batch_no", "zc_id_tags-batch", "tk_batch_no")));
+        assert!(fwd.contains(&("branch", "zc_id_cate-ver_branch", "ck_branch")));
+        assert!(fwd.contains(&("parent", "zc_id_task", "fk_parent")));
+        assert!(fwd.contains(&("previous", "zc_id_version", "fk_previous")));
+        assert!(fwd.contains(&("version", "zc_id_tags-version", "tk_version")));
+        // 任务域扩展面（模型 v10.0.77 前后并入）
         assert!(fwd.contains(&("place", "zc_id_place", "fk_place")));
-        assert!(fwd.contains(&("subject", "zc_id_subjects", "fk_subject")));
+        assert!(fwd.contains(&("period", "zc_id_segm-date", "qk_period")));
+        assert!(fwd.contains(&("priority", "zc_id_leve-task", "lk_priority")));
         assert!(fwd.contains(&("storage", "zc_id_storage", "fk_storage")));
-        assert!(fwd.contains(&("qk_date", "zc_id_scal-date", "qk_date")));
-        assert!(
-            !fwd.iter().any(|(_, _, lk)| lk.contains("fk_production")),
-            "事件头注册不得含 fk_production"
-        );
+        assert!(fwd.contains(&("subject", "zc_id_subjects", "fk_subject")));
 
         assert!(
-            lookup_reverse_fk("zc_id_place").contains(&(
-                "zc_id_even-counting",
-                "place",
-                "fk_place"
+            lookup_reverse_fk("zc_id_task").contains(&(
+                "zc_id_task-counting",
+                "parent",
+                "fk_parent"
             )),
-            "zc_id_place 反向应含 even-counting.place 引用"
+            "zc_id_task 反向应含 task-counting.parent 引用"
         );
         assert!(
-            lookup_reverse_fk("zc_id_storage").contains(&(
-                "zc_id_even-counting",
-                "storage",
-                "fk_storage"
+            lookup_reverse_fk("zc_id_version").contains(&(
+                "zc_id_task-counting",
+                "previous",
+                "fk_previous"
             )),
-            "zc_id_storage 反向应含 even-counting.storage 引用"
-        );
-        assert!(
-            lookup_reverse_fk("zc_id_subjects").contains(&(
-                "zc_id_even-counting",
-                "subject",
-                "fk_subject"
-            )),
-            "zc_id_subjects 反向应含 even-counting.subject 引用"
+            "zc_id_version 反向应含 task-counting.previous 引用"
         );
     }
 
     /// 盘点范围桥接（P1-4，SPEC-counting-event-matter-m2n-persisted）：
     /// `zc_id_event_rr_matter` 正向注册 meta_fields 带物理 local_key 的引用（period），
-    /// rr 桥接语义条目（event→even-counting.ref_left / matter→production.ref_right）
+    /// rr 桥接语义条目（event→task-counting.ref_left / matter→production.ref_right）
     /// 仅注册于 reverse 侧（生成器设计：rr 条目只进 reverse，供 cascade 级联）。
     #[test]
     fn counting_matter_relation_registered() {
@@ -153,11 +148,11 @@ mod tests {
         );
         assert!(fwd.contains(&("period", "zc_id_segm-date", "qk_period")));
 
-        // rr 桥接条目位于 reverse 侧（even-counting / production 目标）
-        let rev_counting = lookup_reverse_fk("zc_id_even-counting");
+        // rr 桥接条目位于 reverse 侧（task-counting / production 目标）
+        let rev_counting = lookup_reverse_fk("zc_id_task-counting");
         assert!(
             rev_counting.contains(&("zc_id_event_rr_matter", "event", "ref_left")),
-            "even-counting 反向应含 event_rr_matter.event 引用: {:?}",
+            "task-counting 反向应含 event_rr_matter.event 引用: {:?}",
             rev_counting
         );
         let rev_prod = lookup_reverse_fk("zc_id_production");

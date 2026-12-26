@@ -88,7 +88,7 @@ async fn insert_test_approval_instance(
     // fk_approve 列已移除：实例↔审批事件经 operation_rr_event 桥
     sqlx::query(
         r#"INSERT INTO isahl.zc_id_operation_rr_event (id, ref_left, ref_right, created_by_id)
-           VALUES (isahl.gen_next_uid(267), $1, $2, 1)"#,
+           VALUES (isahl.gen_next_uid(329), $1, $2, 1)"#,
     )
     .bind(instance_id)
     .bind(event_id)
@@ -96,6 +96,92 @@ async fn insert_test_approval_instance(
     .await
     .unwrap();
     instance_id
+}
+
+#[tokio::test]
+async fn approve_requires_authorization_deny_then_allow() {
+    let pool = connect_test_db().await;
+    setup_test_schema(&pool).await.unwrap();
+
+    // fixture 搭建用超管 helper（建实例需要写权）；**判定用户**另起一个未授权用户
+    let setup_user = insert_test_engineer(&pool, "授权断言搭建员").await;
+    let approve_event_id = insert_test_approve_event(&pool, "授权断言审批事项").await;
+    let instance_id = insert_test_approval_instance(
+        &pool,
+        "授权断言节点",
+        approve_event_id,
+        setup_user,
+        setup_user,
+    )
+    .await;
+
+    // 判定用户：**每次运行唯一**（测试库跨运行持久 ⇒ 固定 id 会被上一跑的授权污染）
+    let actor: i64 = 9_000_000
+        + (std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+            % 1_000_000) as i64;
+    let ctx = ::common::context::RequestContext::with_username(actor, "unauth@test", "unauth");
+    let app = test::init_service(
+        App::new()
+            .app_data(web::Data::new(pool.clone()))
+            .app_data(web::Data::new(std::sync::Arc::new(
+                ::common::event_bus::InMemoryEventBus::new(),
+            )
+                as std::sync::Arc<dyn ::common::event_bus::DomainEventBus>))
+            .service(
+                web::scope("/test")
+                    .wrap_fn(move |req, srv| {
+                        req.extensions_mut().insert(ctx.clone());
+                        srv.call(req)
+                    })
+                    .configure(handlers::approve_reject::register),
+            ),
+    )
+    .await;
+
+    // ① 未授权 ⇒ MUST 拒（403），且 MUST NOT 落库审批意见（零副作用）
+    let req = test::TestRequest::post()
+        .uri(&format!("/test/approval-instances/{}/approve", instance_id))
+        .set_json(serde_json::json!({ "opinion": "同意" }))
+        .to_request();
+    let resp = test::call_service(&app, req).await;
+    assert_eq!(
+        resp.status().as_u16(),
+        403,
+        "未授权用户 approve 应被拒（403），实测 {}",
+        resp.status()
+    );
+    let leaked: i64 = sqlx::query_scalar(
+        r#"SELECT COUNT(*) FROM isahl."zc_id_deta-opinion"
+           WHERE fk_list = $1 AND deleted_at IS NULL"#,
+    )
+    .bind(instance_id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(leaked, 0, "被拒请求 MUST NOT 写入审批意见");
+
+    // ② 限定授权（仅 approval_instances + approve，非通配非 admin）⇒ 放行
+    common::grant_scoped_access(&pool, actor, "approval_instances", &["approve"])
+        .await
+        .expect("grant scoped access");
+    let req = test::TestRequest::post()
+        .uri(&format!("/test/approval-instances/{}/approve", instance_id))
+        .set_json(serde_json::json!({ "opinion": "同意" }))
+        .to_request();
+    let resp = test::call_service(&app, req).await;
+    assert!(
+        resp.status().is_success(),
+        "限定授权后 approve 应成功，实测 {}",
+        resp.status()
+    );
+
+    // 说明（**故意不断言**）：本 crate 的审批端点授权为**粗粒度单权**——`approve` / `reject` /
+    // `abstain` / `batch` 共用 action `approve`（文档化于 `Pre-Proc/WZ/seed/seed-wz-approval-role-holders.sql:32`）。
+    // 即：授予 `approve` 的用户的 reject/abstain 亦放行。MUST NOT 在本测试里钉住该粒度
+    //（钉住 = 把「粗粒度」变成回归约束）；如需细粒度权限，属另立 change 的设计变更。
 }
 
 #[tokio::test]
@@ -109,7 +195,7 @@ async fn approve_creates_action_and_returns_status() {
         insert_test_approval_instance(&pool, "节点1审核", approve_event_id, eng_id, eng_id).await;
 
     // NGAC：授予测试用户 approval-instances 的 approve/reject 权限
-    common::grant_user_access(&pool, eng_id, "approval-instances", &["approve", "reject"])
+    common::grant_user_access(&pool, eng_id, "approval_instances", &["approve", "reject"])
         .await
         .expect("grant approval access");
 
@@ -167,7 +253,7 @@ async fn reject_creates_action_and_returns_status() {
         insert_test_approval_instance(&pool, "节点1审核", approve_event_id, eng_id, eng_id).await;
 
     // NGAC：授予测试用户 approval-instances 的 approve/reject 权限
-    common::grant_user_access(&pool, eng_id, "approval-instances", &["approve", "reject"])
+    common::grant_user_access(&pool, eng_id, "approval_instances", &["approve", "reject"])
         .await
         .expect("grant approval access");
 

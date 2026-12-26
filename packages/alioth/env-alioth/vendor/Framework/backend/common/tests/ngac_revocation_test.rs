@@ -52,41 +52,45 @@ async fn audit_count(pool: &PgPool) -> i64 {
 
 async fn cleanup(pool: &PgPool) {
     // 软删行与派生物全清（测试自持类；审计行同清）
-    sqlx::query(
+    ::common::testing::cleanup_exec!(
+        pool,
         r#"DELETE FROM isahl_auth.ngac_association a
            USING isahl_auth.ngac_user_attribute ua
            WHERE ua.id = a.fk_user_attribute
-             AND ua.property ->> 'source_code' = $1"#,
+     AND ua.property ->> 'source_code' = $1"#,
+        CLASS_CODE
     )
-    .bind(CLASS_CODE)
-    .execute(pool)
-    .await
     .unwrap();
-    sqlx::query("DELETE FROM isahl_auth.ngac_user_attribute WHERE property ->> 'source_code' = $1")
-        .bind(CLASS_CODE)
-        .execute(pool)
-        .await
-        .unwrap();
-    sqlx::query("DELETE FROM isahl_auth.ngac_object_attribute WHERE resource_type = $1")
-        .bind(RT)
-        .execute(pool)
-        .await
-        .unwrap();
-    sqlx::query("DELETE FROM isahl_auth.org_policy_rule WHERE subject_code = $1")
-        .bind(CLASS_CODE)
-        .execute(pool)
-        .await
-        .unwrap();
-    sqlx::query("DELETE FROM isahl_auth.org_policy_class WHERE code = $1")
-        .bind(CLASS_CODE)
-        .execute(pool)
-        .await
-        .unwrap();
-    sqlx::query("DELETE FROM isahl_auth.ngac_policy_audit_log WHERE new_values ->> 'code' = $1")
-        .bind(CLASS_CODE)
-        .execute(pool)
-        .await
-        .unwrap();
+    ::common::testing::cleanup_exec!(
+        pool,
+        "DELETE FROM isahl_auth.ngac_user_attribute WHERE property ->> 'source_code' = $1",
+        CLASS_CODE
+    )
+    .unwrap();
+    ::common::testing::cleanup_exec!(
+        pool,
+        "DELETE FROM isahl_auth.ngac_object_attribute WHERE resource_type = $1",
+        RT
+    )
+    .unwrap();
+    ::common::testing::cleanup_exec!(
+        pool,
+        "DELETE FROM isahl_auth.org_policy_rule WHERE subject_code = $1",
+        CLASS_CODE
+    )
+    .unwrap();
+    ::common::testing::cleanup_exec!(
+        pool,
+        "DELETE FROM isahl_auth.org_policy_class WHERE code = $1",
+        CLASS_CODE
+    )
+    .unwrap();
+    ::common::testing::cleanup_exec!(
+        pool,
+        "DELETE FROM isahl_auth.ngac_policy_audit_log WHERE new_values ->> 'code' = $1",
+        CLASS_CODE
+    )
+    .unwrap();
 }
 
 #[tokio::test]

@@ -54,19 +54,11 @@ const SOURCE_GLOBS = [
 const BLOCK_GLOBS = ['Pre-Proc/*/Prototypes/Blocks/*', 'Pre-Proc/*/Prototypes/Open/Blocks/*'];
 
 import { defineCheck } from './lib/check-interface';
+import { ExitSignal, createScaffold } from './lib/check-scaffold';
 
 const META_CHANNEL = '__meta';
 
-class ExitSignal {
-  constructor(readonly rc: number) {}
-}
-let SINK: { out: (l: string) => void; err: (l: string) => void } = {
-  out: (l) => process.stdout.write(`${l}\n`),
-  err: (l) => process.stderr.write(`${l}\n`),
-};
-const exit: (rc: number) => never = (rc) => {
-  throw new ExitSignal(rc);
-};
+const { SINK, exit } = createScaffold();
 /** 判定面注入（旧自解析 argv；现由基座 ctx 供给） */
 let JSON_OUT = false;
 /** `--rebuild-baseline`（自有写面；原名 `--update-baseline` 属基座旗标 ⇒ 改名，见文件头） */
@@ -233,8 +225,9 @@ interface PrototypeTypesOutcome {
 export function prototypeTypesState(opts: { json: boolean; rebuildBaseline: boolean; noBaseline: boolean }): PrototypeTypesOutcome {
   const OUT: string[] = [];
   const ERR: string[] = [];
-  const saved = SINK;
-  SINK = { out: (l) => OUT.push(l), err: (l) => ERR.push(l) };
+  const saved = { out: SINK.out, err: SINK.err };
+  SINK.out = (l) => OUT.push(l);
+  SINK.err = (l) => ERR.push(l);
   JSON_OUT = opts.json;
   UPDATE_BASELINE = opts.rebuildBaseline;
   NO_BASELINE = opts.noBaseline;
@@ -300,7 +293,8 @@ BLOCKED = findings.length > 0; // 门控位（旧 `FAIL && findings>0 ⇒ exit(1
     if (!(e instanceof ExitSignal)) throw e;
     return { out: OUT, err: ERR, rc: e.rc, blocked: BLOCKED };
   } finally {
-    SINK = saved;
+    SINK.out = saved.out;
+    SINK.err = saved.err;
   }
   return { out: OUT, err: ERR, rc: 0, blocked: BLOCKED };
 }

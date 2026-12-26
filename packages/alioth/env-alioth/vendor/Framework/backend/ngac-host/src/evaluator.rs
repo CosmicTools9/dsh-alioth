@@ -163,17 +163,6 @@ impl Evaluator {
             .await
     }
 
-    /// 用户有效 UA 闭包行（`id + 名称`）：唯一实现 = [`crate::input::ua_closure_rows`]。
-    async fn ua_closure_rows(
-        &self,
-        pool: &PgPool,
-        user_id: i64,
-        resource_type: &str,
-        fk_resource: i64,
-    ) -> sqlx::Result<Vec<(i64, String)>> {
-        crate::input::ua_closure_rows(pool, user_id, resource_type, fk_resource).await
-    }
-
     /// 资源作用域输入装配：密级上限 + UA 闭包（有效 ∪ 属权）+ OA 闭包 + admin 判据。
     /// 一次装配可供单条 decide 或投影面多行复用（避免 N+1）。
     pub async fn prepare(
@@ -183,13 +172,31 @@ impl Evaluator {
         resource_type: &str,
         fk_resource: i64,
     ) -> sqlx::Result<DecisionInputs> {
+        self.prepare_scoped(pool, user_id, resource_type, fk_resource, None)
+            .await
+    }
+
+    /// 同 [`Self::prepare`]，可把属权查询收窄到资源类型所属表（静态注册表来源）。
+    pub async fn prepare_scoped(
+        &self,
+        pool: &PgPool,
+        user_id: i64,
+        resource_type: &str,
+        fk_resource: i64,
+        resource_table: Option<&str>,
+    ) -> sqlx::Result<DecisionInputs> {
         // 基础设施缺失 / 查询失败 ⇒ 不介入（None）；命中 ⇒ Some(true)。
         let ceiling_denied = label_clearance_denies(pool, resource_type, fk_resource, user_id)
             .await
             .ok();
-        let ua_rows = self
-            .ua_closure_rows(pool, user_id, resource_type, fk_resource)
-            .await?;
+        let ua_rows = crate::input::ua_closure_rows_scoped(
+            pool,
+            user_id,
+            resource_type,
+            fk_resource,
+            resource_table,
+        )
+        .await?;
         let oa_rows = oa_closure_rows(pool, resource_type, fk_resource).await?;
         let is_admin = attr_names_include_admin(ua_rows.iter().map(|r| r.1.as_str()));
         Ok(DecisionInputs {
@@ -221,6 +228,49 @@ impl Evaluator {
         }
     }
 
+    /// PDP 决策审计（pdp-decision-audit）：决策落 `isahl_audit.audit_logs`
+    /// （decision = permit/deny/not_applicable）。异步 fire-and-forget——审计
+    /// MUST NOT 阻断或改变授权判定；无 isahl_audit 面（未部署审计 schema）时
+    /// WHERE EXISTS 守卫静默跳过；写失败仅丢一行（决策本身已返回）。
+    fn spawn_decision_audit(
+        pool: &PgPool,
+        user_id: i64,
+        resource_type: &str,
+        fk_resource: i64,
+        action: &str,
+        decision: Decision,
+    ) {
+        let decision_str = match decision {
+            Decision::Permit => "permit",
+            Decision::Deny => "deny",
+            Decision::NotApplicable => "not_applicable",
+        };
+        let pool = pool.clone();
+        let (uid, rtype, rid, act) = (
+            user_id,
+            resource_type.to_string(),
+            fk_resource,
+            action.to_string(),
+        );
+        let dec = decision_str.to_string();
+        tokio::spawn(async move {
+            let _ = sqlx::query(
+                r#"INSERT INTO isahl_audit.audit_logs
+                   (user_id, action, resource_type, resource_id, decision)
+                   SELECT $1, $2, $3, $4, $5
+                   WHERE EXISTS (SELECT FROM information_schema.schemata
+                                 WHERE schema_name = 'isahl_audit')"#,
+            )
+            .bind(uid)
+            .bind(act)
+            .bind(rtype)
+            .bind(rid)
+            .bind(dec)
+            .execute(&pool)
+            .await;
+        });
+    }
+
     /// 单资源决策（资源作用域）：ceiling → bootstrap → 合并 → creator 翻转（`decide_ordered`）。
     /// 仅 `Decision::Permit` 视为放行；`Deny`/`NotApplicable` 视为拒绝（调用方 fail-closed）。
     pub async fn decide(
@@ -247,14 +297,44 @@ impl Evaluator {
         fk_resource: i64,
         action: &str,
     ) -> sqlx::Result<(Decision, DecisionInputs)> {
+        self.decide_detailed_scoped(pool, user_id, resource_type, fk_resource, action, None)
+            .await
+    }
+
+    /// 同 [`Self::decide_detailed`]，属权查询可收窄到资源类型所属表。
+    pub async fn decide_detailed_scoped(
+        &self,
+        pool: &PgPool,
+        user_id: i64,
+        resource_type: &str,
+        fk_resource: i64,
+        action: &str,
+        resource_table: Option<&str>,
+    ) -> sqlx::Result<(Decision, DecisionInputs)> {
         self.ensure_policy_loaded(pool).await?;
         if self.policy_graph().bootstrap_empty() {
+            Self::spawn_decision_audit(
+                pool,
+                user_id,
+                resource_type,
+                fk_resource,
+                action,
+                Decision::Permit,
+            );
             return Ok((Decision::Permit, DecisionInputs::empty()));
         }
         let inputs = self
-            .prepare(pool, user_id, resource_type, fk_resource)
+            .prepare_scoped(pool, user_id, resource_type, fk_resource, resource_table)
             .await?;
         if inputs.ceiling_denied == Some(true) {
+            Self::spawn_decision_audit(
+                pool,
+                user_id,
+                resource_type,
+                fk_resource,
+                action,
+                Decision::Deny,
+            );
             return Ok((Decision::Deny, inputs));
         }
         let pg = self.policy_graph();
@@ -269,16 +349,31 @@ impl Evaluator {
         )
         .0;
         let derived_permits = merged == Decision::NotApplicable
-            && creator_derived_permits(pool, user_id, fk_resource, action)
-                .await
-                .unwrap_or(false);
-        Ok((
-            ngac_decision::decide_ordered(None, false, merged, derived_permits),
-            inputs,
-        ))
+            && creator_derived_permits(
+                pool,
+                user_id,
+                resource_type,
+                fk_resource,
+                action,
+                resource_table,
+            )
+            .await
+            .unwrap_or(false);
+        let decision = ngac_decision::decide_ordered(None, false, merged, derived_permits);
+        Self::spawn_decision_audit(
+            pool,
+            user_id,
+            resource_type,
+            fk_resource,
+            action,
+            decision.clone(),
+        );
+        Ok((decision, inputs))
     }
 
     /// 决策 + 完备轨迹（explain）：与 [`Self::decide`] 同源同遍历（`evaluate_merge_in` 全对不早停）。
+    /// `resource_table` 语义同 [`Self::decide_detailed_scoped`]（显式 → 进程注册表解析；
+    /// 不可得 ⇒ 空集 fail-closed，MUST NOT 回退全继承族扫描）。
     pub async fn explain(
         &self,
         pool: &PgPool,
@@ -286,6 +381,7 @@ impl Evaluator {
         resource_type: &str,
         fk_resource: i64,
         action: &str,
+        resource_table: Option<&str>,
     ) -> sqlx::Result<Verdict> {
         self.ensure_policy_loaded(pool).await?;
         if self.policy_graph().bootstrap_empty() {
@@ -295,7 +391,7 @@ impl Evaluator {
             });
         }
         let inputs = self
-            .prepare(pool, user_id, resource_type, fk_resource)
+            .prepare_scoped(pool, user_id, resource_type, fk_resource, resource_table)
             .await?;
         if inputs.ceiling_denied == Some(true) {
             return Ok(Verdict {
@@ -314,9 +410,16 @@ impl Evaluator {
             inputs.is_admin,
         );
         let derived_permits = merged == Decision::NotApplicable
-            && creator_derived_permits(pool, user_id, fk_resource, action)
-                .await
-                .unwrap_or(false);
+            && creator_derived_permits(
+                pool,
+                user_id,
+                resource_type,
+                fk_resource,
+                action,
+                resource_table,
+            )
+            .await
+            .unwrap_or(false);
         Ok(Verdict {
             decision: ngac_decision::decide_ordered(None, false, merged, derived_permits),
             outcomes,

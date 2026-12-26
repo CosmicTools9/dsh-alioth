@@ -8,7 +8,11 @@ description = "NGAC 决策核心：策略图 + (UA,OA) 对求值 + deny-override
 name = "ngac_decision"
 
 [dependencies]
-dashmap = { workspace = true }
+concurrent-map = { path = "../concurrent-map" }
 chrono = { workspace = true, features = ["serde"] }
 serde = { workspace = true, features = ["derive"] }
 serde_json = { workspace = true }
+
+# 继承平台根 [workspace.lints.cargo]（cargo 1.100 目录 manifest 裁决，见根 Cargo.toml）。
+[lints]
+workspace = true

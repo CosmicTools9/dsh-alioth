@@ -20,7 +20,7 @@ llm-tsx/block.tsx ─┘
 - **共享壳**：TopBar / Sidebar / Footer / WorkspaceDock 由 `gateway-shell`（`alioth-design/references/gateway-shell`）提供，模板渲染时经单点常量注入 import 路径，不要手写壳 CSS。
 - **运行时**：`createPrototypeLifecycle`（`_shared/lifecycle`）负责挂载；App 级原型同时挂 `window.AppLayout` 供集成探测。
 
-HTML 产物是构建副产品，**不要手改**；迭代 = 改 `llm-tsx/*.tsx` → 重新 build → 过门禁（视觉验证 ≥90 分等）。
+HTML 产物是构建副产品，**不要手改**；迭代 = 改 `llm-tsx/*.tsx` → 重新 build → 过门禁（视觉验证 PASS ≥ 98（`VISUAL_PASS_SCORE`）、静态结构评分 ≥ 90 等）。
 
 ## 文件结构
 

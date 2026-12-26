@@ -12,11 +12,11 @@
  * ════════════════════════════════════════════════════════════════ */
 /* ── CSS 变量（亮色/暗色） ── */
 :root {
-  --primary: 217 91% 60%;
+  --primary: 221 83% 53%;
   --primary-foreground: 0 0% 100%;
-  --primary-hover: 217 91% 53%;
-  --primary-bg: 217 91% 60% / 0.08;
-  --primary-bg-hover: 217 91% 60% / 0.12;
+  --primary-hover: 221 83% 45%;
+  --primary-bg: var(--primary) / 0.08;
+  --primary-bg-hover: var(--primary) / 0.12;
   --background: 0 0% 100%;
   --foreground: 222.2 84% 4.9%;
   --card: 0 0% 100%;
@@ -26,11 +26,12 @@
   --secondary: 210 40% 96.1%;
   --secondary-foreground: 222.2 47.4% 11.2%;
   --muted: 210 40% 96.1%;
-  --muted-foreground: 215 16% 47%;
+  --muted-foreground: 215 16% 40%;
   --accent: 210 40% 96.1%;
   --accent-foreground: 222.2 47.4% 11.2%;
-  --destructive: 0 84% 60%;
+  --destructive: 0 72% 51%;
   --destructive-foreground: 0 0% 100%;
+  --destructive-hover: 0 72% 40%;
   --border: 214.3 31.8% 91.4%;
   --input: 214.3 31.8% 91.4%;
   --ring: 217 91% 60%;
@@ -40,11 +41,14 @@
   --radius-lg: 12px;
   --radius-xl: 16px;
   --success: 160 84% 39%;
-  --success-foreground: 0 0% 100%;
+  --success-foreground: 147 89% 10%;
+  --success-hover: 160 84% 33%;
   --warning: 38 92% 50%;
-  --warning-foreground: 0 0% 100%;
-  --info: 217 91% 60%;
+  --warning-foreground: 26 83% 14%;
+  --warning-hover: 38 92% 42%;
+  --info: 221 83% 53%;
   --info-foreground: 0 0% 100%;
+  --info-hover: 221 83% 45%;
   --sidebar-background: var(--sidebar);
   --font-sans: 'Inter', -apple-system, BlinkMacSystemFont, sans-serif;
   --font-mono: 'JetBrains Mono', monospace;
@@ -70,8 +74,8 @@
   /* ── 语义背景色调 ── */
   --bg-success: 160 84% 39% / 0.1;
   --bg-warning: 38 92% 50% / 0.1;
-  --bg-destructive: 0 84% 60% / 0.1;
-  --bg-info: 217 91% 60% / 0.1;
+  --bg-destructive: 0 72% 51% / 0.1;
+  --bg-info: 221 83% 53% / 0.1;
   /* ── 图表调色板 ── */
   --chart-1: var(--categorical-1);
   --chart-2: var(--categorical-2);
@@ -96,21 +100,25 @@
   --accent-foreground: 210 40% 98%;
   --destructive: 0 62.8% 30.6%;
   --destructive-foreground: 0 0% 100%;
+  --destructive-hover: 0 62.8% 40%;
   --border: 217.2 32.6% 17.5%;
   --input: 217.2 32.6% 17.5%;
   --ring: 224.3 76.3% 48%;
   --radius: 0.5rem;
   --success: 160 84% 39%;
-  --success-foreground: 0 0% 100%;
+  --success-foreground: 147 89% 10%;
+  --success-hover: 160 84% 33%;
   --warning: 38 92% 50%;
-  --warning-foreground: 0 0% 100%;
-  --info: 217 91% 60%;
+  --warning-foreground: 26 83% 14%;
+  --warning-hover: 38 92% 42%;
+  --info: 221 83% 53%;
   --info-foreground: 0 0% 100%;
-  --primary: 217 91% 60%;
+  --info-hover: 221 83% 45%;
+  --primary: 221 83% 53%;
   --primary-foreground: 0 0% 100%;
-  --primary-hover: 217 91% 53%;
-  --primary-bg: 217 91% 60% / 0.15;
-  --primary-bg-hover: 217 91% 60% / 0.20;
+  --primary-hover: 221 83% 45%;
+  --primary-bg: var(--primary) / 0.15;
+  --primary-bg-hover: var(--primary) / 0.20;
   --font-sans: 'Inter', -apple-system, BlinkMacSystemFont, sans-serif;
   --font-mono: 'JetBrains Mono', monospace;
   --sidebar: 222.2 84% 4.9%;
@@ -118,7 +126,7 @@
   --bg-success: 160 84% 39% / 0.15;
   --bg-warning: 38 92% 50% / 0.15;
   --bg-destructive: 0 62.8% 30.6% / 0.15;
-  --bg-info: 217 91% 60% / 0.15;
+  --bg-info: 221 83% 53% / 0.15;
   --chart-1: var(--categorical-1);
   --chart-2: var(--categorical-2);
   --chart-3: var(--categorical-3);
@@ -216,8 +224,14 @@ img, video { max-width: 100%; height: auto; }
 .min-w-full { min-width: 100%; }
 .max-w-full { max-width: 100%; }
 .max-w-screen-xl { max-width: 1280px; }
+.max-w-\[85vw\] { max-width: 85vw; }
+.max-h-full { max-height: 100%; }
+.max-h-60 { max-height: 15rem; }
+.max-h-80 { max-height: 20rem; }
+.max-h-96 { max-height: 24rem; }
 
 /* ── Overflow ── */
+.overflow-auto { overflow: auto; }
 .overflow-hidden { overflow: hidden; }
 .overflow-visible { overflow: visible; }
 .overflow-y-auto { overflow-y: auto; }
@@ -227,6 +241,7 @@ img, video { max-width: 100%; height: auto; }
 .relative { position: relative; }
 .absolute { position: absolute; }
 .fixed { position: fixed; }
+.sticky { position: sticky; }
 .inset-0 { inset: 0; }
 .top-0 { top: 0; }
 .left-0 { left: 0; }

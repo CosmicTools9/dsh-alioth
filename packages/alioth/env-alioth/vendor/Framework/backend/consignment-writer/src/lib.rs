@@ -28,9 +28,15 @@ pub mod mirror;
 pub mod models;
 pub mod writer;
 
-pub use mirror::{insert_order_mirror_tx, sync_mirror_status_tx, OrderMirrorInput};
-pub use models::{CreateConsignmentInput, CreateConsignmentOutput, WriteContext};
+pub use mirror::{
+    insert_order_mirror_family_tx, insert_order_mirror_tx, sync_mirror_status_tx, OrderMirrorInput,
+};
+pub use models::{
+    CreateConsignmentInput, CreateConsignmentOutput, PartyAuthorization, PartyAuthorizationKind,
+    WriteContext,
+};
 pub use writer::{
-    create_full, ensure_order_contract_valid_tx, update_consignment_structures_tx,
+    create_full, enforce_contract_party_authorization_tx, ensure_order_contract_valid_tx,
+    lock_customer_create, update_consignment_structures_tx, write_goods_tag_chain_tx,
     UpdateStructuresInput,
 };

@@ -14,6 +14,12 @@ async fn main() -> std::io::Result<()> {
 
     eprintln!("Starting AliothStudio SSO Service...");
 
+    // PDP 属权查询上限（2026-10-22 SSO 池打满事故）：单条 SQL 默认 8s。
+    // 进程级默认（仓库通用）——各 ns 启动器无需重复注入；显式 env 优先。
+    if std::env::var_os("DATABASE_STATEMENT_TIMEOUT_MS").is_none() {
+        std::env::set_var("DATABASE_STATEMENT_TIMEOUT_MS", "8000");
+    }
+
     let config = Config::from_env().map_err(|e| std::io::Error::other(e.to_string()))?;
 
     let mut logger_builder = env_logger::Builder::from_env(
@@ -35,6 +41,35 @@ async fn main() -> std::io::Result<()> {
         ),
     }
 
-    let server = gateway_sso::build_server(config).await?;
+    #[cfg(feature = "ns-wiring")]
+    let wx_drivers = ns_wiring::wechat_miniapp_drivers();
+    #[cfg(not(feature = "ns-wiring"))]
+    let wx_drivers: Vec<Box<dyn common::WechatMiniappLogin>> = Vec::new();
+
+    // 关闭预算与信号保护（add-gateway-signal-shutdown-budget）：SIGTERM/SIGINT 双听 +
+    // 预算内 graceful drain（`ServerHandle::stop(true)`）+ 超时强杀；启动窗口内信号被
+    // 记录、启动完成后自关闭，二次信号强杀。缺省预算经包面 GW_STOP_GRACE（10s）校准，
+    // dev 链注入 4000ms（< supervisor TERM 5s 宽限 ⇒ 停止在 KILL 升级前自完成）。
+    let signal_guard = common::shutdown::SignalGuard::install()
+        .map_err(|e| std::io::Error::other(format!("install signal guard: {e}")))?;
+    let server = gateway_sso::build_server_with_drivers(config, wx_drivers).await?;
+    if signal_guard.second_signal_in_startup() {
+        log::error!("second shutdown signal during startup; forcing exit");
+        std::process::exit(1);
+    }
+    let handle = server.handle();
+    let budget_ms = common::shutdown::resolve_budget_ms();
+    actix_web::rt::spawn(async move {
+        let mut waiter = signal_guard.into_waiter();
+        let sig = waiter.wait().await;
+        log::info!("Received {sig}; graceful shutdown (budget {budget_ms}ms)");
+        let _ = tokio::time::timeout(
+            common::shutdown::drain_timeout(budget_ms),
+            handle.stop(true),
+        )
+        .await;
+        log::info!("SSO shutdown complete.");
+        std::process::exit(0);
+    });
     server.await
 }

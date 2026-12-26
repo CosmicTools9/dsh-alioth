@@ -14,6 +14,7 @@
 //!
 //! 需要 DATABASE_URL 指向 aliothstudio_test（`#[ignore]`，仿 mv_inventory 先例）。
 
+use common::sql_dispatch::{DynamicSql, Ident, SqlPart};
 use common::testing::connect_test_db;
 
 /// 库内当前「物」列（新模型 `fk_payload` / 旧模型 `fk_production`）——fixture 与视图读列同源。
@@ -115,21 +116,21 @@ async fn mv_title_ownership_aggregates_net_title() {
     // fixture：标量（income 10 / outgo 4 / 无主体凭证 income 100）
     let in_s: i64 = sqlx::query_scalar(
         r#"INSERT INTO isahl."zc_id_scal-common" (id, code, notice, mark, created_by_id)
-           VALUES (isahl.gen_next_uid(419), 'TO-IN', 'TO', 10::numeric, 1) RETURNING id"#,
+           VALUES (isahl.gen_next_uid(554), 'TO-IN', 'TO', 10::numeric, 1) RETURNING id"#,
     )
     .fetch_one(&pool)
     .await
     .expect("income 标量");
     let out_s: i64 = sqlx::query_scalar(
         r#"INSERT INTO isahl."zc_id_scal-common" (id, code, notice, mark, created_by_id)
-           VALUES (isahl.gen_next_uid(419), 'TO-OUT', 'TO', 4::numeric, 1) RETURNING id"#,
+           VALUES (isahl.gen_next_uid(554), 'TO-OUT', 'TO', 4::numeric, 1) RETURNING id"#,
     )
     .fetch_one(&pool)
     .await
     .expect("outgo 标量");
     let nosubj_s: i64 = sqlx::query_scalar(
         r#"INSERT INTO isahl."zc_id_scal-common" (id, code, notice, mark, created_by_id)
-           VALUES (isahl.gen_next_uid(419), 'TO-NOSUBJ', 'TO', 100::numeric, 1) RETURNING id"#,
+           VALUES (isahl.gen_next_uid(554), 'TO-NOSUBJ', 'TO', 100::numeric, 1) RETURNING id"#,
     )
     .fetch_one(&pool)
     .await
@@ -140,47 +141,62 @@ async fn mv_title_ownership_aggregates_net_title() {
     // 类列形态 1（§4.3.3 首选）：_f_/_t_ 禁止字面量直写，由 dk_function.code
     // 前缀派生（lifecycle.rs derive_form_type）——fixture 只提供 dk_* 派生源
     // 入库凭证：物权人 910001 拥有物 910002，初始物权 +10（单边 IN）
-    sqlx::query(sqlx::AssertSqlSafe(format!(
+    let in_sql = DynamicSql::build(
         r#"INSERT INTO isahl."zc_id_stat-whs-voucher"
-           (id, code, notice, qk_income, fk_subject, {title_col}, dk_scene, dk_factor, dk_function, created_by_id)
+           (id, code, notice, qk_income, fk_subject, {}, dk_scene, dk_factor, dk_function, created_by_id)
            VALUES (isahl.gen_next_zuid(), 'TO-V-IN', 'TO 初始物权', $1, 910001, 910002,
                    (SELECT id FROM isahl.zc_id_scene LIMIT 1),
                    (SELECT id FROM isahl.zc_id_factor LIMIT 1),
                    (SELECT id FROM isahl.zc_id_function WHERE code LIKE '↓\_%' LIMIT 1),
-                   1)"#
-    )))
-    .bind(in_s)
-    .execute(&pool)
-    .await
-    .expect("入库凭证");
+                   1)"#,
+        &[SqlPart::Ident(
+            Ident::parse(title_col).expect("title column"),
+        )],
+    )
+    .expect("assemble in-voucher insert sql");
+    sqlx::query(in_sql.sql_safe())
+        .bind(in_s)
+        .execute(&pool)
+        .await
+        .expect("入库凭证");
     // 出库凭证：同一 (物权人, 物) 属权 −4（同样 dk_* 派生形态）
-    sqlx::query(sqlx::AssertSqlSafe(format!(
+    let out_sql = DynamicSql::build(
         r#"INSERT INTO isahl."zc_id_stat-whs-voucher"
-           (id, code, notice, qk_outgo, fk_subject, {title_col}, dk_scene, dk_factor, dk_function, created_by_id)
+           (id, code, notice, qk_outgo, fk_subject, {}, dk_scene, dk_factor, dk_function, created_by_id)
            VALUES (isahl.gen_next_zuid(), 'TO-V-OUT', 'TO 属权转出', $1, 910001, 910002,
                    (SELECT id FROM isahl.zc_id_scene LIMIT 1),
                    (SELECT id FROM isahl.zc_id_factor LIMIT 1),
                    (SELECT id FROM isahl.zc_id_function WHERE code LIKE '↓\_%' LIMIT 1),
-                   1)"#
-    )))
-    .bind(out_s)
-    .execute(&pool)
-    .await
-    .expect("出库凭证");
+                   1)"#,
+        &[SqlPart::Ident(
+            Ident::parse(title_col).expect("title column"),
+        )],
+    )
+    .expect("assemble out-voucher insert sql");
+    sqlx::query(out_sql.sql_safe())
+        .bind(out_s)
+        .execute(&pool)
+        .await
+        .expect("出库凭证");
     // 无主体凭证：纯库存位移，不构成属权关系（物 910003；同样 dk_* 派生形态）
-    sqlx::query(sqlx::AssertSqlSafe(format!(
+    let nosubj_sql = DynamicSql::build(
         r#"INSERT INTO isahl."zc_id_stat-whs-voucher"
-           (id, code, notice, qk_income, {title_col}, dk_scene, dk_factor, dk_function, created_by_id)
+           (id, code, notice, qk_income, {}, dk_scene, dk_factor, dk_function, created_by_id)
            VALUES (isahl.gen_next_zuid(), 'TO-V-NOSUBJ', 'TO 无主体', $1, 910003,
                    (SELECT id FROM isahl.zc_id_scene LIMIT 1),
                    (SELECT id FROM isahl.zc_id_factor LIMIT 1),
                    (SELECT id FROM isahl.zc_id_function WHERE code LIKE '↓\_%' LIMIT 1),
-                   1)"#
-    )))
-    .bind(nosubj_s)
-    .execute(&pool)
-    .await
-    .expect("无主体凭证");
+                   1)"#,
+        &[SqlPart::Ident(
+            Ident::parse(title_col).expect("title column"),
+        )],
+    )
+    .expect("assemble nosubj-voucher insert sql");
+    sqlx::query(nosubj_sql.sql_safe())
+        .bind(nosubj_s)
+        .execute(&pool)
+        .await
+        .expect("无主体凭证");
 
     sqlx::query("REFRESH MATERIALIZED VIEW isahl.mv_title_ownership")
         .execute(&pool)

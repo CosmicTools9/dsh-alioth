@@ -21,11 +21,11 @@ log = { workspace = true }
 tokio = { workspace = true, features = ["rt", "time", "sync"] }
 
 [dev-dependencies]
-criterion = { workspace = true }
 tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
-[[bench]]
-name = "crud_benchmarks"
-harness = false
 
 [lib]
 path = "src/lib.rs"
+
+# 继承平台根 [workspace.lints.cargo]（cargo 1.100 目录 manifest 裁决，见根 Cargo.toml）。
+[lints]
+workspace = true

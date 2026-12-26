@@ -1,0 +1,73 @@
+{
+  "@context": [
+    "https://alioth.isahl.com/ontology/schema/semantic-packet.context.jsonld",
+    { "@base": "https://alioth.isahl.com/ontology/model/v10.1.21/" }
+  ],
+  "@id": "packet",
+  "@type": "alioth:SemanticPacket",
+  "packetVersion": "1.0.0",
+  "modelVersion": "v10.1.21",
+  "baseIri": "https://alioth.isahl.com/ontology/model/v10.1.21/",
+  "provenance": {
+    "snapshot": "Framework/backend/runtime-contract/exchange-model-snapshot.json",
+    "relationIndex": "Framework/backend/crud/relation-index.tsv",
+    "semanticIndex": "Framework/backend/crud/semantic-index.tsv"
+  },
+  "concepts": [
+    {
+      "@id": "concept/zc_id_prod",
+      "@type": "alioth:Concept",
+      "table": "zc_id_prod",
+      "label": "产品",
+      "definition": "可被交易、生产、库存引用的产品主数据",
+      "parents": ["concept/zc_id_lifecycle"],
+      "fields": [
+        {
+          "@type": "alioth:Field",
+          "name": "prod_name",
+          "dataType": "text",
+          "nullable": true,
+          "semantics": [
+            {
+              "@type": "alioth:SemanticAnnotation",
+              "term": "产品名称",
+              "definition": "对外展示的产品名称",
+              "synonyms": ["品名"],
+              "enums": []
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "@id": "concept/zc_id_cate",
+      "@type": "alioth:Concept",
+      "table": "zc_id_cate",
+      "label": "分类",
+      "definition": "对产品、单位等业务对象进行分组的类目",
+      "fields": []
+    },
+    {
+      "@id": "concept/zc_id_lifecycle",
+      "@type": "alioth:Concept",
+      "table": "zc_id_lifecycle",
+      "label": "生命周期实体",
+      "fields": []
+    }
+  ],
+  "relations": [
+    {
+      "@id": "relation/category",
+      "@type": "alioth:Relation",
+      "name": "category",
+      "source": "concept/zc_id_prod",
+      "target": "concept/zc_id_cate",
+      "predicate": "category",
+      "mechanism": "fk",
+      "cardinality": "m2o",
+      "role": "structural",
+      "localKey": "fk_cate",
+      "targetKey": "id"
+    }
+  ]
+}

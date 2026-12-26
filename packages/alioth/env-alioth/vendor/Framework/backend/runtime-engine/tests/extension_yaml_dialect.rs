@@ -247,7 +247,9 @@ fn ct_git_rules_action_is_evaluable() {
         .expect("应含「提交差异统计」规则");
 
     // ① 全量校验：已知键 = 该规则依赖的子集合键
-    let known = vec!["zc_id_prod-file".to_string()];
+    //    （键名取自**真实文件**：ct-git 的 VersionedFile 实体 `zc_id_file-ver_ctrl`。
+    //      原 `zc_id_prod-file` 为另一实体，用例自引入（71298b5d8a）起即与该文件不符 ⇒ 恒红。）
+    let known = vec!["zc_id_file-ver_ctrl".to_string()];
     let eng = RhaiExpressionEngine::new();
     eng.validate_all(&rule.condition, &known)
         .expect("condition SHOULD 通过全量校验");
@@ -260,18 +262,18 @@ fn ct_git_rules_action_is_evaluable() {
     }
     // 回归锚点：R7/R8 两类盲区形态 MUST NOT 再出现
     assert!(
-        !rule.action.contains("zc_id_prod-file."),
+        !rule.action.contains("zc_id_file-ver_ctrl."),
         "连字符键 MUST NOT 以裸属性路径书写（会被解析为减法）"
     );
     assert!(
-        !rule.action.contains("sum(zc_id_prod"),
+        !rule.action.contains("sum(zc_id_file-ver_ctrl"),
         "未注册自由函数形态 MUST NOT 回归"
     );
 
     // ② 夹具 ctx 求值
     let mut vars: HashMap<String, serde_json::Value> = HashMap::new();
     vars.insert(
-        "zc_id_prod-file".to_string(),
+        "zc_id_file-ver_ctrl".to_string(),
         serde_json::json!([
             {"additions": 3, "deletions": 1},
             {"additions": 4, "deletions": 2}

@@ -1,9 +1,7 @@
 use encoding::SerialGenerator;
 
 async fn setup_pool() -> sqlx::PgPool {
-    sqlx::PgPool::connect(&common::testing::test_database_url())
-        .await
-        .expect("Failed to connect to test database")
+    common::testing::connect_test_db().await
 }
 
 #[tokio::test]

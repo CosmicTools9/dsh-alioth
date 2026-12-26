@@ -11,7 +11,7 @@
 //! 覆盖字典族（DB 实测 2026-08-14，共 66 张）：
 //! - `zc_id_cate-*`（类目叶表，~44）+ 基表 `zc_id_category`
 //! - `zc_id_tags-*`（标签叶表，~20）+ 基表 `zc_id_tags`
-//!   叶表全部属于 `isahl_meta.gf_query_leafs('zc_id_object')` 集合（写入路径可用）；
+//!   叶表全部属于 `isahl.gf_query_leafs('zc_id_object')` 集合（写入路径可用）；
 //!   基表非 leaf（只读——列表可看，禁止新增/编辑/删除）。
 //!
 //! 复用策略（REUSE_FIRST）：
@@ -27,11 +27,14 @@ use common::audit::{record_audit_event_with_metadata, Decision};
 use common::context::{extract_user_email, extract_username, require_auth};
 use common::data::ApiResponse;
 use common::permissions::require_resource_access;
+use common::sql_dispatch::{
+    fragment_join, fragment_join2, placeholders, DynamicSql, Ident, SqlPart,
+};
 use common::AliothError as ApiError;
 use crud::schema_repository::SchemaRepository;
 use serde::Deserialize;
 use serde_json::Value;
-use sqlx::{AssertSqlSafe, PgPool, Row};
+use sqlx::{PgPool, Row};
 
 /// NGAC 资源名：dict（综合管理「描述信息」字典管理）
 const NGAC_RESOURCE: &str = "dict";
@@ -47,7 +50,6 @@ fn is_allowed_dict_table(table: &str) -> bool {
     table == "zc_id_category"
         || table == "zc_id_tags"
         || table == "zc_id_tags_poi"
-        || table == "zc_id_cons-goods-tags"
         || table == "zc_id_unit"
         || table == "zc_id_subj-country"
         || table == "zc_id_cons-timezone-cate"
@@ -65,21 +67,6 @@ fn is_allowed_dict_table(table: &str) -> bool {
 /// 基表（非 leaf，只读）：zc_id_category / zc_id_tags / zc_id_unit
 fn is_base_dict_table(table: &str) -> bool {
     table == "zc_id_category" || table == "zc_id_tags" || table == "zc_id_unit"
-}
-#[derive(Debug, Deserialize)]
-pub struct DictListQuery {
-    #[serde(default = "default_page")]
-    pub page: i64,
-    #[serde(default = "default_page_size")]
-    pub page_size: i64,
-}
-
-fn default_page() -> i64 {
-    1
-}
-
-fn default_page_size() -> i64 {
-    20
 }
 
 #[derive(Debug, Deserialize)]
@@ -122,23 +109,41 @@ struct DictColumnOut {
     editable: bool,
 }
 
+/// SQLSTATE `42P01`（undefined_table）判定：**只**用于把「ns 壳库缺依赖表」这类面缺席降级为回退，
+/// 不吞其它数据库错误（真故障仍 500，保持 fail-loud）。
+fn is_missing_relation(e: &sqlx::Error) -> bool {
+    matches!(e, sqlx::Error::Database(db) if db.code().as_deref() == Some("42P01"))
+}
+
 /// GET /dict/tables — 字典表清单（cate/tags + 基表，附 meta_collections 中文名 + 列 schema）
 pub async fn list_dict_tables(pool: web::Data<PgPool>) -> Result<HttpResponse, ApiError> {
-    let rows: Vec<String> = sqlx::query_scalar(
+    // 表中文名三级来源：meta_collections.name → 表 COMMENT → 静态短名表。
+    // COMMENT 是 DB 元数据（seed-dict-table-comments.sql 下发）：改名字只需重放种子，
+    // 不必改 Rust 静态表/重建二进制。
+    let rows: Vec<(String, Option<String>)> = sqlx::query_as(
         r#"
-        SELECT c.relname
+        SELECT c.relname, obj_description(c.oid, 'pg_class')
         FROM pg_catalog.pg_class c
         JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace AND n.nspname = 'isahl'
         WHERE c.relkind = 'r'
           AND (c.relname LIKE 'zc_id_cate-%' OR c.relname LIKE 'zc_id_tags-%'
                OR c.relname LIKE 'zc_id_unit-%' OR c.relname LIKE 'zc_id_cons-%'
-               OR c.relname IN ('zc_id_category', 'zc_id_tags', 'zc_id_cons-goods-tags', 'zc_id_unit'))
+               OR c.relname IN ('zc_id_category', 'zc_id_tags', 'zc_id_unit'))
         ORDER BY c.relname
         "#,
     )
     .fetch_all(pool.get_ref())
     .await
     .map_err(|e| ApiError::Database(e.to_string()))?;
+    let table_names: Vec<String> = rows.iter().map(|(t, _)| t.clone()).collect();
+    let table_comments: std::collections::HashMap<String, String> = rows
+        .iter()
+        .filter_map(|(t, c)| {
+            c.as_ref()
+                .filter(|c| !c.trim().is_empty())
+                .map(|c| (t.clone(), c.trim().to_string()))
+        })
+        .collect();
 
     // 模型级种子声明集（权威档判定面）：探针 + 集合查询；缺席/空集 ⇒ 回退 true（见字段注释）。
     let (declared_available, declared_tables): (bool, std::collections::HashSet<String>) =
@@ -149,15 +154,27 @@ pub async fn list_dict_tables(pool: web::Data<PgPool>) -> Result<HttpResponse, A
         .await
         .map_err(|e| ApiError::Database(e.to_string()))?
         {
-            let set: std::collections::HashSet<String> =
-                sqlx::query_scalar::<_, String>("SELECT table_name FROM isahl.gf_seed_tables()")
-                    .fetch_all(pool.get_ref())
-                    .await
-                    .map_err(|e| ApiError::Database(e.to_string()))?
-                    .into_iter()
-                    .collect();
-            let available = !set.is_empty();
-            (available, set)
+            // 函数**存在** ≠ 函数**可用**：`isahl.gf_seed_tables()` 的函数体引用
+            // `isahl_meta.meta_collections`（仅 Meta 侧库有）；ns 壳库（wz/avic/se/cosmic）
+            // 该函数被模型面重放进来但依赖表缺席 ⇒ 调用即 `42P01 关系不存在`（历史事故：/dict/tables 500）。
+            // 处置：仅把「缺表类」错误降级为「声明面不可用」（回退静态短名表）；其余错误照旧 500（不吞真故障）。
+            match sqlx::query_scalar::<_, String>("SELECT table_name FROM isahl.gf_seed_tables()")
+                .fetch_all(pool.get_ref())
+                .await
+            {
+                Ok(rs) => {
+                    let set: std::collections::HashSet<String> = rs.into_iter().collect();
+                    let available = !set.is_empty();
+                    (available, set)
+                }
+                Err(e) if is_missing_relation(&e) => {
+                    common::telemetry::warn!(
+                        "dict/tables: isahl.gf_seed_tables() 依赖面缺席（ns 壳库），回退静态短名表：{e}"
+                    );
+                    (false, std::collections::HashSet::new())
+                }
+                Err(e) => return Err(ApiError::Database(e.to_string())),
+            }
         } else {
             (false, std::collections::HashSet::new())
         };
@@ -177,7 +194,7 @@ pub async fn list_dict_tables(pool: web::Data<PgPool>) -> Result<HttpResponse, A
             "SELECT table_name, name FROM isahl_meta.meta_collections \
              WHERE table_name = ANY($1) AND name IS NOT NULL AND name <> ''",
         )
-        .bind(&rows)
+        .bind(&table_names)
         .fetch_all(pool.get_ref())
         .await
         .map_err(|e| ApiError::Database(e.to_string()))?
@@ -190,7 +207,7 @@ pub async fn list_dict_tables(pool: web::Data<PgPool>) -> Result<HttpResponse, A
     // 静态短名表 = **回退**（仅服务无 meta 表的 ns 壳库）。MUST NOT 当作第二真相源：
     // 表在 meta 中有行时一律以 meta 的 name 为准（历史漂移：`zc_id_tags-r-type`
     // 此处曾写「关系类型」，模型中心实为「标签-容器分类」）。
-    // cate 45 + tags 20 + unit 32 + cons 15 + 基表（zc_id_category / zc_id_cons-goods-tags / zc_id_tags / zc_id_unit）。
+    // cate/tags/unit/cons 族 + 基表（zc_id_category / zc_id_tags / zc_id_unit）。
     fn display_name(table: &str) -> &str {
         // 值口径 = 模型语义核：`isahl_meta.meta_collections.name` 去掉首段族前缀
         //（类目- / 标签- / 单位- / 实现- / 共识-），保留 `/通用` `/自持` 后缀。
@@ -200,6 +217,10 @@ pub async fn list_dict_tables(pool: web::Data<PgPool>) -> Result<HttpResponse, A
             "zc_id_cate-acc-title" => "会计科目",
             "zc_id_cate-agent" => "智体",
             "zc_id_cate-alert" => "提示",
+            "zc_id_cate-ammunition" => "弹药",
+            "zc_id_cate-observation" => "情报态势",
+            "zc_id_cate-team-orga-rlsp" => "团队组织关系",
+            "zc_id_cate-weapon" => "武器",
             "zc_id_cate-approve" => "审批类型",
             "zc_id_cate-approve_role" => "审批角色",
             "zc_id_cate-auth" => "认证方式",
@@ -210,6 +231,13 @@ pub async fn list_dict_tables(pool: web::Data<PgPool>) -> Result<HttpResponse, A
             "zc_id_cate-contacts" => "联系人分组",
             "zc_id_cate-cooperation" => "合作关系",
             "zc_id_cate-defect" => "缺陷类型",
+            "zc_id_cate-config" => "构型配置",
+            "zc_id_cate-document" => "档案",
+            "zc_id_cate-eco_idu" => "环保分类",
+            "zc_id_cate-issue" => "问题申诉",
+            "zc_id_cate-natural" => "自然人",
+            "zc_id_cate-series" => "产品系列",
+            "zc_id_cate-variant" => "产品规格",
             "zc_id_cate-department" => "部门",
             "zc_id_cate-employment" => "雇佣关系",
             "zc_id_cate-file" => "文件类型",
@@ -252,21 +280,32 @@ pub async fn list_dict_tables(pool: web::Data<PgPool>) -> Result<HttpResponse, A
             "zc_id_cate-warehouse" => "仓储类型",
             "zc_id_cate-wh-title" => "工时科目",
             "zc_id_category" => "类目",
-            "zc_id_cons-goods-tags" => "商品货描",
             // 共识族（cons-*）回退短名 = 模型集合名去族前缀（共识-／类目-／标签-），
             // 与 `isahl_meta.meta_collections.name` 同源；车型字典（容器类目）在本族内
+            "zc_id_cons-color-cate" => "颜色-类目",
+            "zc_id_cons-gender-cate" => "性别类目",
+            "zc_id_cons-season-cate" => "季节-类目",
+            "zc_id_cons-size-cate" => "尺码-类目",
             "zc_id_cons-consanguinity-cate" => "亲属/血缘类目",
+            "zc_id_cons-correlation-cate" => "相关性-类目",
             "zc_id_cons-cron-cate" => "周期类目",
             "zc_id_cons-date-tags" => "日期/时间-标签",
+            "zc_id_cons-duty-cate" => "履职-类目",
             "zc_id_cons-ethnic_group-cate" => "民族",
             "zc_id_cons-factor-cate" => "要素类目",
+            "zc_id_cons-food-cate" => "食品-类目",
+            "zc_id_cons-fuel-cate" => "燃料-类目",
             "zc_id_cons-function-cate" => "职能类目",
+            "zc_id_cons-geohazard-cate" => "地质灾害类目",
             "zc_id_cons-industry-cate" => "行业类目",
             "zc_id_cons-license-cate" => "执照类目",
+            "zc_id_cons-medicine-cate" => "药品-类目",
+            "zc_id_cons-ntl-resource-cate" => "自然资源-类目",
             "zc_id_cons-packing-cate" => "包装类目",
             "zc_id_cons-polity-cate" => "政体-类目",
             "zc_id_cons-r-type-cate" => "容器类目",
             "zc_id_cons-timezone-cate" => "时区-类目",
+            "zc_id_cons-weather-cate" => "天气类目",
             "zc_id_cons-ts_concomitant-tags" => "时空伴随-标签",
             "zc_id_cons-zone-tags" => "地理分区-标签",
             "zc_id_tags" => "标签",
@@ -274,19 +313,27 @@ pub async fn list_dict_tables(pool: web::Data<PgPool>) -> Result<HttpResponse, A
             "zc_id_tags-batch" => "批次",
             "zc_id_tags-bom_item" => "BOM单项",
             "zc_id_tags-channel" => "渠道",
+            "zc_id_tags-composition" => "成分",
             "zc_id_tags-contacts" => "联系人标签",
             "zc_id_tags-event" => "事件",
+            "zc_id_tags-fabric" => "面料",
             "zc_id_tags-finance" => "财务单项",
             "zc_id_tags-hscode" => "HSCODE",
             "zc_id_tags-info_title" => "联系方式_标题",
             "zc_id_tags-milestone" => "里程碑",
             "zc_id_tags-parties" => "参与方",
+            "zc_id_tags-pay-method" => "付款方式",
             "zc_id_tags-plan_action" => "计划动作",
             "zc_id_tags-post_view" => "关系视角",
+            "zc_id_tags-scrap" => "报损",
+            "zc_id_tags-style" => "款式型号",
             "zc_id_tags-project" => "业务项目",
             "zc_id_tags-r-type" => "容器分类",
             "zc_id_tags-r-type-alias" => "容器类型别名",
+            "zc_id_tags-retail-barcode" => "商品条码",
+            "zc_id_tags-retail-description" => "商品描述",
             "zc_id_tags-skill" => "技能",
+            "zc_id_tags-time_off" => "休假类别",
             "zc_id_tags-version" => "版本",
             "zc_id_tags-warehousing" => "仓储特性",
             "zc_id_unit" => "单位",
@@ -326,10 +373,9 @@ pub async fn list_dict_tables(pool: web::Data<PgPool>) -> Result<HttpResponse, A
     }
 
     let mut out: Vec<DictTableRow> = Vec::with_capacity(rows.len());
-    for table in rows {
+    for (table, _) in rows {
         let group = if table == "zc_id_category"
             || table.starts_with("zc_id_cate-")
-            || table == "zc_id_cons-goods-tags"
             // 共识族：命名后缀即族属（`-cate` → 类目、`-tags` → 标签），其余值沿用下支
             || (table.starts_with("zc_id_cons-") && !table.ends_with("-tags"))
         {
@@ -345,6 +391,7 @@ pub async fn list_dict_tables(pool: web::Data<PgPool>) -> Result<HttpResponse, A
             table: table.clone(),
             name: meta_names
                 .get(&table)
+                .or_else(|| table_comments.get(&table))
                 .cloned()
                 .unwrap_or_else(|| display_name(&table).to_string()),
             group: group.to_string(),
@@ -371,7 +418,7 @@ pub async fn list_dict_tables(pool: web::Data<PgPool>) -> Result<HttpResponse, A
 /// GET /dict/leaf/{table} — 字典条目列表
 pub async fn list_dict_entries(
     path: web::Path<String>,
-    query: web::Query<DictListQuery>,
+    query: web::Query<crud::ListQuery>,
     req: HttpRequest,
     pool: web::Data<PgPool>,
 ) -> Result<HttpResponse, ApiError> {
@@ -553,21 +600,25 @@ pub async fn create_dict_entry(
     if cols.is_empty() {
         return Err(ApiError::BadRequest("no writable columns".into()));
     }
-    let placeholders: Vec<String> = (1..=cols.len()).map(|i| format!("${}", i)).collect();
-    let sql = format!(
-        r#"INSERT INTO isahl."{table}" ({cols})
-           VALUES ({ph})
+    let col_idents = cols
+        .iter()
+        .map(|c| Ident::parse(c).map_err(|e| ApiError::Internal(e.to_string())))
+        .collect::<Result<Vec<_>, _>>()?;
+    let col_list = fragment_join("{}", ", ", &col_idents).map_err(ApiError::from)?;
+    let ph = placeholders(cols.len()).map_err(ApiError::from)?;
+    let sql = DynamicSql::build(
+        r#"INSERT INTO isahl.{} ({})
+           VALUES ({})
            RETURNING id"#,
-        table = table,
-        cols = cols
-            .iter()
-            .map(|c| format!("\"{}\"", c))
-            .collect::<Vec<_>>()
-            .join(", "),
-        ph = placeholders.join(", "),
-    );
+        &[
+            SqlPart::Ident(Ident::parse(&table).map_err(|e| ApiError::Internal(e.to_string()))?),
+            SqlPart::Fragment(col_list),
+            SqlPart::Fragment(ph),
+        ],
+    )
+    .map_err(ApiError::from)?;
     let col_types = crud::column_types::resolve(pool.get_ref(), &table).await;
-    let mut q = sqlx::query_as::<_, (i64,)>(AssertSqlSafe(sql.as_str()));
+    let mut q = sqlx::query_as::<_, (i64,)>(sql.sql_safe());
     for c in &cols {
         let v = data.get(*c).cloned().unwrap_or(Value::Null);
         let bound = crud::bind_json::coerce(
@@ -640,24 +691,32 @@ pub async fn update_dict_entry(
     if cols.is_empty() {
         return Err(ApiError::BadRequest("no writable columns".into()));
     }
-    let set_clause: Vec<String> = cols
+    let set_pairs: Vec<(Ident<'_>, i64)> = cols
         .iter()
         .enumerate()
-        .map(|(i, c)| format!("\"{}\" = ${}", c, i + 1))
-        .collect();
-    let n = cols.len();
-    let sql = format!(
-        r#"UPDATE isahl."{table}" SET {set}, updated_at = NOW(), updated_by_id = ${uid}
-           WHERE id = ${id} AND deleted_at IS NULL RETURNING id"#,
-        table = table,
-        set = set_clause.join(", "),
-        uid = n + 1,
-        id = n + 2,
-    );
+        .map(|(i, c)| {
+            Ident::parse(c)
+                .map(|ident| (ident, (i + 1) as i64))
+                .map_err(|e| ApiError::Internal(e.to_string()))
+        })
+        .collect::<Result<_, _>>()?;
+    let set = fragment_join2("{} = ${}", ", ", &set_pairs).map_err(ApiError::from)?;
+    let n = cols.len() as i64;
+    let sql = DynamicSql::build(
+        r#"UPDATE isahl.{} SET {}, updated_at = NOW(), updated_by_id = ${}
+           WHERE id = ${} AND deleted_at IS NULL RETURNING id"#,
+        &[
+            SqlPart::Ident(Ident::parse(&table).map_err(|e| ApiError::Internal(e.to_string()))?),
+            SqlPart::Fragment(set),
+            SqlPart::Number(n + 1),
+            SqlPart::Number(n + 2),
+        ],
+    )
+    .map_err(ApiError::from)?;
     // 前值摘要（留痕用）：行不存在时 UPDATE 无命中 ⇒ 404，审计不落（不产生成功事件）。
     let repo = SchemaRepository::new(pool.get_ref().clone());
     let before = repo.get(&table, id).await?;
-    let mut q = sqlx::query_as::<_, (i64,)>(AssertSqlSafe(sql.as_str()));
+    let mut q = sqlx::query_as::<_, (i64,)>(sql.sql_safe());
     let col_types = crud::column_types::resolve(pool.get_ref(), &table).await;
     for c in &cols {
         let v = data.get(*c).cloned().unwrap_or(Value::Null);

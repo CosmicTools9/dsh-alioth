@@ -30,19 +30,11 @@ import { spawnSync } from "node:child_process";
 import { gatewaySourcesKindDir } from "../lib/preproc-layout.mjs";
 
 import { defineCheck } from './lib/check-interface';
+import { ExitSignal, createScaffold } from './lib/check-scaffold';
 
 const META_CHANNEL = '__meta';
 
-class ExitSignal {
-  constructor(readonly rc: number) {}
-}
-let SINK: { out: (l: string) => void; err: (l: string) => void } = {
-  out: (l) => process.stdout.write(`${l}\n`),
-  err: (l) => process.stderr.write(`${l}\n`),
-};
-const exit: (rc: number) => never = (rc) => {
-  throw new ExitSignal(rc);
-};
+const { SINK, exit } = createScaffold();
 /** 判定面注入的取值旗标（`--ns` / `--factor`，均缺省 = 不限） */
 let ARGS: Record<string, string> = {};
 
@@ -138,8 +130,9 @@ interface AuditServiceSpecOutcome {
 export function auditServiceSpecState(nsFilter: string | null, factorFilter: string | null): AuditServiceSpecOutcome {
   const out: string[] = [];
   const err: string[] = [];
-  const saved = SINK;
-  SINK = { out: (l) => out.push(l), err: (l) => err.push(l) };
+  const saved = { out: SINK.out, err: SINK.err };
+  SINK.out = (l) => out.push(l);
+  SINK.err = (l) => err.push(l);
   ARGS = {};
   if (nsFilter !== null) ARGS.ns = nsFilter;
   if (factorFilter !== null) ARGS.factor = factorFilter;
@@ -211,7 +204,8 @@ exit(allPass ? 0 : 1);
     if (!(e instanceof ExitSignal)) throw e;
     return { out, err, rc: e.rc };
   } finally {
-    SINK = saved;
+    SINK.out = saved.out;
+    SINK.err = saved.err;
   }
   return { out, err, rc: 0 };
 }

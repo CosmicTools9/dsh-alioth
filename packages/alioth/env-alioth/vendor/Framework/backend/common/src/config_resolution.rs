@@ -90,12 +90,15 @@ struct FamilySql {
 
 macro_rules! family_sql {
     ($table:literal) => {
+        family_sql!($table, "")
+    };
+    ($table:literal, $lead:literal) => {
         FamilySql {
             winner: concat!(
                 "SELECT id, notice, code, settings->>'provider' AS provider, settings, enc_fields \
                  FROM isahl.\"", $table, "\" \
                  WHERE deleted_at IS NULL AND (settings->>'enabled')::boolean IS NOT FALSE \
-                 ORDER BY (settings->>'is_default')::boolean DESC NULLS LAST, updated_at DESC, id DESC \
+                 ORDER BY ", $lead, "(settings->>'is_default')::boolean DESC NULLS LAST, updated_at DESC, id DESC \
                  LIMIT 1"
             ),
             list: concat!(
@@ -114,7 +117,14 @@ macro_rules! family_sql {
 
 fn sql_for(family: ConfigFamily) -> FamilySql {
     match family {
-        ConfigFamily::Llm => family_sql!("zc_id_prot-llm_config"),
+        // LLM：凭证（api_key）是装配成功的硬前提——无 key 的新行 MUST NOT 遮蔽同族已配 key
+        // 的行（2026-12-08 实测：4 行全 is_default=true，最新一条无 key 行按 updated_at 胜出，
+        // chat 每次 503 LLM_NOT_CONFIGURED）。key 优先；同族无 key 行时退回既有决胜序
+        // （env-only 配置可用，`LLM_API_KEY` 环境变量兜底）。
+        ConfigFamily::Llm => family_sql!(
+            "zc_id_prot-llm_config",
+            "(coalesce(enc_fields->>'api_key','') <> '') DESC, "
+        ),
         ConfigFamily::Email => family_sql!("zc_id_prot-email_config"),
         ConfigFamily::Im => family_sql!("zc_id_prot-im_config"),
         ConfigFamily::Webhook => family_sql!("zc_id_prot-webhook_config"),
@@ -223,6 +233,25 @@ mod tests {
         assert!(sql_for(ConfigFamily::Llm)
             .winner
             .contains("DESC NULLS LAST"));
+    }
+
+    /// 2026-12-08 故障回归：LLM 决胜序 MUST 先看 api_key 是否非空，再看 is_default。
+    #[test]
+    fn llm_winner_prefers_keyed_rows() {
+        let winner = sql_for(ConfigFamily::Llm).winner;
+        let key_at = winner
+            .find("(coalesce(enc_fields->>'api_key','') <> '') DESC")
+            .expect("LLM winner 缺 key 优先子句");
+        let default_at = winner
+            .find("(settings->>'is_default')::boolean DESC NULLS LAST")
+            .expect("LLM winner 缺 is_default 决胜子句");
+        assert!(
+            key_at < default_at,
+            "key 优先 MUST 前置于 is_default：{winner}"
+        );
+        // 其它族保持既有决胜序（不带凭证偏好）
+        assert!(!sql_for(ConfigFamily::Email).winner.contains("api_key"));
+        assert!(!sql_for(ConfigFamily::Storage).winner.contains("api_key"));
     }
 
     #[test]

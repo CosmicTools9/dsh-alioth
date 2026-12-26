@@ -6,10 +6,11 @@
 
 use async_trait::async_trait;
 use common::data::{ListQuery, PaginatedResponse};
+use common::sql_dispatch::{fragment_join2, DynamicSql, Ident, SqlPart};
 use common::AliothError as ApiError;
 use crud::repository::AliothRepository;
 use crud::GenericRepository;
-use sqlx::{AssertSqlSafe, PgPool};
+use sqlx::PgPool;
 
 use crate::models::{CreateInventorySalesRequest, InventorySales, UpdateInventorySalesRequest};
 
@@ -92,9 +93,9 @@ impl
         // （关联-载荷↔容器，⊂ `zc_id_production_rr_storage`）。不显式传 id → 走载体自身
         // uid 段默认 `gen_next_uid(517)`（原借用为 335）；update/delete 走父表故照常可见。
         sqlx::query_as::<_, InventorySales>(
-            r#"INSERT INTO "isahl"."zc_id_prod-payload_rr_stor-container" (code, notice, comments, ref_left, ref_right, qk_p_capacity, qk_qty, sk_unit, created_by_id)
+            r#"INSERT INTO "isahl"."zc_id_prod-payload_rr_stor-container" (code, notice, comments, ref_left, ref_right, qk_p_capacity, qk_qty, "sk_unit-pricing", created_by_id)
                VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
-               RETURNING id, code, notice, comments, ref_left, ref_right, qk_p_capacity, qk_qty, sk_unit, created_at, updated_at, deleted_at"#,
+               RETURNING id, code, notice, comments, ref_left, ref_right, qk_p_capacity, qk_qty, "sk_unit-pricing", created_at, updated_at, deleted_at"#,
         )
         .bind(req.code)
         .bind(req.notice)
@@ -119,57 +120,58 @@ impl
         // 校验 ref_left 必须指向 zc_id_production 的一个有效成员
         self.validate_ref_left(req.ref_left).await?;
 
-        let mut sets = Vec::new();
-        let mut idx: usize = 0;
+        let mut set_cols: Vec<&'static str> = Vec::new();
 
-        if let Some(ref _v) = req.code {
-            idx += 1;
-            sets.push(format!("code = ${}", idx));
+        if let Some(_v) = &req.code {
+            set_cols.push("code");
         }
-        if let Some(ref _v) = req.notice {
-            idx += 1;
-            sets.push(format!("notice = ${}", idx));
+        if let Some(_v) = &req.notice {
+            set_cols.push("notice");
         }
-        if let Some(ref _v) = req.comments {
-            idx += 1;
-            sets.push(format!("comments = ${}", idx));
+        if let Some(_v) = &req.comments {
+            set_cols.push("comments");
         }
         if let Some(_v) = &req.ref_left {
-            idx += 1;
-            sets.push(format!("ref_left = ${}", idx));
+            set_cols.push("ref_left");
         }
         if let Some(_v) = &req.ref_right {
-            idx += 1;
-            sets.push(format!("ref_right = ${}", idx));
+            set_cols.push("ref_right");
         }
         if let Some(_v) = &req.qk_p_capacity {
-            idx += 1;
-            sets.push(format!("qk_p_capacity = ${}", idx));
+            set_cols.push("qk_p_capacity");
         }
         if let Some(_v) = &req.qk_qty {
-            idx += 1;
-            sets.push(format!("qk_qty = ${}", idx));
+            set_cols.push("qk_qty");
         }
         if let Some(_v) = &req.sk_unit {
-            idx += 1;
-            sets.push(format!("sk_unit = ${}", idx));
+            set_cols.push("sk_unit-pricing");
         }
 
-        if sets.is_empty() {
+        if set_cols.is_empty() {
             return self.get(id).await;
         }
 
-        sets.push("updated_at = NOW()".into());
-        idx += 1;
-        sets.push(format!("updated_by_id = ${}", idx));
-        let id_param = idx + 1;
-        let sql = format!(
-            r#"UPDATE "isahl"."zc_id_production_rr_storage" SET {} WHERE id = ${} AND deleted_at IS NULL
-               RETURNING id, code, notice, comments, ref_left, ref_right, qk_p_capacity, qk_qty, sk_unit, created_at, updated_at, deleted_at"#,
-            sets.join(", "),
-            id_param
-        );
-        let mut q = sqlx::query_as::<_, InventorySales>(AssertSqlSafe(sql.as_str()));
+        let set_pairs = set_cols
+            .iter()
+            .enumerate()
+            .map(|(i, col)| Ident::parse(col).map(|ident| (ident, (i + 1) as i64)))
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|e| ApiError::Internal(e.to_string()))?;
+        let sets = fragment_join2("{} = ${}", ", ", &set_pairs)
+            .map_err(|e| ApiError::Internal(e.to_string()))?;
+        let updated_by_param = set_cols.len() as i64 + 1;
+        let id_param = updated_by_param + 1;
+        let sql = DynamicSql::build(
+            r#"UPDATE "isahl"."zc_id_production_rr_storage" SET {}, updated_at = NOW(), updated_by_id = ${} WHERE id = ${} AND deleted_at IS NULL
+               RETURNING id, code, notice, comments, ref_left, ref_right, qk_p_capacity, qk_qty, "sk_unit-pricing", created_at, updated_at, deleted_at"#,
+            &[
+                SqlPart::Fragment(sets),
+                SqlPart::Number(updated_by_param),
+                SqlPart::Number(id_param),
+            ],
+        )
+        .map_err(|e| ApiError::Internal(e.to_string()))?;
+        let mut q = sqlx::query_as::<_, InventorySales>(sql.sql_safe());
         if let Some(v) = &req.code {
             q = q.bind(v);
         }

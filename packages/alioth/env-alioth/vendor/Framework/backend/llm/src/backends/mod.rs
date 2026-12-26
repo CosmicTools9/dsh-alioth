@@ -1,11 +1,14 @@
 //! LLM Provider-specific backends.
 //!
-//! Each Provider (DeepSeek, Kimi, MiniMax) implements its own HTTP client that
-//! calls the Provider's native API directly. There is no shared "OpenAI
-//! compatible" layer; each backend handles its own request/response format,
-//! authentication header, error mapping, and rate-limit reporting.
+//! Each Provider (DeepSeek, Kimi, MiniMax, GLM, Bailian) implements its own HTTP
+//! client that calls the Provider's native API directly. There is no shared
+//! "OpenAI compatible" layer; each backend handles its own request/response
+//! format, authentication header, error mapping, and rate-limit reporting.
 
+pub mod bailian;
 pub mod deepseek;
+pub mod deepseek_anthropic;
+pub mod deepseek_responses;
 pub mod glm;
 pub mod kimi;
 pub mod minimax;
@@ -59,18 +62,111 @@ pub struct CompletionRequest {
     pub service_tier: Option<String>,
     /// MiniMax-M3 专属:输出拆分开关（thinking 拆分到 reasoning_content）。
     pub reasoning_split: Option<bool>,
+    /// 内容安全审阅层级（DeepSeek `safety_check.level`：`low|high`）。
+    /// None = 不发送（默认检查）。非法值由 backend 丢弃，不得原样发送。
+    pub safety_check: Option<String>,
     /// 图像输入（多模态）。非空时 backend 将用户消息编码为
     /// OpenAI 兼容 content 数组（text + image_url data URL）；空时保持纯文本。
     pub images: Vec<ImageContent>,
+    /// 富历史消息（优先于 `history`）：携带 CoT（`reasoning_content`）、客户端工具调用与
+    /// 服务端工具调用（`server_tool_calls`，含 `kind`/`signature`）。空 = 用 `history`。
+    pub history_rich: Vec<ChatMessage>,
+    /// 服务端 web 工具开关（MUST NOT 与函数工具同请求；上游 400）。
+    pub web_tools: WebTools,
+    /// 让本轮响应携带会话标题（DeepSeek `title` 扩展；建议仅会话首轮启用）。
+    pub title: bool,
+    /// 终端用户标识（上游 `user_id` / Anthropic `metadata.user_id` / Responses `user`）：
+    /// 用于内容安全归因与 KV 缓存隔离；MUST NOT 含隐私信息。
+    pub user_tag: Option<String>,
+    /// 用户元信息标记（`latest_reminder` 消息内容，格式
+    /// `<date>,<weekday>,<location>,<platform>,<language>`）；仅 Chat/Anthropic 支持。
+    pub reminder: Option<String>,
+    /// 结构化输出 schema（Responses `text.format`）；`response_format` 非空时优先本字段。
+    /// Chat/Anthropic 不支持 ⇒ 调用层 MUST fail-closed。
+    pub response_schema: Option<serde_json::Value>,
+    /// 工具严格模式（Chat `tools[].strict`，beta 端点）：全部函数工具按 JSON Schema 校验输出。
+    pub strict_tools: bool,
+    /// Chat Prefix Completion（beta）：最后一条 assistant 消息作为前缀续写。
+    pub prefix_completion: bool,
 }
 
-/// 图像内容（原始字节；backend 侧按 mime 做 base64 data URL 编码）
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// 富历史消息：多轮对话的完整一轮（DeepSeek Chat Completions 语义）。
+///
+/// - `tool_calls` + `tool_call_id`：客户端函数调用与其结果（role=`tool`）；
+/// - `server_tool_calls`：服务端工具调用（web tools）**原样回传**——上游据此恢复已读页面
+///   （页面正文以 `signature` 加密承载）；丢弃它请求仍成功，但先前页面不再进上下文；
+/// - `reasoning_content`：thinking + tools 请求 MUST 回传（含未发生工具调用的轮次），
+///   缺失上游返回 400。
+#[derive(Debug, Clone, Default)]
+pub struct ChatMessage {
+    /// system | user | assistant | tool
+    pub role: String,
+    pub content: String,
+    pub reasoning_content: Option<String>,
+    pub tool_calls: Vec<ToolCallResult>,
+    /// role=`tool` 时对应的工具调用 id
+    pub tool_call_id: Option<String>,
+    /// DeepSeek 扩展：`server_tool_calls` 原样回传
+    pub server_tool_calls: Option<serde_json::Value>,
+}
+
+/// 服务端 web 工具开关（DeepSeek `deepseek_web_search` / `deepseek_read_url`）。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct WebTools {
+    pub web_search: bool,
+    pub read_url: bool,
+    /// Responses 内建 `web_search`（仅 `deepseek-v4-pro`；与上面两项互斥）
+    pub builtin_web_search: bool,
+}
+
+impl WebTools {
+    pub fn any(&self) -> bool {
+        self.web_search || self.read_url
+    }
+
+    /// 是否声明了任一联网工具（含 Responses 内建形态）
+    pub fn any_web(&self) -> bool {
+        self.any() || self.builtin_web_search
+    }
+}
+
+/// 引用（DeepSeek `annotations[].url_citation`）：索引按 **Unicode 码点** 计
+/// （与 Rust `char_indices` 一致）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UrlCitation {
+    pub url: String,
+    pub title: String,
+    pub start_index: usize,
+    pub end_index: usize,
+}
+
+/// 图像内容：原始字节（→ base64 data URL）或外部 http(s) URL；`detail` 控制解码精度。
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ImageContent {
-    /// MIME 类型，如 `image/png` / `image/jpeg`
+    /// MIME 类型，如 `image/png` / `image/jpeg`（`url` 提供时可留空）
     pub mime: String,
     /// 图像原始字节
     pub data: Vec<u8>,
+    /// 外部 http(s) URL（与 `data` 二选一；上游支持 8192 字符内的公网地址）
+    pub url: Option<String>,
+    /// 解码精度：`low` / `high` / `original` / `auto`（缺省 = 上游默认）
+    pub detail: Option<String>,
+}
+
+/// 用量明细（provider 扩展；缺失字段为 None，不伪装成 0）。
+///
+/// 与 [`TokenUsage`] 互补：后者是「输入/输出」二值口径（预算/计费主口径），
+/// 本结构承载缓存命中、思考 token 与服务端工具计数（观测面）。
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct UsageDetails {
+    /// 命中上下文缓存的输入 token（Chat `prompt_cache_hit_tokens` / Anthropic
+    /// `cache_read_input_tokens` / Responses `input_tokens_details.cached_tokens`）
+    pub cached_input_tokens: Option<u64>,
+    /// 思考 token（Chat `completion_tokens_details.reasoning_tokens` / Anthropic
+    /// `output_tokens_details.thinking_tokens` / Responses `output_tokens_details.reasoning_tokens`）
+    pub reasoning_tokens: Option<u64>,
+    /// 服务端工具用量（web search/fetch 计数等，原样 JSON）
+    pub server_tool_use: Option<serde_json::Value>,
 }
 
 /// Provider-agnostic completion response.
@@ -82,12 +178,22 @@ pub struct CompletionResponse {
     pub tool_calls: Vec<ToolCallResult>,
     /// token 用量（provider 返回；缺失或解析失败时为 None，不得报错）
     pub usage: Option<TokenUsage>,
+    /// 用量明细（缓存命中 / 思考 token / 服务端工具计数）
+    pub usage_details: UsageDetails,
     /// Provider 停止原因（choices[0].finish_reason：normal/stop/length/tool_calls…）。
     /// "length" = 输出达 max_tokens 上限被截断——调用方据此续写/标记。
     /// 流式路径不填充（流按块消费）；非流 complete 填充。
     pub finish_reason: Option<String>,
     /// Raw provider response (for logging / debugging).
     pub raw: serde_json::Value,
+    /// thinking 模式下的 CoT（多轮工具调用 MUST 回传；非工具轮可丢弃）。
+    pub reasoning_content: Option<String>,
+    /// 服务端工具调用（web tools）原样记录，供下一轮回传。
+    pub server_tool_calls: Option<serde_json::Value>,
+    /// 正文引用（web tools 命中时由上游给出位置）
+    pub annotations: Vec<UrlCitation>,
+    /// 会话标题（`title` 扩展启用时返回；不保证存在）
+    pub title: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -108,8 +214,20 @@ pub struct StreamToolCallOutcome {
     /// provider 最终帧 usage（多数 provider 需 stream_options.include_usage
     /// 才下发；缺失为 None——不得伪装成 0）
     pub usage: Option<TokenUsage>,
+    /// 用量明细（缓存命中 / 思考 token / 服务端工具计数）
+    pub usage_details: UsageDetails,
+    /// 服务端工具进度事件（`server_tool_event` 原样累积；供消费方展示检索进度）
+    pub server_tool_events: Vec<serde_json::Value>,
     /// 停止原因（"length" = 输出达 max_tokens 上限被截断）
     pub finish_reason: Option<String>,
+    /// 累积的 CoT（thinking 流式帧拼接；多轮工具回传用）
+    pub reasoning_content: Option<String>,
+    /// 末帧下发的服务端工具调用（web tools；原样回传用）
+    pub server_tool_calls: Option<serde_json::Value>,
+    /// 正文引用（末帧 annotations）
+    pub annotations: Vec<UrlCitation>,
+    /// 会话标题（末帧 `delta.title`）
+    pub title: Option<String>,
 }
 
 /// Rate-limit information reported by the backend (parsed from response headers).
@@ -141,6 +259,8 @@ pub enum ContentPart<'a> {
 #[derive(Debug, Serialize)]
 pub struct ImageUrlPart<'a> {
     pub url: std::borrow::Cow<'a, str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub detail: Option<&'a str>,
 }
 
 /// 图像字节 → data URL（base64）
@@ -163,9 +283,14 @@ pub(crate) fn build_user_content<'a>(
     }
     let mut parts = vec![ContentPart::Text { text: prompt }];
     for img in images {
+        let url = match &img.url {
+            Some(url) => std::borrow::Cow::Borrowed(url.as_str()),
+            None => std::borrow::Cow::Owned(image_data_url(&img.mime, &img.data)),
+        };
         parts.push(ContentPart::ImageUrl {
             image_url: ImageUrlPart {
-                url: std::borrow::Cow::Owned(image_data_url(&img.mime, &img.data)),
+                url,
+                detail: img.detail.as_deref(),
             },
         });
     }
@@ -189,6 +314,14 @@ pub enum BackendError {
     Auth(String),
     #[error("Rate limit exceeded; reset in {0}s")]
     RateLimit(u64),
+    /// 上游已受理请求但生成失败（HTTP 200 携带顶层 `error`，或流内 `error` 帧）。
+    /// 瞬态——可重试；`complete` 返回的此错误 MUST 保留上游 message 原文。
+    #[error("Upstream generation failed: {0}")]
+    Upstream(String),
+    /// 内容安全拒绝（`finish_reason=content_filter` / 流内 `delta.refusal`）。
+    /// 不可重试：同一内容重发必然再被拒。
+    #[error("Content refused by provider: {0}")]
+    Refused(String),
     /// 流式生成正常结束但从未产出任何非空 content（finish_reason 随错误携带，
     /// `length` = 思考耗尽 max_tokens 预算，其余 = 模型未输出正文）。
     #[error("Generation produced no content (finish_reason={0})")]
@@ -284,9 +417,14 @@ pub trait LlmBackend: Send + Sync {
     /// Probe with a tiny request to verify connectivity (e.g. on startup).
     /// 默认 top_p=1.0；kimi 会覆盖为 0.95（其 API 仅接受 0.95，否则 verify 误报 400）。
     async fn verify(&self) -> Result<(), BackendError> {
+        self.verify_model(self.default_model()).await
+    }
+
+    /// 指定模型探测（默认档 Flash 由 `LlmService::verify` 传入；模型相关约束由各 backend 覆写）。
+    async fn verify_model(&self, model: &str) -> Result<(), BackendError> {
         // Default: send a 1-token "ping" request.
         let req = CompletionRequest {
-            model: self.default_model().to_string(),
+            model: model.to_string(),
             system: None,
             prompt: "ping".to_string(),
             tools: vec![],
@@ -302,8 +440,30 @@ pub trait LlmBackend: Send + Sync {
             thinking: None,
             service_tier: None,
             reasoning_split: None,
+            safety_check: None,
+            history_rich: vec![],
+            web_tools: Default::default(),
+            title: false,
+            user_tag: None,
+            reminder: None,
+            response_schema: None,
+            strict_tools: false,
+            prefix_completion: false,
         };
         self.complete(req).await.map(|_| ())
+    }
+
+    /// FIM（Fill In the Middle，beta）：补全 `prompt` 与 `suffix` 之间的内容。
+    /// 默认不支持；仅 DeepSeek backend 覆写（`{base}/beta/completions`）。
+    async fn fim(
+        &self,
+        _prompt: &str,
+        _suffix: Option<&str>,
+        _max_tokens: u64,
+    ) -> Result<String, BackendError> {
+        Err(BackendError::Config(
+            "FIM completion is not supported by this backend".to_string(),
+        ))
     }
 
     /// Default model name to use for verify() and as a fallback.
@@ -311,6 +471,11 @@ pub trait LlmBackend: Send + Sync {
 }
 
 /// Build the appropriate backend for the given provider + config.
+///
+/// `protocol` 只对 DeepSeek 生效（上游同时提供 Chat Completions / Anthropic Messages /
+/// Responses 三种等价接入面）；其它 provider 恒走 Chat Completions。
+// 构造面参数集：provider 装配需要的能力单一入口；新增 provider 形参不改变调用约定。
+#[allow(clippy::too_many_arguments)]
 pub fn build_backend(
     provider: LlmProvider,
     api_key: String,
@@ -318,15 +483,34 @@ pub fn build_backend(
     default_model: String,
     #[allow(dead_code)] flash_model: String,
     timeout_seconds: u64,
+    protocol: crate::types::LlmProtocol,
+    provider_params: serde_json::Value,
 ) -> Result<Box<dyn LlmBackend>, BackendError> {
+    use crate::types::LlmProtocol;
     let backend: Box<dyn LlmBackend> = match provider {
-        LlmProvider::DeepSeek => Box::new(deepseek::DeepSeekBackend::new(
-            api_key,
-            base_url,
-            default_model,
-            flash_model,
-            timeout_seconds,
-        )?),
+        LlmProvider::DeepSeek => match protocol {
+            LlmProtocol::ChatCompletions => Box::new(deepseek::DeepSeekBackend::new(
+                api_key,
+                base_url,
+                default_model,
+                flash_model,
+                timeout_seconds,
+            )?),
+            LlmProtocol::AnthropicMessages => {
+                Box::new(deepseek_anthropic::DeepSeekAnthropicBackend::new(
+                    api_key,
+                    base_url,
+                    default_model,
+                    timeout_seconds,
+                )?)
+            }
+            LlmProtocol::Responses => Box::new(deepseek_responses::DeepSeekResponsesBackend::new(
+                api_key,
+                base_url,
+                default_model,
+                timeout_seconds,
+            )?),
+        },
         LlmProvider::Kimi => Box::new(kimi::KimiBackend::new(
             api_key,
             base_url,
@@ -348,8 +532,39 @@ pub fn build_backend(
             flash_model,
             timeout_seconds,
         )?),
+        LlmProvider::Bailian => Box::new(bailian::BailianBackend::new(
+            api_key,
+            base_url,
+            default_model,
+            flash_model,
+            timeout_seconds,
+            provider_params,
+        )?),
     };
     Ok(backend)
+}
+
+#[cfg(test)]
+mod provider_dispatch_tests {
+    use super::*;
+    use crate::types::LlmProtocol;
+
+    #[test]
+    fn build_backend_dispatches_bailian() {
+        let backend = build_backend(
+            LlmProvider::Bailian,
+            "k".to_string(),
+            None,
+            "qwen4-max".to_string(),
+            "qwen3.8-flash".to_string(),
+            30,
+            LlmProtocol::ChatCompletions,
+            serde_json::json!({}),
+        )
+        .expect("bailian backend");
+        assert_eq!(backend.provider_name(), "bailian");
+        assert_eq!(backend.default_model(), "qwen4-max");
+    }
 }
 
 #[cfg(test)]
@@ -387,6 +602,8 @@ mod image_tests {
         let img = ImageContent {
             mime: "image/png".to_string(),
             data: vec![1u8, 2, 3],
+            url: None,
+            detail: None,
         };
         let imgs = [img];
         let c = build_user_content("describe", &imgs);

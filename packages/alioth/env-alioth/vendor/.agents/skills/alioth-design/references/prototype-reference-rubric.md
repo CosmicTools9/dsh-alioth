@@ -28,6 +28,10 @@ bun scripts/check/check-visual-verify.ts <prototype.html>
 
 **Overall PASS**: weighted score ≥ 90 and every dimension ≥ its threshold.
 
+> 本文件只定义**静态结构评分**（阈值 90）。视觉验证是另一条线：门禁线 `VISUAL_PASS_SCORE` = **98**/100
+> （`scripts/lib/layout-signals.ts`，判据 `check-visual-verify.ts`，口径与例外通道见 `visual-verification-protocol.md` §4）。
+> 两者 MUST NOT 互相替代或混用同一个数字。
+
 ## 2. Static Checks by Dimension
 
 ### 2.1 Structural Shell
@@ -52,6 +56,7 @@ These checks confirm the shell is ready to render the same Gateway Shell layout 
 - A `:root` CSS variables block must exist.
 - Required tokens must be defined: `--background`, `--foreground`, `--primary`, `--secondary`, `--muted`, `--border`, `--card`.
 - Hardcoded hex/rgba colors are flagged as warnings, except for known semantic exceptions (`#ff3b30` danger buttons, icon SVGs). The accent bar should use `bg-primary/15`; any leftover `--accent-bar: #ca8a04` is a stale variable and should be removed from the shared utilities.
+- Only effective CSS is scanned: color literals inside comments (for example a palette note such as `#f97316 ≈ 25 95% 53%`) are not counted as hardcoded colors.
 
 ### 2.4 Prohibited Patterns (binary)
 
@@ -96,6 +101,8 @@ The rendered DOM must match the following hierarchy, using Tailwind utility clas
 ```
 
 **Static limitation**: the generated HTML has an empty `#root` before React mounts. The evaluator verifies the shell is ready to produce this layout, but the actual rendered structure must be confirmed with `check-visual-verify.ts` + ego-browser screenshots.
+
+> **`block-scroll` 是防裁切兜底，不是设计滚动面**（`SHELL_LAYOUT_SPEC.md` R-6）：Gateway/OpenActivity 页面 MUST 按可视高度布局，纵向滚动只允许在表格/列表组件内部。评分时「整页内容靠 `block-scroll` 滚动呈现」**不构成**合规形态（不因该 DOM 节点存在而放行）。表格/列表内滚时，页面标题/筛选条、表格标题行/工具栏与表头行 MUST 固定不动（标题行/工具栏在滚动体外 `shrink-0`，表头 `thead th` `sticky top-0` 不透明背景，仅数据行滚动；正本 = `DATA_SURFACE_SPEC.md` DS-2）。
 
 ## 4. Functional Features (verified via ego-browser, not statically)
 

@@ -137,8 +137,13 @@ pub async fn record_audit_event_with_obligations(
         Decision::NotApplicable => "not_applicable",
     };
 
-    // 生成 audit event ID (使用 snowflake 或时间戳)
-    let audit_id = Utc::now().timestamp_nanos_opt().unwrap_or(0);
+    // 审计事件 id 由库侧单源生成：`isahl.gen_next_zuid()`（实体 id 同一实现，序列唯一、跨进程安全）。
+    // 原实现用 `Utc::now().timestamp_nanos_opt()` 当主键——同纳秒并发即
+    // `duplicate key value violates unique constraint "audit_events_pkey"`，审计行被静默丢弃
+    // （2026-11-02 pre 层实测：199 成功 / 1 碰撞）。
+    // MUST 显式限定 schema：ns 库由 schema 重放获得的列默认值可能是**未限定**的
+    // `gen_next_zuid()`（依赖 search_path），一旦连接 role 的 search_path 不含 `isahl`
+    // 即整表写入失败；显式 `isahl.` 调用与 after-sales-writer / entity_binding 同约定。
 
     // 同步插入（审计为监管要求，需确定完成；不再 fire-and-forget）
     match sqlx::query(
@@ -147,10 +152,9 @@ pub async fn record_audit_event_with_obligations(
         (id, user_id, user_email, object_path, operation, decision, 
          subject_attributes, object_attributes, obligations_triggered, 
          ip_address, user_agent, metadata, created_at)
-        VALUES ($1, $2, $3, $4, $5, $6, '{}'::ag_catalog.ltree[], '{}'::ag_catalog.ltree[], $7, $8, $9, $10, $11)
+        VALUES (isahl.gen_next_zuid(), $1, $2, $3, $4, $5, '{}'::ag_catalog.ltree[], '{}'::ag_catalog.ltree[], $6, $7, $8, $9, $10)
         "#,
     )
-    .bind(audit_id)
     .bind(user_id)
     .bind(&subject)
     .bind(&object_path)

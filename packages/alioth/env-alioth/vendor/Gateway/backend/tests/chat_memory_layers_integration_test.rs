@@ -51,16 +51,18 @@ async fn ensure_tables(pool: &sqlx::PgPool) {
 
 /// 各测试仅清理**自己**的 id 空间——测试并行执行，共享 id 的清理会互删。
 async fn cleanup(pool: &sqlx::PgPool, subjects: &[i64]) {
-    sqlx::query("DELETE FROM isahl_auth.chat_ai_subject_memory WHERE subject_id = ANY($1)")
-        .bind(subjects)
-        .execute(pool)
-        .await
-        .ok();
-    sqlx::query("DELETE FROM isahl_auth.chat_ai_counterpart_memory WHERE subject_id = ANY($1)")
-        .bind(subjects)
-        .execute(pool)
-        .await
-        .ok();
+    ::common::testing::cleanup_exec!(
+        pool,
+        "DELETE FROM isahl_auth.chat_ai_subject_memory WHERE subject_id = ANY($1)",
+        subjects
+    )
+    .ok();
+    ::common::testing::cleanup_exec!(
+        pool,
+        "DELETE FROM isahl_auth.chat_ai_counterpart_memory WHERE subject_id = ANY($1)",
+        subjects
+    )
+    .ok();
 }
 
 #[tokio::test]

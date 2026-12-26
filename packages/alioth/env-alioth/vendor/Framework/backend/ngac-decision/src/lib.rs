@@ -15,10 +15,14 @@
 //! （门禁 `scripts/check/check-ngac-decision-chain-single-source.ts`）。
 
 use chrono::{DateTime, Utc};
-use dashmap::DashMap;
+use concurrent_map::DashMap;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::HashMap;
+
+/// 判决执行参数（add-ngac-decision-params）：结构与合并语义单源
+/// （行级合取 AND / 字段白名单交集 / ids 三态承接 visible_ids）。
+pub mod params;
 
 // ── 决策与轨迹类型 ───────────────────────────────────────────────────────────
 

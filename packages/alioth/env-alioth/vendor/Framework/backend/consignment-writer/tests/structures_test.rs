@@ -13,6 +13,7 @@
 //! 数据纪律：全部行码带 `STRUCT-TEST-{nanos}` 后缀、自造自清（硬删），
 //! MUST NOT 触碰既有夹具数据；幂等用例连调两次证明可重复。
 
+use common::sql_dispatch::{DynamicSql, Ident, SqlPart};
 use common::testing::connect_test_db;
 use consignment_writer::{update_consignment_structures_tx, UpdateStructuresInput};
 use sqlx::PgPool;
@@ -94,12 +95,7 @@ async fn cleanup(pool: &PgPool, fx: &Fixture) {
         r#"DELETE FROM isahl."zc_id_segm-date" WHERE code LIKE $2"#,
         r#"DELETE FROM isahl."zc_id_orde-land" WHERE id = $1"#,
     ] {
-        sqlx::query(sql)
-            .bind(cid)
-            .bind(&like)
-            .execute(pool)
-            .await
-            .expect("cleanup");
+        ::common::testing::cleanup_exec!(pool, sql, cid, &like).expect("cleanup");
     }
 }
 
@@ -388,13 +384,17 @@ async fn create_path_backfills_missing_structures() {
 /// 货量/金额读数（读侧口径：明细 `qk_w_qty`/`qk_amount` → 标量 `mark` 真值；
 /// 夹具仅一条主明细，故单行派生等价于列表的聚合）
 async fn derived_scale_mark(pool: &PgPool, cid: i64, column: &str) -> Option<String> {
-    let sql = format!(
+    let sql = DynamicSql::build(
         r#"SELECT trim_scale(st.mark)::text FROM isahl."zc_id_deta-trade_order" d
-           LEFT JOIN isahl."zc_id_scale" st ON st.id = d.{column}
+           LEFT JOIN isahl."zc_id_scale" st ON st.id = d.{}
            WHERE d.fk_list = $1 AND d.deleted_at IS NULL
-           ORDER BY CASE WHEN d.code LIKE 'DTL-LDG-%' THEN 1 ELSE 0 END, d.id LIMIT 1"#
-    );
-    sqlx::query_scalar(sqlx::AssertSqlSafe(sql))
+           ORDER BY CASE WHEN d.code LIKE 'DTL-LDG-%' THEN 1 ELSE 0 END, d.id LIMIT 1"#,
+        &[SqlPart::Ident(
+            Ident::parse(column).expect("闭集列名恒为合法标识符"),
+        )],
+    )
+    .expect("模板与实参恒配平");
+    sqlx::query_scalar(sql.sql_safe())
         .bind(cid)
         .fetch_optional(pool)
         .await

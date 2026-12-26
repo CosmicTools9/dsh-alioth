@@ -157,7 +157,7 @@ pub async fn link_event_container_tx(
         sqlx::query(
             r#"INSERT INTO "isahl"."zc_id_event_rr_container"
                (id, code, notice, ref_left, ref_right, created_by_id)
-               VALUES (isahl.gen_next_uid(473), $1, $2, $3, $4, $5)"#,
+               VALUES (isahl.gen_next_uid(423), $1, $2, $3, $4, $5)"#,
         )
         .bind(format!("EVT-CNT-{accident_id}-{vid}"))
         .bind(notice)
@@ -223,9 +223,13 @@ pub async fn link_event_matter_tx(
     notice: &str,
 ) -> Result<(), sqlx::Error> {
     sqlx::query(
-        r#"INSERT INTO "isahl"."zc_id_event_rr_matter"
+        // INSERT MUST 落叶表（§8.5）：父表 zc_id_event_rr_matter 有子表（615/617），
+        // 本链路语义 = 「事件关联的独立物项」⇒ 叶表 zc_id_event_rr_ind-matter（表码 617，
+        // 真相源 = 该表 id 默认值 gen_next_uid(617)）。幂等检查仍读父表：继承 SELECT
+        // 覆盖全部子叶，跨叶重复也能拦住。
+        r#"INSERT INTO "isahl"."zc_id_event_rr_ind-matter"
            (id, code, notice, ref_left, ref_right, comments, created_by_id)
-           SELECT isahl.gen_next_uid(333), $1, $2, $3, $4, 'damage-event-order-chain', $5
+           SELECT isahl.gen_next_uid(610), $1, $2, $3, $4, 'damage-event-order-chain', $5
             WHERE NOT EXISTS (
                 SELECT 1 FROM "isahl"."zc_id_event_rr_matter"
                  WHERE ref_left = $3 AND ref_right = $4 AND deleted_at IS NULL)"#,

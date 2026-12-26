@@ -40,6 +40,15 @@ DOM 层次（对应 `gateway-shell.tsx`）——参考用例中的 `gl-gateway-*
         └── WorkspaceDock (w-80, conditional)
 ```
 
+#### 内容区不自滚 / 表格与列表一屏化（指针）
+
+上面 DOM 树里的 `block-scroll(flex-1 min-h-0 overflow-y-auto)` 是与生产 `ContentArea` **同构的防裁切兜底**，不是布局手段。用户口径（2026-10-25）：「Gateway/OpenActivity 内容区域中只有表格、列表组件支持滚动，内容区域本身不支持滚动」。
+
+- 壳级滚动所有权与多数据面份额/高度锁定条款正本 = `docs/specs/SHELL_LAYOUT_SPEC.md` §1 R-6/R-7（本文件不复述取值）。
+- 表格/列表数据承载面组件契约（`DataSurface` / `ListSurface` / `PageSurface`）、页面标题/筛选条、表格标题行（工具栏）与表头行固定不随滚（标题行/工具栏在滚动体外 `shrink-0`，表头 `thead th` 在滚动体内 `sticky top-0` + 不透明背景，仅数据行滚动）、滚动属主声明 `data-scroll-owner="data"|"panel"`、`DataTable` 外层包裹层防抢滚（`data-table flex min-h-0 flex-1 flex-col overflow-hidden`，DS-11/OS7）、下拉受限面板 `min(240px, 可用视口空间)`、设计预算（概览条 ≤48px / 详情卡 head ≤56px / 主表 ≥96px）与原型词表/份额写法正本 = `docs/specs/DATA_SURFACE_SPEC.md`（§1–§9）。
+- `<lg` 塌缩时纵向滚动归壳（响应式兜底）；Module 面 `.page` 是生产兜底、不是设计授权（`MODULE_SPEC.md` §11.11.2.1）。
+- 违规形态与修复手册 = `skill://alioth-content-scroll-calibration`；验收命令见 `design-quality-gate.md` §5 第 7/8 项。
+
 #### 搜索模式（TopBar 与 content-area 两种）
 
 TopBar 全局搜索槽由 `gl-search-slot` 提供，每个 Module 原型**不应**再写自定义实现；content-area 内的局部搜索输入应使用统一结构：

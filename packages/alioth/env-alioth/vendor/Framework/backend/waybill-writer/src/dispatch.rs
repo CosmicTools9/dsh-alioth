@@ -135,7 +135,7 @@ pub async fn dispatch_vehicles_tx_inner(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     params: DispatchParams<'_>,
 ) -> Result<Vec<(i64, i64, i64)>, ApiError> {
-    dispatch_vehicles_tx_with(tx, params, true).await
+    dispatch_vehicles_tx_with(tx, params, true, false).await
 }
 
 /// 门户来源派车（用户裁决 2026-10-08：「把门户的这个验证去掉」）——与
@@ -147,14 +147,17 @@ pub async fn dispatch_vehicles_tx_portal(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     params: DispatchParams<'_>,
 ) -> Result<Vec<(i64, i64, i64)>, ApiError> {
-    dispatch_vehicles_tx_with(tx, params, false).await
+    dispatch_vehicles_tx_with(tx, params, false, true).await
 }
 
 /// 唯一事务体（外部 MUST 经 [`dispatch_vehicles_tx_inner`] / [`dispatch_vehicles_tx_portal`] 调用）。
+/// `allow_repeat_vehicle` = 门户短驳同车多趟：允许同委托同车同批/分批多次建单，派生码逐趟唯一；
+/// 平台入口保持“同车只能派一次”的旧口径。
 async fn dispatch_vehicles_tx_with(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     params: DispatchParams<'_>,
     enforce_reservation_limit: bool,
+    allow_repeat_vehicle: bool,
 ) -> Result<Vec<(i64, i64, i64)>, ApiError> {
     let DispatchParams {
         consign_code,
@@ -340,7 +343,7 @@ async fn dispatch_vehicles_tx_with(
                 alloc.vehicle_id
             )));
         }
-        if !seen.insert(alloc.vehicle_id) {
+        if !allow_repeat_vehicle && !seen.insert(alloc.vehicle_id) {
             return Err(ApiError::BadRequest(format!(
                 "车辆{} 重复分配，同一车辆只能派一次",
                 alloc.vehicle_id
@@ -348,8 +351,9 @@ async fn dispatch_vehicles_tx_with(
         }
         // TOCTOU 复查（事务内）：service 层 check_vehicle_in_use 在事务外，
         // 并发派车同车辆可能双派——事务内同款明细链复查
-        // （conveyance→sales→deta.fk_deal→fk_list=运单；CSALE fk_previous=委托不含运单）
-        let in_transit: bool = sqlx::query_scalar(
+        // （conveyance→sales→deta.fk_deal→fk_list=运单；CSALE fk_previous=委托不含运单）。
+        // 门户短驳同车多趟：同委托下的在途运单不再阻断（跨委托仍阻断）。
+        let in_transit_sql = if allow_repeat_vehicle {
             r#"SELECT EXISTS (
                        SELECT 1 FROM "isahl"."zc_id_prod-traffic_rr_conveyance" c
                        JOIN "isahl"."zc_id_prod-freight_road-sales" p
@@ -360,13 +364,30 @@ async fn dispatch_vehicles_tx_with(
                          ON w.id = d.fk_list AND w.deleted_at IS NULL
                        JOIN "isahl"."zc_id_lifecycle_r_primary-status" ls
                          ON ls.ref_left = w.id AND ls.deleted_at IS NULL
-                       JOIN "isahl"."zc_id_stus-trade" s ON s.id = ls.ref_right
+                       JOIN "isahl"."zc_id_stus-trade" s ON s.id = ls.ref_right AND s.deleted_at IS NULL
                        WHERE c.ref_right = $1 AND c.deleted_at IS NULL
-                         AND s.code IN ('ST-DISPATCHED','ST-ACCIDENT'))"#,
-        )
-        .bind(alloc.vehicle_id)
-        .fetch_one(&mut **tx)
-        .await?;
+                         AND p.fk_previous IS DISTINCT FROM $2
+                         AND s.code IN ('ST-PENDING_LOAD','ST-DISPATCHED','ST-ACCIDENT'))"#
+        } else {
+            r#"SELECT EXISTS (
+                       SELECT 1 FROM "isahl"."zc_id_prod-traffic_rr_conveyance" c
+                       JOIN "isahl"."zc_id_prod-freight_road-sales" p
+                         ON p.id = c.ref_left AND p.deleted_at IS NULL
+                       JOIN "isahl"."zc_id_deta-trade_order" d
+                         ON d.fk_deal = p.id AND d.deleted_at IS NULL
+                       JOIN "isahl"."zc_id_orde-land" w
+                         ON w.id = d.fk_list AND w.deleted_at IS NULL
+                       JOIN "isahl"."zc_id_lifecycle_r_primary-status" ls
+                         ON ls.ref_left = w.id AND ls.deleted_at IS NULL
+                       JOIN "isahl"."zc_id_stus-trade" s ON s.id = ls.ref_right AND s.deleted_at IS NULL
+                       WHERE c.ref_right = $1 AND c.deleted_at IS NULL
+                         AND s.code IN ('ST-PENDING_LOAD','ST-DISPATCHED','ST-ACCIDENT'))"#
+        };
+        let mut in_transit_q = sqlx::query_scalar::<_, bool>(in_transit_sql).bind(alloc.vehicle_id);
+        if allow_repeat_vehicle {
+            in_transit_q = in_transit_q.bind(consignment_id);
+        }
+        let in_transit: bool = in_transit_q.fetch_one(&mut **tx).await?;
         if in_transit {
             return Err(ApiError::BadRequest(format!(
                 "车辆{} 已被分配（在途运单），无法重复派车",
@@ -377,12 +398,16 @@ async fn dispatch_vehicles_tx_with(
         // （zc_id_stor-ctn-vehicle.qk_w_capacity）——承运商申报的容量不作为拒绝依据。
         total_alloc += alloc.allocated_weight;
     }
-    if let Some(cw) = consignment_weight {
-        if cw > Decimal::ZERO && total_alloc > cw {
-            return Err(ApiError::BadRequest(format!(
-                "分配总重量{}吨超出委托整单重量{}吨",
-                total_alloc, cw
-            )));
+    // 门户来源不设上限（用户裁决 2026-10-13，与下方 reservation 断言同款开关）：
+    // 「分配总重量 ≤ 委托整单重量」不再作为**门户**来源的拒绝依据；非门户路径保留该底线。
+    if enforce_reservation_limit {
+        if let Some(cw) = consignment_weight {
+            if cw > Decimal::ZERO && total_alloc > cw {
+                return Err(ApiError::BadRequest(format!(
+                    "分配总重量{}吨超出委托整单重量{}吨",
+                    total_alloc, cw
+                )));
+            }
         }
     }
     // ── Step 0e-1: reservation 断言（只读，批次间记账）──
@@ -562,14 +587,52 @@ async fn dispatch_vehicles_tx_with(
     for alloc in allocations {
         let vehicle_id = alloc.vehicle_id;
         let weight = alloc.allocated_weight;
+        // 门户短驳同车多趟：每趟分配合法唯一标识（运单号 + 全族派生 code 逐趟唯一），
+        // 避免同委托同车多行走同一 code 撞唯一约束或串写追踪/事件行。
+        let trip_uid: Option<i64> = if allow_repeat_vehicle {
+            Some(
+                sqlx::query_scalar("SELECT isahl.gen_next_zuid()")
+                    .fetch_one(&mut **tx)
+                    .await?,
+            )
+        } else {
+            None
+        };
+        // 批注（用户指示）：运单号改 WB-{时间}-{车辆ZUID后6位}（原 WB-{委托号}-{车辆ZUID}
+        // 过长）——时间=派车创建时刻（+08，yyyyMMddHHmmss），车辆取 ZUID 后 6 位（字符串截取保前导 0）。
+        // 门户同车多趟追加唯一趟次标识（避免同秒/同车撞码）。
+        let vid_suffix = vehicle_id.to_string();
+        let vid_suffix = &vid_suffix[vid_suffix.len().saturating_sub(6)..];
+        let waybill_code = match trip_uid {
+            Some(uid) => format!(
+                "WB-{}-{}-{:x}",
+                chrono::Utc::now()
+                    .with_timezone(&chrono::FixedOffset::east_opt(8 * 3600).expect("+08"))
+                    .format("%Y%m%d%H%M%S"),
+                vid_suffix,
+                uid
+            ),
+            None => format!(
+                "WB-{}-{}",
+                chrono::Utc::now()
+                    .with_timezone(&chrono::FixedOffset::east_opt(8 * 3600).expect("+08"))
+                    .format("%Y%m%d%H%M%S"),
+                vid_suffix
+            ),
+        };
+        let trip_entity = if allow_repeat_vehicle {
+            format!("{}-{}-{}", consign_code, vehicle_id, waybill_code)
+        } else {
+            format!("{}-{}", consign_code, vehicle_id)
+        };
 
         // ── Step 0f: 每车独立重量标量（qk_w_qty 引用目标，scal-weight）──
         let weight_scale_id: i64 = sqlx::query_scalar(
             r#"INSERT INTO "isahl"."zc_id_scal-weight" (id, code, notice, mark, created_by_id)
-                   VALUES (isahl.gen_next_uid(432), $1, $2, $3, $4)
+                   VALUES (isahl.gen_next_uid(572), $1, $2, $3, $4)
                    RETURNING id"#,
         )
-        .bind(format!("WT-{}-{}", consign_code, vehicle_id))
+        .bind(format!("WT-{}", trip_entity))
         .bind(format!("{}吨", weight))
         .bind(weight)
         .bind(user_id)
@@ -580,10 +643,10 @@ async fn dispatch_vehicles_tx_with(
         // meta_fields 权威：deta-trade_order.qty → zc_id_scal-common
         let qty_scale_id: i64 = sqlx::query_scalar(
             r#"INSERT INTO "isahl"."zc_id_scal-common" (id, code, notice, mark, created_by_id)
-                   VALUES (isahl.gen_next_uid(419), $1, $2, $3, $4)
+                   VALUES (isahl.gen_next_uid(554), $1, $2, $3, $4)
                    RETURNING id"#,
         )
-        .bind(format!("QTY-{}-{}", consign_code, vehicle_id))
+        .bind(format!("QTY-{}", trip_entity))
         .bind(format!("{}吨", weight))
         .bind(weight)
         .bind(user_id)
@@ -616,17 +679,6 @@ async fn dispatch_vehicles_tx_with(
             pur_carrier = carrier;
         }
 
-        // 批注（用户指示）：运单号改 WB-{时间}-{车辆ZUID后6位}（原 WB-{委托号}-{车辆ZUID}
-        // 过长）——时间=派车创建时刻（+08，yyyyMMddHHmmss），车辆取 ZUID 后 6 位（字符串截取保前导 0）
-        let vid_suffix = vehicle_id.to_string();
-        let vid_suffix = &vid_suffix[vid_suffix.len().saturating_sub(6)..];
-        let waybill_code = format!(
-            "WB-{}-{}",
-            chrono::Utc::now()
-                .with_timezone(&chrono::FixedOffset::east_opt(8 * 3600).expect("+08"))
-                .format("%Y%m%d%H%M%S"),
-            vid_suffix
-        );
         // CSALE：C 对 B 的销售实例（运单明细 fk_deal 目标；conveyance 照旧挂此产品；
         // comments 携带 traffic_line_id（补充契约：读径经 comments::json 解析线路））
         // 单价标量（G3）：成交单价 = 分摊金额/本车重量（与 wb_unit_price 同源，先建标量供 qk_price 引用）
@@ -635,11 +687,11 @@ async fn dispatch_vehicles_tx_with(
                 let unit_price = (money / ton).round_dp(2);
                 Some(
                         sqlx::query_scalar(
-                            r#"INSERT INTO "isahl"."zc_id_scal-price" (id, code, notice, mark, created_by_id)
-                               VALUES (isahl.gen_next_uid(428), $1, $2, $3, $4)
+                            r#"INSERT INTO "isahl"."zc_id_scal-price" (id, code, notice, mark, precision_, created_by_id)
+                               VALUES (isahl.gen_next_uid(568), $1, $2, $3, 2, $4)
                                RETURNING id"#,
                         )
-                        .bind(format!("PRC-CSALE-{}-{}", consign_code, vehicle_id))
+                        .bind(format!("PRC-CSALE-{}", trip_entity))
                         .bind(format!("运单{} 成交单价", waybill_code))
                         .bind(unit_price)
                                                 .bind(user_id)
@@ -693,7 +745,7 @@ async fn dispatch_vehicles_tx_with(
                 sqlx::query(
                     r#"INSERT INTO "isahl"."zc_id_prod-transport_rr_stop"
                            (id, code, ref_left, ref_right, ck_category, created_by_id)
-                           SELECT isahl.gen_next_uid(288), $1, $2, s.ref_right, s.ck_category, $5
+                           SELECT isahl.gen_next_uid(364), $1, $2, s.ref_right, s.ck_category, $5
                            FROM "isahl"."zc_id_prod-transport_rr_stop" s
                            JOIN "isahl"."zc_id_cate-traffic" ct ON ct.id = s.ck_category
                            WHERE s.ref_left = $3 AND s.deleted_at IS NULL AND ct.code = $4
@@ -748,7 +800,7 @@ async fn dispatch_vehicles_tx_with(
                            $6, $7, $8, $9, $10, $11)
                    RETURNING id"#,
         )
-        .bind(format!("DSP-{}-{}", consign_code, vehicle_id))
+        .bind(format!("DSP-{}", trip_entity))
         .bind(format!("公路运输履约 车辆{}", vehicle_id))
         .bind(consignment_id)
         .bind(operator_org)
@@ -768,10 +820,10 @@ async fn dispatch_vehicles_tx_with(
             Some(
                     sqlx::query_scalar(
                         r#"INSERT INTO "isahl"."zc_id_scal-price" (id, code, notice, mark, created_by_id)
-                           VALUES (isahl.gen_next_uid(428), $1, $2, $3, $4)
+                           VALUES (isahl.gen_next_uid(568), $1, $2, $3, $4)
                            RETURNING id"#,
                     )
-                    .bind(format!("PRC-PUR-{}-{}", consign_code, vehicle_id))
+                    .bind(format!("PRC-PUR-{}", trip_entity))
                     .bind(format!("运单{} 采购单价", waybill_code))
                     .bind(pp)
                                         .bind(user_id)
@@ -833,12 +885,12 @@ async fn dispatch_vehicles_tx_with(
                 // 表达式索引，ON CONFLICT (ref_left, ref_right) 无匹配唯一约束（运行时必报错）
                 r#"INSERT INTO "isahl"."zc_id_order_rr_contract"
                        (id, code, notice, ref_left, ref_right, created_by_id)
-                       SELECT isahl.gen_next_uid(470), $1, $2, $3, $4, $5
+                       SELECT isahl.gen_next_uid(616), $1, $2, $3, $4, $5
                        WHERE NOT EXISTS (
                          SELECT 1 FROM "isahl"."zc_id_order_rr_contract"
                          WHERE ref_left = $3 AND ref_right = $4 AND deleted_at IS NULL)"#,
             )
-            .bind(format!("ORC-{}-{}", consign_code, vehicle_id))
+            .bind(format!("ORC-{}", trip_entity))
             .bind(format!("运单{} 采购合同挂接", waybill_code))
             .bind(consignment_id)
             .bind(ct_id)
@@ -853,10 +905,10 @@ async fn dispatch_vehicles_tx_with(
         let row: (i64,) = sqlx::query_as(
             r#"INSERT INTO "isahl"."zc_id_prod-traffic_rr_conveyance"
                    (id, code, ref_left, ref_right, comments)
-                   VALUES (isahl.gen_next_uid(287), $1, $2, $3, '派车: 车辆已分配')
+                   VALUES (isahl.gen_next_uid(362), $1, $2, $3, '派车: 车辆已分配')
                    RETURNING id"#,
         )
-        .bind(format!("CNV-{}-{}", consign_code, vehicle_id))
+        .bind(format!("CNV-{}", trip_entity))
         .bind(product_id)
         .bind(vehicle_id)
         .fetch_one(&mut **tx)
@@ -869,11 +921,11 @@ async fn dispatch_vehicles_tx_with(
                 let share = (money * weight / ton).round_dp(2);
                 Some(
                         sqlx::query_scalar(
-                            r#"INSERT INTO "isahl"."zc_id_scal-amount" (id, code, notice, mark, created_by_id)
-                               VALUES (isahl.gen_next_uid(416), $1, $2, $3, $4)
+                            r#"INSERT INTO "isahl"."zc_id_scal-amount" (id, code, notice, mark, precision_, created_by_id)
+                               VALUES (isahl.gen_next_uid(551), $1, $2, $3, 2, $4)
                                RETURNING id"#,
                         )
-                        .bind(format!("AMT-WB-{}-{}", consign_code, vehicle_id))
+                        .bind(format!("AMT-WB-{}", trip_entity))
                         .bind(format!("运单{} 该车运费", waybill_code))
                         .bind(share)
                                                 .bind(user_id)
@@ -1007,11 +1059,11 @@ async fn dispatch_vehicles_tx_with(
                 .round_dp(2);
                 Some(
                         sqlx::query_scalar(
-                            r#"INSERT INTO "isahl"."zc_id_scal-price" (id, code, notice, mark, created_by_id)
-                               VALUES (isahl.gen_next_uid(428), $1, $2, $3, $4)
+                            r#"INSERT INTO "isahl"."zc_id_scal-price" (id, code, notice, mark, precision_, created_by_id)
+                               VALUES (isahl.gen_next_uid(568), $1, $2, $3, 2, $4)
                                RETURNING id"#,
                         )
-                        .bind(format!("PRC-WB-{}-{}", consign_code, vehicle_id))
+                        .bind(format!("PRC-WB-{}", trip_entity))
                         .bind(format!("运单{} 单价", waybill_code))
                         .bind(unit_price)
                                                 .bind(user_id)
@@ -1051,7 +1103,7 @@ async fn dispatch_vehicles_tx_with(
                            -- remove-comments-json-embedding 降级（D1）：明细 comments 直接存货描纯文本
                            $2::text, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17)"#,
             )
-            .bind(format!("DET-{}-{}", consign_code, vehicle_id))
+            .bind(format!("DET-{}", trip_entity))
             // 缺口修复：明细写货描（改派页/结算读源）+ qk_qty=本车装载量标量
             .bind(&consign_cargo)
             .bind(qty_scale_id)
@@ -1072,25 +1124,25 @@ async fn dispatch_vehicles_tx_with(
             .execute(&mut **tx)
             .await?;
 
-        // 设置运单生命周期状态为 ST-DISPATCHED（使用既有 upsert 模式）——
+        // 设置运单生命周期状态为 ST-PENDING_LOAD（待装车；缺该字典行时回落 ST-DISPATCHED）——
         // N1：派车即已派车，运单状态直接落到 ST-DISPATCHED（与委托 lifecycle 同码，
         // 读侧结算/应收统一按 stus-trade 码集读取），不再停在 ST-ACCEPTED。
         sqlx::query(
                 r#"WITH upsert AS (
                     INSERT INTO "isahl"."zc_id_lifecycle_r_primary-status" (ref_left, ref_right, id, code)
-                    SELECT $1, s.id, isahl.gen_next_uid(686), $2
-                    FROM (SELECT id FROM "isahl"."zc_id_stus-trade" WHERE code = 'ST-DISPATCHED' ORDER BY id LIMIT 1) s
+                    SELECT $1, s.id, isahl.gen_next_uid(317), $2
+                    FROM (SELECT id FROM "isahl"."zc_id_stus-trade" WHERE code IN ('ST-PENDING_LOAD','ST-DISPATCHED') AND deleted_at IS NULL ORDER BY CASE WHEN code = 'ST-PENDING_LOAD' THEN 0 ELSE 1 END, id LIMIT 1) s
                     WHERE NOT EXISTS (
                         SELECT 1 FROM "isahl"."zc_id_lifecycle_r_primary-status" WHERE ref_left = $1
                     )
                 )
                 UPDATE "isahl"."zc_id_lifecycle_r_primary-status"
-                SET ref_right = (SELECT id FROM "isahl"."zc_id_stus-trade" WHERE code = 'ST-DISPATCHED' ORDER BY id LIMIT 1),
+                SET ref_right = (SELECT id FROM "isahl"."zc_id_stus-trade" WHERE code IN ('ST-PENDING_LOAD','ST-DISPATCHED') AND deleted_at IS NULL ORDER BY CASE WHEN code = 'ST-PENDING_LOAD' THEN 0 ELSE 1 END, id LIMIT 1),
                     status_date = NOW()
                 WHERE ref_left = $1"#,
             )
             .bind(wb_id)
-            .bind(format!("LS-WB-{}-{}", consign_code, vehicle_id))
+            .bind(format!("LS-WB-{}", trip_entity))
             .execute(&mut **tx)
             .await?;
 
@@ -1101,7 +1153,7 @@ async fn dispatch_vehicles_tx_with(
 
         // ── Step 5b: 派车转换 tsp 凭证（设计契约 §2.4/D8，T7b：dispatch_deduction comments-JSON 退役）──
         // 制造范例在途 → 制造实例在途（源池 STO-TRANSIT qk_outgo / 目标池 STO-TRANSIT qk_income）
-        let ts = format!("TSP-DSP-{}-{}", consign_code, vehicle_id);
+        let ts = format!("TSP-DSP-{}", trip_entity);
         // 交易对象列（凭证族「物/货」列）运行期探测——两条 tsp 写入同取该列名：新模型
         // `fk_payload`，旧模型回落 `fk_production`（`_test` 库尚未同步新模型，硬编码会报列不存在）。
         let title_col = trigger_registry::stock_materialization::voucher_title_column(&mut **tx)
@@ -1110,7 +1162,7 @@ async fn dispatch_vehicles_tx_with(
 
         // ── Step 5b-0: 批次凭证对账（批注 #4：门户新建运单 `DISPATCH_FAILED: 约束违反: 重复键
         // 违反唯一约束 "uq_zc_id_stat-tsp-voucher_code_active"`）──
-        // 批次 code 确定性 = `TSP-DSP-{委托}-{车辆}-{OUT|IN}`（wz-fleet-capacity 规约：禁时间戳）
+        // 批次 code = `TSP-DSP-{委托}-{车辆}-{OUT|IN}`（平台确定性；门户短驳多趟在车辆后追加运单 code，逐趟唯一）
         // ⇒ 该键上至多一条**活跃**行（部分唯一索引，谓词 `deleted_at IS NULL`）。改派（原地换车）
         // 只软删被换下的**运具桥**行、不冲销该车批次凭证 ⇒ 该车被释放回可选集而凭证仍活跃；
         // 它再次入选派车时本批 code 与活跃行同键 ⇒ 23505 整批失败。
@@ -1253,9 +1305,9 @@ async fn dispatch_vehicles_tx_with(
         sqlx::query(
             r#"INSERT INTO "isahl"."zc_id_prod-payload_rr_stor-container"
                    (id, code, notice, comments, ref_left, ref_right, qk_qty, created_by_id)
-                   VALUES (isahl.gen_next_uid(517), $1, $2, $3, $4, $5, $6, $7)"#,
+                   VALUES (isahl.gen_next_uid(498), $1, $2, $3, $4, $5, $6, $7)"#,
         )
-        .bind(format!("FULFILL-INST-{}-{}", consign_code, vehicle_id))
+        .bind(format!("FULFILL-INST-{}", trip_entity))
         .bind(format!("履约出库 {}吨", weight))
         // remove-comments-json-embedding 降级（D1）：comments 仅人类可读摘要
         .bind(format!("履约实例 车辆{} 装载{}吨", vehicle_id, weight))
@@ -1395,9 +1447,11 @@ async fn dispatch_vehicles_tx_with(
             }
         };
         sqlx::query(
-            r#"INSERT INTO "isahl"."zc_id_event_rr_matter"
+            // INSERT MUST 落叶表（§8.5）：语义 = 「事件关联的独立物项」⇒
+            // zc_id_event_rr_ind-matter（表码 617 = 该叶 id 默认值）；幂等检查读父表（继承覆盖子叶）
+            r#"INSERT INTO "isahl"."zc_id_event_rr_ind-matter"
                    (id, ref_left, ref_right, created_by_id)
-               SELECT isahl.gen_next_uid(333), $1, $2, $3
+               SELECT isahl.gen_next_uid(610), $1, $2, $3
                WHERE NOT EXISTS (SELECT 1 FROM "isahl"."zc_id_event_rr_matter" b
                                   WHERE b.ref_left = $1 AND b.ref_right = $2 AND b.deleted_at IS NULL)"#,
         )
@@ -1439,7 +1493,7 @@ async fn dispatch_vehicles_tx_with(
                 Some(
                         sqlx::query_scalar(
                             r#"INSERT INTO "isahl"."zc_id_scal-price" (id, code, notice, mark, created_by_id)
-                               VALUES (isahl.gen_next_uid(428), $1, $2, $3, $4)
+                               VALUES (isahl.gen_next_uid(568), $1, $2, $3, $4)
                                RETURNING id"#,
                         )
                         .bind(format!("PRC-PUR-{}", consign_code))
@@ -1509,7 +1563,7 @@ async fn dispatch_vehicles_tx_with(
             // NOT EXISTS 幂等守卫——同上：表达式唯一索引与 ON CONFLICT (ref_left, ref_right) 不匹配
             r#"INSERT INTO "isahl"."zc_id_order_rr_contract"
                    (id, code, notice, ref_left, ref_right, created_by_id)
-                   SELECT isahl.gen_next_uid(470), $1, $2, $3, $4, $5
+                   SELECT isahl.gen_next_uid(616), $1, $2, $3, $4, $5
                    WHERE NOT EXISTS (
                      SELECT 1 FROM "isahl"."zc_id_order_rr_contract"
                      WHERE ref_left = $3 AND ref_right = $4 AND deleted_at IS NULL)"#,
@@ -1582,14 +1636,14 @@ async fn dispatch_vehicles_tx_with(
     sqlx::query(
             r#"WITH upsert AS (
                 INSERT INTO "isahl"."zc_id_lifecycle_r_primary-status" (ref_left, ref_right, id, code)
-                SELECT $1, s.id, isahl.gen_next_uid(686), $2
-                FROM (SELECT id FROM "isahl"."zc_id_stus-trade" WHERE code = $2 ORDER BY id LIMIT 1) s
+                SELECT $1, s.id, isahl.gen_next_uid(317), $2
+                FROM (SELECT id FROM "isahl"."zc_id_stus-trade" WHERE code = $2 AND deleted_at IS NULL ORDER BY id LIMIT 1) s
                 WHERE NOT EXISTS (
                     SELECT 1 FROM "isahl"."zc_id_lifecycle_r_primary-status" WHERE ref_left = $1
                 )
             )
             UPDATE "isahl"."zc_id_lifecycle_r_primary-status"
-            SET ref_right = (SELECT id FROM "isahl"."zc_id_stus-trade" WHERE code = $2 ORDER BY id LIMIT 1),
+            SET ref_right = (SELECT id FROM "isahl"."zc_id_stus-trade" WHERE code = $2 AND deleted_at IS NULL ORDER BY id LIMIT 1),
                 status_date = NOW()
             WHERE ref_left = $1"#,
         )

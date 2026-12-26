@@ -6,9 +6,10 @@
 
 use async_trait::async_trait;
 use common::data::{ListQuery, PaginatedResponse};
+use common::sql_dispatch::{fragments_join, DynamicSql, SqlFragment, SqlPart, StaticSql};
 use common::AliothError as ApiError;
 use crud::repository::AliothRepository;
-use sqlx::{AssertSqlSafe, PgPool};
+use sqlx::PgPool;
 
 use crate::models::{CreateFenceRequest, Fence, UpdateFenceRequest};
 
@@ -43,7 +44,7 @@ impl FenceRepository {
         }
         let id: i64 = sqlx::query_scalar(
             r#"INSERT INTO "isahl"."zc_id_scal-distance" (id, mark, notice, created_by_id)
-               VALUES (isahl.gen_next_uid(423), $1, $2, $3) RETURNING id"#,
+               VALUES (isahl.gen_next_uid(559), $1, $2, $3) RETURNING id"#,
         )
         .bind(radius)
         .bind(format!("围栏半径 {radius}"))
@@ -202,66 +203,91 @@ impl FenceRepository {
         };
         let radius_is_some = radius_to_set.is_some();
 
-        let mut sets = Vec::new();
-        let mut idx: usize = 0;
+        let mut segments: Vec<SqlFragment> = Vec::new();
+        let mut idx: i64 = 0;
 
         if req.notice.is_some() {
             idx += 1;
-            sets.push(format!("notice = ${}", idx));
+            segments.push(SqlFragment::of(
+                &DynamicSql::build("notice = ${}", &[SqlPart::Number(idx)])
+                    .map_err(|e| ApiError::Internal(e.to_string()))?,
+            ));
         }
         if req.code.is_some() {
             idx += 1;
-            sets.push(format!("code = ${}", idx));
+            segments.push(SqlFragment::of(
+                &DynamicSql::build("code = ${}", &[SqlPart::Number(idx)])
+                    .map_err(|e| ApiError::Internal(e.to_string()))?,
+            ));
         }
         let comments_to_set: Option<&str> = req.comments.as_deref();
         if comments_to_set.is_some() {
             idx += 1;
-            sets.push(format!("comments = ${}", idx));
+            segments.push(SqlFragment::of(
+                &DynamicSql::build("comments = ${}", &[SqlPart::Number(idx)])
+                    .map_err(|e| ApiError::Internal(e.to_string()))?,
+            ));
         }
         if centre_lnglat.is_some() {
             idx += 1;
-            sets.push(format!(
-                "circle = postgis.ST_SetSRID(postgis.ST_MakePoint(${}, ${}), 4326)",
-                idx,
-                idx + 1
+            segments.push(SqlFragment::of(
+                &DynamicSql::build(
+                    "circle = postgis.ST_SetSRID(postgis.ST_MakePoint(${}, ${}), 4326)",
+                    &[SqlPart::Number(idx), SqlPart::Number(idx + 1)],
+                )
+                .map_err(|e| ApiError::Internal(e.to_string()))?,
             ));
             idx += 1;
         }
         if req.sk_unit.is_some() || req.coord_sys.is_some() {
             idx += 1;
-            sets.push(format!("sk_unit = ${}", idx));
+            segments.push(SqlFragment::of(
+                &DynamicSql::build("sk_unit = ${}", &[SqlPart::Number(idx)])
+                    .map_err(|e| ApiError::Internal(e.to_string()))?,
+            ));
         }
         if radius_is_some {
             idx += 1;
-            sets.push(format!("qk_radius = ${}", idx));
+            segments.push(SqlFragment::of(
+                &DynamicSql::build("qk_radius = ${}", &[SqlPart::Number(idx)])
+                    .map_err(|e| ApiError::Internal(e.to_string()))?,
+            ));
         }
         if req.t_color_.is_some() {
             idx += 1;
-            sets.push(format!("t_color_ = ${}", idx));
+            segments.push(SqlFragment::of(
+                &DynamicSql::build("t_color_ = ${}", &[SqlPart::Number(idx)])
+                    .map_err(|e| ApiError::Internal(e.to_string()))?,
+            ));
         }
 
-        if sets.is_empty() {
+        if segments.is_empty() {
             return self.get(id).await;
         }
 
-        sets.push("updated_at = NOW()".into());
-        idx += 1;
-        sets.push(format!("updated_by_id = ${}", idx));
-        let id_param = idx + 1;
+        // 变长拼接为单个受控 SET 片段（circle 列含双占位符，非 `col = $n` 均匀形，故不用 fragment_join2）
+        let sets =
+            fragments_join(", ", &segments).map_err(|e| ApiError::Internal(e.to_string()))?;
+        let updated_by_param = idx + 1;
+        let id_param = idx + 2;
 
         // qk_radius 输出与 create/list/get 对齐：mark 直出（km），非行 id——读回断裂修复契约统一
-        let sql = format!(
-            r#"UPDATE "isahl"."zc_id_geog-circle" SET {} WHERE id = ${} AND deleted_at IS NULL
+        let sql = DynamicSql::build(
+            r#"UPDATE "isahl"."zc_id_geog-circle" SET {}, updated_at = NOW(), updated_by_id = ${} WHERE id = ${} AND deleted_at IS NULL
                RETURNING id, notice, code, comments, NULL::jsonb AS circle, 'circle' AS fence_type,
                          postgis.ST_AsGeoJSON(circle)::jsonb AS geometry, sk_unit,
                          (SELECT sd.mark::bigint FROM "isahl"."zc_id_scal-distance" sd
                           WHERE sd.id = "isahl"."zc_id_geog-circle".qk_radius AND sd.deleted_at IS NULL) AS qk_radius,
                          t_color_, created_at, updated_at, deleted_at"#,
-            sets.join(", "),
-            id_param
-        );
+            &[
+                SqlPart::Fragment(sets),
+                SqlPart::Number(updated_by_param),
+                SqlPart::Number(id_param),
+            ],
+        )
+        .map_err(|e| ApiError::Internal(e.to_string()))?;
 
-        let mut q = sqlx::query_as::<_, Fence>(AssertSqlSafe(sql.as_str()));
+        let mut q = sqlx::query_as::<_, Fence>(sql.sql_safe());
         if let Some(v) = &req.notice {
             q = q.bind(v);
         }
@@ -477,11 +503,13 @@ impl AliothRepository<Fence, CreateFenceRequest, UpdateFenceRequest, ApiError> f
         .fetch_one(&self.pool)
         .await
         .map_err(ApiError::from)?;
-        let sql = format!(
-            "SELECT * FROM ({FENCE_UNION_SELECT}) u \
-             ORDER BY created_at DESC, id DESC LIMIT $1 OFFSET $2"
-        );
-        let items: Vec<Fence> = sqlx::query_as::<_, Fence>(AssertSqlSafe(sql.as_str()))
+        let sql = DynamicSql::build(
+            "SELECT * FROM ({}) u \
+             ORDER BY created_at DESC, id DESC LIMIT $1 OFFSET $2",
+            &[SqlPart::Static(StaticSql::new(FENCE_UNION_SELECT))],
+        )
+        .map_err(|e| ApiError::Internal(e.to_string()))?;
+        let items: Vec<Fence> = sqlx::query_as::<_, Fence>(sql.sql_safe())
             .bind(query.page_size)
             .bind(query.offset())
             .fetch_all(&self.pool)
@@ -496,8 +524,12 @@ impl AliothRepository<Fence, CreateFenceRequest, UpdateFenceRequest, ApiError> f
     }
     async fn get(&self, id: i64) -> Result<Option<Fence>, ApiError> {
         // 跨叶表按 id 取行（类型由 UNION 分支字面量回标）
-        let sql = format!("SELECT * FROM ({FENCE_UNION_SELECT}) u WHERE u.id = $1");
-        sqlx::query_as::<_, Fence>(AssertSqlSafe(sql.as_str()))
+        let sql = DynamicSql::build(
+            "SELECT * FROM ({}) u WHERE u.id = $1",
+            &[SqlPart::Static(StaticSql::new(FENCE_UNION_SELECT))],
+        )
+        .map_err(|e| ApiError::Internal(e.to_string()))?;
+        sqlx::query_as::<_, Fence>(sql.sql_safe())
             .bind(id)
             .fetch_optional(&self.pool)
             .await
@@ -553,18 +585,37 @@ impl AliothRepository<Fence, CreateFenceRequest, UpdateFenceRequest, ApiError> f
             FenceKind::Polygon => fence_delete_sql!("zc_id_geog-polygon"),
         };
         let mut tx = self.pool.begin().await.map_err(ApiError::from)?;
-        // 逻辑触发器（引用清除归 Rust，DB 无触发器）：地点 qk_fence 指向被删围栏时置空——
+        // 逻辑触发器（引用清除归 Rust，DB 无触发器）：地点叶表 qk_geofence 指向被删围栏时置空——
         // 经继承根 zc_id_place 覆盖全部地点叶表（fk_index 反向声明两条：根级
         // zc_id_geometry → zc_id_place.fence 与叶级 zc_id_geog-polygon → stor-place 族，
         // 根更新一并覆盖），语义同框架 SetNull 级联（schema_repository::set_null_fk）。
-        sqlx::query(
-            r#"UPDATE isahl."zc_id_place" SET qk_fence = NULL, updated_at = NOW()
-                   WHERE qk_fence = $1 AND deleted_at IS NULL"#,
-        )
-        .bind(id)
-        .execute(&mut *tx)
-        .await
-        .map_err(ApiError::from)?;
+        // v10.1.1：围栏列只存在于地点叶表（qk_geofence）；基础表 zc_id_place 无此列。
+        // id 为服务端 i64，非用户输入；多表清零用 raw_sql 一次执行。
+        let leaf_tables = [
+            "zc_id_stor-plc-airport",
+            "zc_id_stor-plc-area",
+            "zc_id_stor-plc-bin",
+            "zc_id_stor-plc-division",
+            "zc_id_stor-plc-dock",
+            "zc_id_stor-plc-garage",
+            "zc_id_stor-plc-platform",
+            "zc_id_stor-plc-shipping_port",
+            "zc_id_stor-plc-shop",
+            "zc_id_stor-plc-stop",
+            "zc_id_stor-plc-terminal",
+            "zc_id_stor-plc-warehouse",
+            "zc_id_stor-plc-yard",
+        ];
+        let mut clear_sql = String::new();
+        for table in leaf_tables {
+            clear_sql.push_str(&format!(
+                "UPDATE isahl.\"{table}\" SET qk_geofence = NULL, updated_at = NOW() WHERE qk_geofence = {id} AND deleted_at IS NULL;\n"
+            ));
+        }
+        sqlx::raw_sql(sqlx::AssertSqlSafe(clear_sql))
+            .execute(&mut *tx)
+            .await
+            .map_err(ApiError::from)?;
         let rows = sqlx::query(sql)
             .bind(user_id)
             .bind(id)

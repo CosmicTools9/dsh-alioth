@@ -97,7 +97,7 @@ JSON.parse(responseText, (_key, value) => {
 
 #### 3. 前端义务（必须遵守）
 
-- **所有涉及 `id`、`zuid`、主键、外键的变量/属性，类型声明必须为 `string | number`**（门禁：`scripts/check/check-id-json-precision.ts`）
+- **所有涉及 `id`、`zuid`、主键、外键的变量/属性，类型声明必须为 `string`**（门禁：`scripts/check/check-id-json-precision.ts`）
 - 行内编辑的 `editingRowId`、选中项 `selectedId`、路由参数中的 ID，全部按字符串处理
 - 比较 ID 相等时，统一使用 `String(a) === String(b)`（门禁：`scripts/check/check-id-json-precision.ts`）
 - API 请求中的路径参数直接传入字符串，禁止先转 `Number` 再传
@@ -105,8 +105,8 @@ JSON.parse(responseText, (_key, value) => {
 ### 正确模式
 
 ```tsx
-// 类型声明兼容字符串
-const [editingRowId, setEditingRowId] = React.useState<string | number | null>(null);
+// 类型声明只接受字符串
+const [editingRowId, setEditingRowId] = React.useState<string | null>(null);
 
 // ID 比较时统一转字符串
 const isSameRow = String(row.id) === String(editingRowId);
@@ -175,7 +175,7 @@ const displayValue = record._refs?.currency?.notice ?? '-';
 | `fk_country`  | `country`   | `Option<i64>`              | 去掉 `fk_` 前缀                                  |
 | `ck_category` | `category`  | `Option<i64>`              | 去掉 `ck_` 前缀                                  |
 | `sk_unit`     | `unit`      | `Option<i64>`              | 去掉 `sk_` 前缀                                  |
-| `qk_price`    | `price`     | `Option<ScalarPriceValue>` | **结构化值对象**（详见 `DTO_DESIGN_SPEC §2.2`） |
+| `qk_price`    | `price`     | `Option<ScalarPriceValue>` | **结构化值对象**（详见 `DTO_DESIGN_SPEC §2.1`） |
 | `qk_date`     | `date`      | `Option<ScalarDateValue>`  | 结构化值对象                                     |
 | `s_notice`    | —           | —                          | **禁止**进入 DTO（标量子表内部字段）             |
 
@@ -221,7 +221,7 @@ Alioht 的 lifecycle 子表（继承自 `zc_id_lifecycle` 的表）中，**本�
 | L1 物理列  | L2 DTO 字段名 | 含义 | 说明                                                                     |
 | ---------- | ------------- | ---- | ------------------------------------------------------------------------ |
 | `notice`   | `name`        | 名称 | 主体名称，自由文本                                                       |
-| `code`     | `code`        | 编码 | 内部编码，自由文本（**是否填入决策见 `AGENTS.md` "code 字段分层规则"**） |
+| `code`     | `code` | 编码 | 内部编码，自由文本（**是否填入决策见 `DTO_DESIGN_SPEC.md` §6**） |
 | `comments` | `comments`    | 备注 | 补充说明，自由文本                                                       |
 
 **所有其他 text 字段**（含 `o_number`、`domain_`、`x_code`、`x_prefix` 等）**均不接受外部输入数据**。
@@ -262,9 +262,11 @@ Alioht 的 lifecycle 子表（继承自 `zc_id_lifecycle` 的表）中，**本�
 
 | 字段数量 | 交互方式          | 说明                   |
 | -------- | ----------------- | ---------------------- |
-| < 8      | 表格空白行内编辑  | 直接在表格行中编辑新增 |
-| 8-20     | 抽屉表单（Sheet） | 右侧滑出抽屉           |
-| > 20     | 单页表单          | 独立路由完整表单页     |
+| < 8      | 表格空白行内编辑 / `FormDialog` | 直接在表格行中编辑新增；或列表页对话框快捷录入 |
+| 8-20     | 抽屉（`StandardDrawer`/Sheet）或 Page | 详情页内辅助录入走抽屉；需深度链接/独立入口走 Page |
+| > 20     | 单页表单（Page）  | 独立路由完整表单页     |
+
+> 字段数量只是启发式；容器选择判据正本 = §9.5 三形态语义（Dialog ≤8 轻量 / Drawer 详情页内辅助 / Page 深度链接与完整录入），两节冲突时以 §9.5 为准。 |
 
 表单字段必须遵循**数据内在关系和必要性排序**，而非物理列顺序。
 
@@ -282,6 +284,10 @@ Alioht 的 lifecycle 子表（继承自 `zc_id_lifecycle` 的表）中，**本�
 ## 6. Gateway 布局架构
 
 Gateway 采用 **双重视角** 的布局系统，详见 [`GATEWAY_DESIGN_SPEC.md`](GATEWAY_DESIGN_SPEC.md) §3。
+
+> **宿主范围**：本节及 §6.1-§6.4 的 TopBar/Navigation/ModuleTabs 与品牌分工只属 Gateway Profile。OpenActivity 使用 ActivityShell + Scene Registry，DubheAgent 使用 DubheShell/工作区注册表，Android/iOS 使用原生实现；MUST NOT 把 Gateway 布局与导航强加给其他宿主。§6.5 的 `blockRedirects` 是客户端改址契约，不在 Gateway 限定范围内。跨宿主指针见 `DESIGN_HOST_SURFACES_SPEC.md` §6。
+
+执行面: scripts/check/check-design-host-surfaces.ts
 
 ### 6.1 核心布局组件
 
@@ -301,6 +307,7 @@ Gateway 采用 **双重视角** 的布局系统，详见 [`GATEWAY_DESIGN_SPEC.m
 - 返回 `{ currentApp, appModules, isAppPerspective, isLoading }`
 - 最长前缀优先匹配：`/employee` 匹配模块 `employee` → 所属应用成为 `currentApp`
 - 首页 `/` 或不匹配任何应用模块时，`isAppPerspective === false`
+- `appModules[].name` = 模块显示名，来自 `/api/apps/routes` 的 `module.json` 投影（`name` 正典 + `names` locale 映射），按当前 `useI18n().locale` 走回落链 `names[locale]` → `names[语言主段]` → `name` → id 首字母大写（唯一实现 = `Gateway/frontend/src/lib/module-display-name.ts`）；locale 切换后 ModuleTabs 与全局搜索标签 MUST 响应式更新。发布包无 Pre-Proc 树时由随包 `module-names.json` 投影提供显示名
 
 ### 6.3 AI Workspace 上下文传递
 
@@ -323,10 +330,12 @@ function ProductListPage() {
 
 - `PageContextModule` 是模块级单例，所有模块共享同一实例
 - 路由切换时自动清除旧上下文（`useProvideAIContext` 的 cleanup）
-- 字段自动裁剪：`extraContext` 超过 1000 字符截断
+- 字段自动裁剪：`extraContext` 预算 1000 字符（`currentData` 预算 500——两字段口径见 `FRONTEND_PAGE_CONTEXT_SPEC.md`；实现 = `Framework/frontend/components/src/components/ai/page-context.ts::MAX_EXTRA_CONTEXT_LENGTH`）
 - 支持 Agent 特定模板渲染（`general` / `form_filling` / `data_analysis`）
 
 ### 6.4 关键规则
+
+判据：gate `module-manifest-consistency` + `app-shell-tabs`（`scripts/pre/gates.ts` 登记）；覆盖：门禁 `scripts/check/check-visual-verify.ts`（前端改动须附原型视觉验证报告 ≥6 维）。
 
 - **应用视角下 Navigation 侧栏只显示当前 App 的模块导航（不显示应用列表）**：模块导航通过 TopBar 左侧 `ModuleTabs` 呈现；Navigation 侧栏默认只保留当前 App 的 `useModuleSidebar()` 推送的 navItems，MUST NOT 渲染其他模块的导航项或以其为分组标题。**多槽注册表**（`openspec/specs/gateway-navigation-modes` 的 `module-sidebar-slot-registry`）：`setModuleSidebarEntry(moduleId, …)` / `clearModuleSidebarEntry(moduleId)` 按 moduleId 维护模块导航槽（`ModuleLayout` embedded 态自动按 `workspaceConfig.moduleId` 写槽/清槽，卸载时精确清理该槽）；`useModuleSidebar()` 读端 = URL 激活模块槽 → 最近写入槽 → 首个槽 → 旧单槽键回退。
 - **应用视角下品牌标识只出现一次**：TopBar 已在 `logo` 槽展示应用名（`currentApp.name`），模块 Sidebar 品牌 block 已整体移除（详见 §11.11.6），禁止在两个位置同时出现品牌元素。
@@ -334,6 +343,34 @@ function ProductListPage() {
 - **FrameworkTopBar 的 `tabs` 插槽仅在应用视角下传入**，Gateway 视角下为 `undefined`
 
 > **ESM 集成契约参考**: Block → Module → App 三层的 ESM 职责边界（各层渲染什么、滚动容器归属、CSS 变量级联）定义在 `specs/block-module-app-integration/spec.md`（`openspec/specs/block-module-app-integration/spec.md`）。原型的 Module embedded 模式与生产应用视角是两条独立渲染路径，详见该 spec 的 `prototype-embedded-vs-production` 小节。
+
+### 6.5 退役块路径（`module.json#blockRedirects`）
+
+Block 改归属模块后，旧深链 MUST 经声明式重定向收敛——**MUST NOT** 在源模块留跳板页面/死代码。
+
+- **声明面**：`module.json#blockRedirects: [{ "from": "/<模块>/<块>…", "to": "/<模块>/<块>…" }]`，
+  两端均为**绝对**应用路径（kebab、≥2 段、无尾斜杠/查询/锚点）。归属 = **继承者模块**（承接该块新址的一方），
+  故源模块/源块退役后重定向仍成立。
+- **单一读取点**：`scripts/lib/ns-frontend-intake.ts::readBlockRedirects`（经 `intake().blockRedirects` 消费）；
+  路由生成与门禁 MUST NOT 各自解析 `module.json`。
+- **运行时**：`autoRoutesPlugin` 把条目生成为**独立数组** `autoModuleRedirects`（不并入 `autoModuleRoutes`——
+  空闲预取按 `moduleId` 取 `loader()`，混入无 `loader` 的条目会取错对象），并在 `getAutoRouteElements()`
+  里以静态路径路由 + `<Navigate replace>` 先于模块 splat 注入；跳转保留 `?search` 与 `#hash`。
+  条目 `moduleId` = **目标模块**，沿用 `useActiveRoutes` 的活跃模块过滤（目标不可见 ⇒ 不注入，不泄漏其存在性）。
+- **语义边界**：这是客户端永久改址（`replace`、无历史条），**不产生 HTTP 301/308 响应头**；
+  MUST NOT 为它新增服务端路由表（第二真源）。同模块**不改址**的兼容渲染仍走 `createModuleLayout#blockAliases`，两者互不替代。
+- **不变量（门禁 `module-manifest-consistency`）**：`redirect-shape`（形态）/ `redirect-self`（自指）/
+  `redirect-shadows-live`（`from` 撞活块或模块根——静态段压过 splat，真页面即不可达）/
+  `redirect-target-missing`（`to` 首段须为有前端的模块、第二段须为其活块）/ `redirect-chain`（`to` 不得是另一条的 `from`）/
+  `redirect-duplicate`（同 ns `from` 唯一）/ `redirect-live-path-unverifiable`（`from` 首段模块有前端但未声明 `blockAssembly`
+  ⇒ 活路径由 `useNavItems`/`blockAliases` 派生、门禁不可枚举 ⇒ fail-closed 拒绝）/ `redirect-declaration-typo`
+  与 `redirect-declaration-shape`（键名笔误 / 非数组 / 条目非对象——解析层会静默丢弃，故门禁 MUST 显式报）/
+  `redirect-shape-single-source`（形态正则 MUST 与 `scripts/schema/module.schema.json` 的 pattern **语义等值**——按探针集比对判定，字符串比较不算判据）。
+  自证：`bun scripts/check/check-module-manifest-consistency.ts --self-test`（含四探针负例：笔误 / 非数组 /
+  活路径不可枚举 / schema 漂移）。
+- **已知边界（人工承担，非可自动检出项）**：① 块改名 / 模块整体退役后**无人补声明**时门禁看不见（只能校验已声明条目）；
+  ② `blockAliases` 属模块前端 TS 源码，不在 manifest 声明面 ⇒ 别名与 `from` 重合须人工核对；
+  ③ `from`/`to` 第 3 段起按块内子路由放行、不判存在性；单段（模块根级）`from` 被 R7 拒绝——模块级退役改址不属本能力。
 
 ## 7. 前端 API Hooks 规范
 
@@ -368,10 +405,10 @@ export const entityHooks = createPaginatedCrudHooks<Entity, CreateEntityDTO, Upd
 ```typescript
 {
   useList: (query: ListQuery) => UseQueryResult<PaginatedResponse<Entity>>;
-  useGet: (id: string | number) => UseQueryResult<Entity>;
+  useGet: (id: string) => UseQueryResult<Entity>;
   useCreate: () => UseMutationResult<Entity, Error, CreateEntityDTO>;
-  useUpdate: (id: string | number) => UseMutationResult<Entity, Error, UpdateEntityDTO>;
-  useDelete: () => UseMutationResult<void, Error, string | number>;
+  useUpdate: (id: string) => UseMutationResult<Entity, Error, UpdateEntityDTO>;
+  useDelete: () => UseMutationResult<void, Error, string>;
 }
 ```
 
@@ -505,23 +542,24 @@ Pre-Proc/{ns}/Sources/Apps/Modules/{name}/frontend/src/locales/
 所有模块**必须**合并 `@alioth/components` 的共享字典：
 
 ````typescript
-// App.tsx
-import { componentsZhCN, componentsEn } from "@alioth/components";
+// App.tsx —— 入口唯一形态（createModuleApp；MUST NOT 手写 ModuleI18nShell 合并）
+import { createModuleApp } from "@alioth/composables";
 import zhCN from "./locales/zh-CN.json";
 import en from "./locales/en.json";
 
-const mergedZhCN = { ...componentsZhCN, ...zhCN };
-const mergedEn = { ...componentsEn, ...en };
+const App = createModuleApp({
+  dictionaries: { "zh-CN": zhCN, en },
+  layout: { moduleName: "{module}", /* … §11.11 的 layout 选项 … */ },
+});
 
-export function App(): React.ReactElement {
-  return (
-    <ModuleI18nShell zhCN={mergedZhCN} en={mergedEn}>
-      <Routes>...</Routes>
-    </ModuleI18nShell>
-  );
-}
+export default App;
+````
 
-模块自身的键优先级高于组件字典（后展开覆盖先展开）。
+基础词典（`@alioth/components` 的 `componentsZhCN` / `componentsEn`）由基座合并，模块**只传自有词典**；
+模块自身的键优先级高于组件字典（后展开覆盖先展开）。原 `ModuleI18nShell config` 的等价位置是
+`i18nConfig`（`storageKey` / `defaultLocale` / `supportedLocales`，逐字迁移）。
+
+执行面: `module-entry-single-source`
 
 ### 8.7 跨包组件库的 locale 暴露
 
@@ -601,6 +639,17 @@ import ssoEn from "@alioth/sso-frontend/locales/en";
 - [ ] 宿主 app 的 `main.tsx` / `App.tsx` 显式 import 并 merge 该包 locales
 - [ ] CI 中至少有一个端到端冒烟：宿主 app 加载被消费页面，文本应被翻译（不是原始 key）
 
+### 8.9 注册表级模块显示名（`module.json#names`）
+
+模块在 Gateway 壳层的显示名（顶栏模块 tab / 全局搜索）属于**注册表级显示名**，数据面在模块声明文件而非模块内 locale 词典：
+
+- `module.json#name`：正典缺省显示名；`module.json#names`：开放集合 locale → 显示名映射（`hasFrontend: true` 模块 SHOULD 覆盖 shell 支持的三语 `zh-CN` / `en` / `fr-FR`）。
+- 单源约束：`names["zh-CN"]` MUST 与顶层 `name` 逐字节同值（门禁 `check-module-manifest-consistency` + `check-config-json.mjs`）。
+- 消费回落链（唯一实现 = `Gateway/frontend/src/lib/module-display-name.ts`）：`names[locale]` → `names[语言主段]`（`en-US` → `en`）→ `name` → `moduleId` 首字母大写；MUST NOT 回退成裸 `id` 造成 `Git-repo` 这类英文 id 泄露。
+- 传递面：`/api/apps/routes` 每条模块条目下发 `name` 与 `names`（dev 读 `Pre-Proc/{ns}/Sources/Apps/Modules/<id>/module.json`；发布包读 `{DEPLOY_PATH}/module-names.json` 投影，由 `scripts/gen-module-names-json.ts` 生成）。
+
+执行面: scripts/check/check-module-manifest-consistency.ts scripts/check/check-config-json.mjs
+
 ---
 
 ## 9. 表单验证规范
@@ -652,11 +701,11 @@ export function EntityFormPage(): React.ReactElement {
 
 ### 9.3 FK 字段类型约定
 
-外键字段统一使用 `z.coerce.number().optional().nullable()`：
+外键字段统一使用 `z.string()`（ID 在 JSON wire 与前端模型均为 string；`ReferenceSelect` 提交字符串 ID）：
 
 ```typescript
-fk_organization: z.coerce.number().optional().nullable(),
-sk_currency: z.coerce.number().optional().nullable(),
+fk_organization: z.string().optional().nullable(),
+sk_currency: z.string().optional().nullable(),
 ```
 
 ### 9.4 关联选择器
@@ -695,26 +744,30 @@ const categorySelect = createAssociationSelect({
 
 ### 10.0 设计 Tokens 体系（唯一来源）
 
-AliothStudio 前端设计 Tokens 的**唯一来源**是 `Framework/frontend/components/tokens.json` 与 `Framework/frontend/components/src/theme-base.css`。
-下游应用（Gateway / Meta / 各 Module）通过 CSS 变量继承或覆盖（门禁：`scripts/check/check-design-token-parity.ts`）。
+AliothStudio 前端设计 Tokens 的**唯一来源**是 `Framework/frontend/components/src/theme-base.css`（Tailwind v4 CSS-first：`@theme` + `:root` + `.dark`）；`Framework/frontend/components/tokens.json` 是它的机器可读导出（派生物，MUST NOT 手改，见 `DESIGN_TOKENS.md` §8.6）。
+下游应用（Gateway / Meta / 各 Module）通过 CSS 变量继承或覆盖。`scripts/check/check-design-token-parity.ts` 当前只比对 `DESIGN_TOKENS.md` 与原型 `prototype-base.css` 的共享档；应用级覆写由各自专项门禁（如 `meta-design-tokens`）与源码/渲染评审承担，不得把该 parity 脚本说成覆盖全部下游。
+
+执行面: scripts/check/check-design-tokens.ts
 
 | Token 类别                                        | 来源文件                                                         | 覆盖方式                                                                         |
 | ------------------------------------------------- | ---------------------------------------------------------------- | -------------------------------------------------------------------------------- |
 | 色彩（primary / accent / muted 等）               | `theme-base.css` `:root` 默认值                                  | 模块通过 `.mod-{name}` 作用域覆盖 `--primary` 等变量                             |
 | 暗黑模式中性色（background/foreground/border 等） | `theme-base.css` `.dark` 块                                      | 应用通过 `ThemeProvider` 给 `html` 添加/移除 `.dark`；模块**不**单独覆盖中性变量 |
-| 圆角（radius-sm/md/lg/xl/2xl）                    | `theme-base.css` `@theme`                                        | 不推荐覆盖；如需覆盖在应用 `:root` 中修改 `--radius`                             |
+| 状态悬停档（primary / destructive / success / warning / info 的 `-hover`） | `theme-base.css` `:root` / `.dark`（`@theme` 另映射为 `bg-*-hover` 等工具类） | 随对应状态色；悬停档是同色相更深一档的裸分量                                     |
+| 圆角（radius-sm/md/lg/xl）                        | `theme-base.css` `@theme`                                        | 不推荐覆盖；如需覆盖在应用 `:root` 中修改 `--radius`                             |
 | 间距（space-1~24）                                | `theme-base.css` `@theme`                                        | 不可覆盖，强制 4pt 网格                                                          |
 | 阴影（shadow-sm~2xl）                             | `theme-base.css` `@theme`                                        | 不可覆盖                                                                         |
 | 字体族（sans/Display/Body）                       | `theme-base.css` `@layer base` `@font-face` + body `font-family` | 不可覆盖；模块字体全部走本地自托管（见 §10.0.1）                                 |
-| 等宽字体（mono / `font-mono`）                    | `theme-base.css` `@layer base` `@font-face` + tokens.json        | 不可覆盖；统一使用 JetBrains Mono（见 §10.0.1）                                  |
+| 等宽字体（mono / `font-mono`）                    | `theme-base.css` `@theme` `--font-mono` + `@layer base` `@font-face` | 不可覆盖；统一使用 JetBrains Mono（见 §10.0.1）                           |
+| 动效（缓动 ease-* / 时长 duration-*）             | `theme-base.css` `@theme` `--ease-*` / `:root` `--duration-*`    | 不可覆盖（取值正本 `DESIGN_MOTION_SPEC.md` §2.2 / §3.3）                         |
 | 布局尺寸（topbar/sidebar/branding 高度宽度）      | `theme-base.css` `@theme`                                        | 不可覆盖                                                                         |
 
 **明暗模式原则**：
 
 - Gateway 与所有 Module 必须支持 **light / dark / system** 三种模式，通过 `@alioth/components` 的 `ThemeProvider` + `ThemeToggle` 实现。
 - Meta 为深色优先应用，默认保持暗黑主题；其 `:root` 与 `.dark` 变量保持一致，允许未来扩展浅色主题。**Meta 必须使用 `html:root` / `html.dark` 定义 Bee Theme，避免被后加载的 Framework `theme-base.css` fallback 覆盖。**
-- 模块只需在 `.mod-{name}` 中定义 `--primary` 系列变量；深色模式下的背景、文字、边框由 `theme-base.css` `.dark` 统一提供。
-- `theme-base.css` 在 `.dark [class^="mod-"]` 中统一提高 `--primary-bg` / `--primary-bg-hover` 的透明度，保证模块主色在深色背景上可见。
+- 模块只需在 `.mod-{name}` 中定义 `--primary` 系列变量；深色模式下的背景、文字、边框由 `theme-base.css` `.dark` 统一提供。其中浅底档 `--primary-bg` / `--primary-bg-hover` 可省略——亮色下由 `:where([class^="mod-"])` 按模块的 `--primary` 自动派生（0.08 / 0.12），模块的显式声明恒优先且与样式表加载顺序无关。命中条件是 `mod-` 为该元素的**首个**类名；`mod-` 类不在首位的元素（如抽屉 / 弹层正文上的作用域类）不命中派生规则，仍须显式声明浅底档。
+- `theme-base.css` 在 `.dark [class^="mod-"]` 中统一提高 `--primary-bg` / `--primary-bg-hover` 的透明度（0.15 / 0.22），保证模块主色在深色背景上可见。
 - **Cascade 优先级规则**：当应用需要覆盖 `theme-base.css` 的品牌色时，应选择器 specificity 必须高于 `:root` / `.dark`（如 `html:root` / `html.dark`），因为 `@alioth/components` 会在组件导入时自动注入 `theme-base.css`，其同权选择器后加载会覆盖应用级 `:root`/`.dark`。
 
 ### 10.0.1 国内访问性与字体本地化
@@ -738,43 +791,27 @@ AliothStudio 前端设计 Tokens 的**唯一来源**是 `Framework/frontend/comp
 | --------------------------- | ------------------ | --------------------- | ------------------------------------------------------------------------------ |
 | Display / Body（Latin）     | **Inter**          | 400 / 500 / 600 / 700 | 本地 woff2（`/fonts/inter-{weight}.woff2`）                                    |
 | Mono（Code/IDs/Timestamps） | **JetBrains Mono** | 400 / 500 / 600 / 700 | 本地 woff2（`/fonts/jetbrains-mono-{weight}.woff2`）                           |
-| CJK（中文）                 | 系统字体栈         | —                     | `PingFang SC` → `Hiragino Sans GB` → `Microsoft YaHei` → `WenQuanYi Micro Hei` |
+| CJK（中文）                 | 系统回退           | —                     | 由 `system-ui` 及操作系统字体回退处理，不另立 `--font-display` 栈 |
 
-**body 字体栈顺序**：
+**Display / Body 字体投影**：
 
 ```css
-font-family:
-  'Inter',
-  /* Latin Display/Body, locally hosted */ ui-sans-serif,
-  system-ui,
-  -apple-system,
-  'PingFang SC',
-  'Hiragino Sans GB',
-  /* macOS / iOS CJK */ 'Microsoft YaHei',
-  'WenQuanYi Micro Hei',
-  /* Windows / Linux CJK */ sans-serif;
+body { font-family: var(--font-display); }
 ```
 
-**Mono 字体栈顺序**：
+**Mono 字体投影**：
 
 ```css
-font-family:
-  'JetBrains Mono',
-  /* locally hosted */ ui-monospace,
-  SFMono-Regular,
-  Menlo,
-  Monaco,
-  Consolas,
-  'Liberation Mono',
-  'Courier New',
-  monospace;
+code, pre { font-family: var(--font-mono); }
 ```
 
 **部署要求**：
 
 - `Framework/frontend/public/fonts/` 目录存放全部 woff2 文件（共 8 个，Inter 4 档 + JetBrains Mono 4 档），总计 ~192KB。
-- 主题更新或新增字重时，**必须**同时更新 `tokens.json` / `typography.ts` / `theme-base.css` 三个文件，保持 Token 与代码一致。
-- 新增模块若需引入新字体（极少场景），须先在 PR 中同步更新上述三处并附 `docs/specs/MODULE_SPEC.md` ADR。
+- 主题更新或新增字重时，**必须**改 `Framework/frontend/components/src/theme-base.css` 并再生成导出 `tokens.json`（`bun scripts/check/check-design-tokens.ts --write`；`tokens.json` 是派生物，MUST NOT 手改），同批更新手工维护的 `src/tokens/typography.ts`，保持 Token 与代码一致。
+- 新增模块若需引入新字体（极少场景），须先在 PR 中同步更新上述两处并附 `docs/specs/MODULE_SPEC.md` ADR。
+
+执行面: scripts/check/check-design-tokens.ts
 
 **违规检测**：
 
@@ -788,7 +825,7 @@ font-family:
 模块主题色不再通过 `moduleAccent` prop 传入（已废弃），改为** CSS 变量注入**：
 
 1. `createModuleLayout` 在渲染根元素上自动添加 `mod-{moduleName}` 类名；
-2. 模块 `theme.css` 在该类名作用域下定义 `--primary`、`--primary-foreground`、`--primary-bg` 等变量；
+2. 模块 `theme.css` 在该类名作用域下定义 `--primary`、`--primary-foreground` 等变量（浅底档 `--primary-bg` 族自动派生，可省略）；
 3. `ModuleLayout` 内部所有 `bg-primary`、`text-primary`、`bg-primary/10` 等 Tailwind 类自动解析为模块主题色。
    ——**例外（3.3）**：主色作**文字**用在浅底上 MUST 用 `text-primary-text`（`--primary-text` 档）；裸 `text-primary` 是主色本色作文字，浅主色对比度不足。
 
@@ -801,15 +838,9 @@ font-family:
 - `"solid"`（推荐）：3px 实色条，使用 `accentBarColor` 的纯色。Gateway 侧边栏 accent bar 始终为 solid 风格。
 - `"subtle"`：15% 透明度的 `--primary` 色条，仅用于独立模式（非 Gateway 集成）。
 
-**`accentBarColor` 色表（当前仅列出已存在的模块，新增模块时补充）**：
-
-| 模块              | Hex       | HSL         |
-| ----------------- | --------- | ----------- |
-| `system-settings` | `#441a97` | 260 70% 35% |
-
-> **历史参考**: 旧架构 24-module 分层色表已移除。当前仅 3 个模块（`system-settings`、`system-approve`、`system-dev`），新增模块时在此表补充色值。
+> **历史参考**: 旧架构 24-module 分层色表与按 ns 的 `accentBarColor` 小表均已移除；色板唯一真相源 = §10.1.1「色板登记」。
 >
-> **直挂外壳例外（页面直挂形态）**：Alioth ns 的 `demand` / `inbound-order` 采用「页面直挂 Gateway 外壳」形态——不用 `createModuleLayout`、不推送 navItems（单页无导航），accent 在 App.tsx 以 `moduleAccent` 导出手工声明（`check-module-accent.ts` 读此值）。此为**记录在案的例外**，新增模块默认 MUST 走 `createModuleLayout`。
+> **直挂外壳例外（已退役）**：Alioth ns 的 `demand` / `inbound-order` 曾采用「页面直挂 Gateway 外壳」形态（不用 `createModuleLayout`、单页无导航、accent 以 `moduleAccent` 导出）；两模块已下线，新增模块 MUST 走 `createModuleLayout`。
 
 #### 10.1.1 模块辨识色约定（平台级，2026-09-28 推广）
 
@@ -841,11 +872,11 @@ font-family:
    深主色（白字对比已达标）MAY 不声明（回落平台 `--primary-text: var(--primary)`）。
    原型侧同名工具类 `.text-primary-text` 由 `prototype-base.css` 提供，壳按运行时 accent 注入同规则档位。
 3.4 **声明位置**：模块 `frontend/src` **顶层 tsx**（`App.tsx`，或 `App.tsx` 为转出口时其指向的 `ModuleLayout.tsx` 等）。
-3.5 **覆盖与门禁**：`scripts/check/check-module-accent.ts`（commit 触发式 + push 全量 + `check-all.sh` T1）判：
+3.5 **覆盖与门禁**：`scripts/check/check-module-accent.ts`（commit 触发式 + push 全量 + `run-gates t1`）判：
    R1 字面 `#rrggbb` 声明 / R2 同 ns 唯一 / R3 与本节色板表一致 / R4 色板表无死条目 / R5 ΔE*ab ≥ 10 /
    R6 `--primary` × `--primary-foreground` 逐作用域对比度 ≥ 4.5:1（见 3.2）/ R7 模块作用域 `--primary` 与登记一致 /
    R8 `--primary-text` 对比度 ≥ 4.5:1 且模块前端无裸 `text-primary`（见 3.3）。
-   当前覆盖：`Alioth` 12 · `AVIC-CAASEC` 5 · `SE` 6 · `Cosmic-Tools` 61 · `WZ` 18 个模块（2026-09-29 全平台落地）。
+   当前覆盖：`Alioth` 8 · `AVIC-CAASEC` 9 · `SE` 7 · `Cosmic-Tools` 62 · `WZ` 18 个模块（2026-09-29 全平台落地；2026-10-20 AVIC-CAASEC 追加 2 个；2026-10-27 Alioth 8 / AVIC-CAASEC 9 与目录重新对齐）。
 4. 深色模式同值（如需降低对比可在 `.mod-{name} .dark` 局部覆盖），**MUST NOT** 仅改深色而漏改浅色（曾出现同一模块两模式色不一致）。
 
 3.4 **原型面重建（2026-09-29）**：本批 **56/59** 份模块原型按模块色重建（Alioth 11 · AVIC 5 · SE 6 · Cosmic-Tools 34 ·
@@ -855,9 +886,12 @@ font-family:
    未新增业务内容；交付门禁：真实浏览器 mount R1–R4 ✓ / 类型 0 命中 ✓ / 参考对齐 weightedScore 100 ✓ / 视觉 PASS 90 ✓；
    并级联 App `alioth-biz` a-v10 PASS 90 ✓）。入口写法：`;(window as Window & { __MODULE_ACCENT__?: string }).__MODULE_ACCENT__ = '<H S% L%>'`
    单条、置于 import 之后（禁重复赋值与 `as any`）。
-   视觉证据（样本 `visual-verify verify`，非全量）：`warehouse`/`rd-milestone`/`git-commit`/`git-repo` **PASS 90（非降级）**；
-   `inventory`/`contract-wz` PASS 100（**degraded** ⇒ 回落 code-level 评分，不计视觉通过）；`knowledge` **REVISE 80**
-   （`hard_errors 0`，窄屏布局信号 2 项；色板改动仅注入 CSS 变量，与该判定无关）。
+   视觉证据（样本 `visual-verify verify`，非全量）：`warehouse`/`rd-milestone`/`git-commit`/`git-repo` 报告自记 **PASS 90（非降级）**、
+   按评分模型 v2 由报告内测量重算 = **100**（`git-commit` m-v40 / `git-repo` m-v56 / `rd-milestone` m-v27 / `knowledge` m-v29）；
+   `knowledge` 自记 REVISE 80（`hard_errors 0`，窄屏布局信号 2 项；色板改动仅注入 CSS 变量，与该判定无关）——
+   该段为**另一检出**的历史证据，本检出可复算的最新 `knowledge` 报告（AVIC-CAASEC m-v29）自记 90 ⇒ v2 重算 100。
+   注：本段早期样本数字出自**旧评分模型**（基数 90、只扣项，恒 90 天花板）；门禁线现为 `VISUAL_PASS_SCORE` = 98/100
+   （change `raise-visual-pass-line-to-98`），旧数字 MUST 读作「旧口径自记值」而非与新线可比。
    **版本保留策略（正本）**：设计目录与 `Sources/` 开发期镜像按**产物对**共用同一策略——窗口 = 对的版本空间并集最近 3 版；
    保护集 = 窗口 ∪ 声明指针（`Sources/Apps/{Modules,Blocks}/<unit>/{module,block}.json#prototypeVersion`，绝对路径键）
    ∪ 镜像 `prototype.html` 引用的 `*.bundle.js`；窗口外且不在保护集的版本化产物（`.html` / `.bundle.js` / `.bundle.css` / `-report.json`）从两侧同时删除。
@@ -893,25 +927,33 @@ font-family:
 
 #### NS:Alioth
 
-（无独立前端的模块不登记；2026-10-05 清 `system-settings` 死条目——该模块已不在本 ns，R4「改名/删除后须同批清表」）
+（无独立前端的模块不登记；2026-10-24 清 11 条已下线模块，2026-10-27 按现行 `Pre-Proc/Alioth/Sources/Apps/Modules/*` 重建 8 条——上一版 11 条与目录漂移；2026-11-01 补登记 `field-command` / `env-config`；2026-11-12 补登记 `exchange-loop`（`exchange-ledger` 块提升为模块）与 `command-control`（`mission-planning` 块提升为模块）；2026-11-12 再补 `situation-awareness` / `intel-ops`——`field-command` 两个导航组提升为模块，后者随之下线；2026-11-16 补登记 `evidence-review`；2026-12-13 补登记 `rchess-ops` / `terminal-registry` / `v-command`）
 
 | 模块 | 辨识色 | HSL | 族 |
 |---|---|---|---|
-| `customer` | `#d38012` | 34 84% 45% | 橙（营销） |
-| `demand` | `#e83317` | 8 82% 50% | 红（需求） |
-| `inbound-order` | `#1fa8bd` | 188 72% 43% | 青（入库） |
-| `inventory` | `#1d9a81` | 168 68% 36% | 青绿（库存） |
-| `inventory-balance` | `#1ea9a4` | 178 70% 39% | 青（库存余额） |
-| `ledger-entry` | `#b62acb` | 292 66% 48% | 紫（记账） |
-| `sales-order` | `#e14e0e` | 18 88% 47% | 橙（销售） |
-| `stock-count` | `#2087ac` | 196 69% 40% | 青（盘点） |
-| `system-approve` | `#2558d0` | 222 70% 48% | 蓝（系统） |
-| `todo` | `#2fa12b` | 118 58% 40% | 绿（任务） |
-| `warehouse` | `#259d71` | 158 62% 38% | 青绿（仓储） |
+| `causal-analysis` | `#5e06db` | 265 95% 44% | 靛紫（归因分析） |
+| `command-control` | `#151584` | 240 73% 30% | 靛蓝（指挥控制） |
+| `env-config-e2e` | `#38bdf8` | 198 93% 60% | 天蓝（隔离环境配置） |
+| `evidence-review` | `#5b2a86` | 272 52% 35% | 紫（证据复核） |
+| `exchange-archive` | `#036340` | 158 94% 20% | 深绿（交换归档） |
+| `exchange-loop` | `#107561` | 168 76% 26% | 深青绿（交换闭环 / 闭合） |
+| `exchange-ingest` | `#0576c7` | 205 95% 40% | 蓝（交换接入） |
+| `exchange-source` | `#0f698a` | 196 80% 30% | 青（交换源） |
+| `exchange-spacetime` | `#0d2459` | 222 75% 20% | 深蓝（时空底座） |
+| `future-forecast` | `#802d80` | 300 48% 34% | 紫（预测） |
+| `investigation-case` | `#8f1212` | 0 78% 32% | 深红（调查案件） |
+| `investigation-search` | `#8a1c4b` | 334 66% 33% | 玫红（调查检索） |
+| `ontology-view` | `#B45309` | 26 90% 37% | 橙棕（本体视图） |
+| `rchess-ops` | `#275268` | 200 45% 28% | 深蓝绿（R-Chess 运维） |
+| `risk-management` | `#8A2A0F` | 13 80% 30% | 深赭（风险管理） |
+| `situation-awareness` | `#0f3f7a` | 213 78% 27% | 深海军蓝（态势感知） |
+| `intel-ops` | `#7a5c0f` | 43 78% 27% | 赭金（情报作业） |
+| `terminal-registry` | `#1f5c4a` | 162 50% 24% | 深青绿（终端台账） |
+| `v-command` | `#2f6f1f` | 108 56% 28% | 橄榄绿（作战驾驶） |
 
 #### NS:AVIC-CAASEC
 
-（5 模块；2026-09-29 落地）
+（9 模块；2026-09-29 落地，2026-10-20 追加 `manufacturing` / `quality`，2026-10-27 追加 `configuration-management` / `material-quality`）
 
 | 模块 | 辨识色 | HSL | 族 |
 |---|---|---|---|
@@ -920,49 +962,56 @@ font-family:
 | `org-management` | `#29a352` | 140 60% 40% | 青绿（组织） |
 | `system-approve` | `#d34f0d` | 20 88% 44% | 橙（系统） |
 | `system-dev` | `#c47f08` | 38 92% 40% | 橙（系统开发） |
+| `manufacturing` | `#1f4fa8` | 219 69% 39% | 蓝（制造） |
+| `quality` | `#b3223e` | 348 68% 42% | 红（质量） |
+| `configuration-management` | `#0d9488` | 175 84% 32% | 青绿（配置管理） |
+| `material-quality` | `#be185d` | 335 78% 42% | 玫红（物料质量） |
 
 #### NS:SE
 
-（6 模块；2026-09-29 落地，既有色保留；`rd-milestone` 为保可辨性微调）
+（7 模块；2026-09-29 落地，既有色保留；`rd-milestone` 为保可辨性微调；2026-11-02 新增 `milestone-stats`；
+2026-12-13 补登记 `biz-overview` / `data-governance` / `data-ingest` / `ext-adapter` / `metric-center` / `ops-monitor`）
 
 | 模块 | 辨识色 | HSL | 族 |
 |---|---|---|---|
 | `budget-analysis` | `#773cdd` | 262 70% 55% | 靛蓝（预算） |
-| `budget-core` | `#7f2dbe` | 274 62% 46% | 紫（预算） |
 | `rd-milestone` | `#6417ca` | 266 80% 44% | 紫（研发） |
 | `rd-project` | `#156bc1` | 210 80% 42% | 蓝（研发） |
-| `sap-execution` | `#d46211` | 25 85% 45% | 橙（SAP 执行） |
+| `sap-execution` | `#1d4ed8` | 224 76% 48% | 蓝（SAP 数据） |
+| `milestone-stats` | `#18788b` | 190 71% 32% | 青（节点统计） |
 | `system-approve` | `#23957e` | 168 62% 36% | 青绿（系统） |
+| `manage` | `#b45309` | 26 90% 37% | 橙棕（管理） |
+| `biz-overview` | `#4d7c0f` | 86 78% 27% | 黄绿（经营总览） |
+| `data-governance` | `#a16207` | 35 92% 33% | 琥珀（数据治理） |
+| `data-ingest` | `#1089c6` | 200 85% 42% | 青蓝（数据接入） |
+| `ext-adapter` | `#7c2d12` | 15 75% 28% | 深赭（扩展适配器） |
+| `metric-center` | `#0f766e` | 175 77% 26% | 青绿（指标中心） |
+| `ops-monitor` | `#be123c` | 345 83% 41% | 玫红（运行监控） |
 
 #### NS:Cosmic-Tools
 
-（26 模块；2026-09-29 落地，既有 5 色重新分配）
+（17 模块；2026-11-11 随 change `merge-app-modules-nav-groups` 合并收敛——17 色释放、4 色新登记，
+ΔE76 对全存活色 ≥14 实测通过；2026-09-29 首批落地；2026-12-13 补登记 `express-transport` / `finance-tax` / `hr-admin` / `ip-asset`；2026-12-17 补登记 `atwk-cluster` / `code-agent`）
 
 | 模块 | 辨识色 | HSL | 族 |
 |---|---|---|---|
-| `appointment` | `#ca217e` | 327 72% 46% | 品红（预约） |
-| `customer` | `#d32263` | 338 72% 48% | 玫红（客户） |
-| `fulfillment-plan` | `#5bd813` | 98 84% 46% | 绿（履约计划） |
-| `git-commit` | `#4b04bd` | 263 96% 38% | 靛蓝（git） |
+| `express-transport` | `#106bc6` | 210 85% 42% | 蓝（快递运输） |
+| `finance-tax` | `#43b620` | 106 70% 42% | 黄绿（财税管理） |
+| `git-collab` | `#d322bb` | 308 72% 48% | 品红（协作与质量） |
 | `git-repo` | `#7122e7` | 264 80% 52% | 靛蓝（git） |
+| `hr-admin` | `#a12bd3` | 282 66% 50% | 紫（人事行政） |
 | `inventory` | `#09c0ce` | 184 92% 42% | 青（库存） |
-| `logistics` | `#da6b10` | 27 86% 46% | 橙（物流） |
-| `material-consumption` | `#097cce` | 205 92% 42% | 蓝（物料消耗） |
-| `material-plan` | `#0ae5f5` | 184 92% 50% | 青（物料计划） |
-| `material-production` | `#0993ce` | 198 92% 42% | 青（物料生产） |
-| `material-requisition` | `#09aace` | 191 92% 42% | 青（物料领用） |
-| `material-scrap` | `#0965ce` | 212 92% 42% | 蓝（物料报废） |
-| `order` | `#da2110` | 5 86% 46% | 红（订单） |
-| `org` | `#24bc2c` | 123 68% 44% | 绿（组织） |
-| `pipelines` | `#9dd813` | 78 84% 46% | 黄绿（流水线） |
+| `ip-asset` | `#a55b27` | 25 62% 40% | 棕橙（资产与知识产权） |
+| `material-ops` | `#0b9fd5` | 196 90% 44% | 青蓝（物料执行） |
+| `order-flow` | `#d3140d` | 2 88% 44% | 红（订单与履约） |
 | `planning` | `#b5ce12` | 68 84% 44% | 黄绿（计划） |
 | `product` | `#24bc73` | 151 68% 44% | 青绿（产品） |
-| `production-order` | `#76ce12` | 88 84% 44% | 黄绿（生产订单） |
-| `reviews` | `#d322a4` | 316 72% 48% | 品红（评审） |
-| `service` | `#26c565` | 144 68% 46% | 青绿（服务） |
+| `service-ops` | `#15ac9d` | 174 78% 38% | 青绿（服务运营） |
 | `settlement` | `#d18a10` | 38 86% 44% | 橙（结算） |
 | `system-approve` | `#32d75d` | 136 67% 52% | 绿（系统） |
 | `trade-order` | `#e44911` | 16 86% 48% | 橙（贸易订单） |
+| `atwk-cluster` | `#283593` | 233 57% 37% | 靛蓝（集群管理） |
+| `code-agent` | `#9c1d5c` | 330 69% 36% | 玫红（CodeAgent 任务） |
 
 ```css
 /* Pre-Proc/{ns}/Sources/Apps/Modules/{name}/frontend/src/theme.css */
@@ -970,12 +1019,13 @@ font-family:
   --primary: 355 68% 48%; /* Crimson Red 绯红 */
   --primary-foreground: 0 0% 100%; /* 深主色取白字；浅主色改同色相深档，如 355 68% 27%（对比度 MUST ≥ 4.5:1） */
   --primary-hover: 355 68% 40%;
-  --primary-bg: 355 68% 48% / 0.08;
-  --primary-bg-hover: 355 68% 48% / 0.12;
+  /* --primary-bg / --primary-bg-hover 无需声明：theme-base.css 的
+     :where([class^="mod-"]) 按本作用域的 --primary 自动派生浅底档。
+     仅当需要不同的透明度或色相时才显式声明——亮色下显式声明优先于派生。 */
 }
 
-/* 暗黑模式下主色背景透明度由 theme-base.css 统一提升；
-   若模块主色在深色背景上对比不足，可在此覆盖。 */
+/* 暗黑模式下主色背景透明度由 theme-base.css 统一提升（同样按 --primary 派生）；
+   若模块主色在深色背景上对比不足，可用 .dark .mod-{name} 覆盖。 */
 ```
 
 `theme-base.css` 在 `:root` 提供默认 fallback 主色（Gateway 品牌蓝），在 `.dark` 提供深色中性色，确保模块独立运行或主题 CSS 未加载时仍有可用颜色。
@@ -986,9 +1036,68 @@ font-family:
 | `--primary-foreground` | 主色上的文字（与 `--primary` 对比度 MUST ≥ 4.5:1；深主色取 `0 0% 100%`、浅主色取同色相深档） | ✅             |
 | `--primary-text`       | 主色**作文字**用的档位（与白底对比度 MUST ≥ 4.5:1；浅主色取同色相深档，深主色可省 ⇒ 回落 `var(--primary)`）——用法 `text-primary-text` | 浅主色必填     |
 | `--primary-hover`      | 主按钮悬停                             | 推荐           |
-| `--primary-bg`         | 低透明度背景（选中行、图标容器）       | 推荐           |
-| `--primary-bg-hover`   | 低透明度背景悬停                       | 推荐           |
+| `--primary-bg`         | 低透明度背景（选中行、图标容器）       | 可省略（自动派生） |
+| `--primary-bg-hover`   | 低透明度背景悬停                       | 可省略（自动派生） |
 | `--accent-foreground`  | accent 上的文字                        | ✅（继承默认） |
+
+#### NS:IPSA
+
+（2026-11-15 登记：ns 已挂载（`Pre-Proc/IPSA`）但 `Sources/Apps/Modules` 尚无模块——首个模块落地时按其
+`accentBarColor` 与本表同批登记。门禁 `module-accent-unique` 对「已挂载 ns 缺表」判红，故先立空表。
+2026-12-13 按各模块现行 `accentBarColor` 首批登记 12 个模块。）
+
+| 模块 | 辨识色 | HSL | 族 |
+|---|---|---|---|
+| `document-reporting` | `#5e06db` | 265 95% 44% | 靛紫（单据与报表） |
+| `freight-management` | `#123f9a` | 220 79% 34% | 深蓝（运费与对账） |
+| `inbound-operations` | `#0576c7` | 205 95% 40% | 蓝（入库作业） |
+| `inventory-operations` | `#6b6b0e` | 60 77% 24% | 橄榄（库存与效期） |
+| `knowledge-access` | `#b91c1c` | 0 74% 42% | 红（权限） |
+| `knowledge-corpus` | `#a16207` | 35 92% 33% | 琥珀（数据源） |
+| `knowledge-qa` | `#f6e500` | 56 100% 48% | 亮黄（问答） |
+| `master-data` | `#571290` | 273 78% 32% | 紫（主数据与授权） |
+| `outbound-fulfillment` | `#9a3f12` | 20 79% 34% | 赭（出库履约） |
+| `preset-evaluation` | `#0f766e` | 175 77% 26% | 青绿（评测） |
+| `terminology` | `#4d7c0f` | 86 78% 27% | 黄绿（术语） |
+| `todo-terminal` | `#8c1d40` | 341 66% 33% | 酒红（待办与终端） |
+
+#### NS:MAT
+
+（2026-10-13 登记；2026-10-23 按 `accentBarColor` 回填 6 个模块——此前表为空、门禁 R3 报「缺登记」。
+`product` 与 `finance` 原为同色相 210°/ΔL 5（ΔE 7.1 < 10），按 §3.1 把 `product` 提到 L 62%（ΔE 19.7 vs finance、10.5 vs reports），
+`module.json#brand.primary` / `accentBarColor` / `theme.css` 三处同批更新。门禁 `module-accent-unique` R3/R4 双向比对。
+2026-11-14：`escandelle` 模块拆为 6 个独立模块（change `refactor-escandelle-module-split`），其绿 `#259353`
+由 `esc-pilotage` 承继；`esc-catalogue` 承继已退役 `labeling` 琥珀；其余四模块取新色位（异族间隔 ≥ 20°）；
+已退役 `sizing`/`labeling`/`traceability` 行移除（模块已于 2026-11-13 拆除）。）
+
+| 模块 | 辨识色 | HSL | 族 |
+|---|---|---|---|
+| `customer-ops` | `#7C3AED` | 262 83% 58% | 紫（客户运营） |
+| `esc-catalogue` | `#F59E0B` | 38 92% 50% | 琥珀（商品目录） |
+| `esc-commercial` | `#AC2B80` | 320 60% 42% | 品红（商业） |
+| `esc-finance` | `#6B962B` | 84 55% 38% | 橄榄绿（财务） |
+| `esc-partenaires` | `#C12532` | 355 68% 45% | 红（合作伙伴） |
+| `esc-pilotage` | `#259353` | 145 60% 36% | 绿（驾驶舱） |
+| `esc-systeme` | `#952EB8` | 285 60% 45% | 紫（系统） |
+| `finance` | `#2F7FD1` | 210 64% 50% | 蓝（财务） |
+| `product` | `#519EEC` | 210 80% 62% | 蓝（商品） |
+| `purchase` | `#D97A1F` | 29 75% 49% | 橙（采购） |
+| `reports` | `#0ea5e9` | 199 89% 48% | 青（报表） |
+| `sales` | `#1A9483` | 172 70% 34% | 青绿（销售） |
+| `daily-ops` | `#dc5318` | 18 80% 48% | 橙（工作台执行） |
+
+#### NS:BIX
+
+（2026-12-21 补登记 6 个 AppAgent 生成模块——原「空壳新 ns，尚无模块落地」注记已陈旧，模块均已落地。辨识色取自各模块 `App.tsx` `accentBarColor`，HSL = hex→hsl 就近取整，与门禁 R10 自洽；两两 ΔE76 最小 42.7 ≥ 10。）
+
+| 模块 | 辨识色 | HSL | 族 |
+|---|---|---|---|
+| `dashboard-drilldown-binding` | `#7c3aed` | 262 83% 58% | 紫（看板下钻绑定） |
+| `dashboard-measure-snapshot` | `#0891b2` | 192 91% 36% | 青（度量快照） |
+| `plan-dashboard` | `#2563eb` | 221 83% 53% | 蓝（产线计划看板） |
+| `role-dashboard-view` | `#059669` | 161 94% 30% | 绿（角色看板视图） |
+| `role-shift-report-schedule` | `#d97706` | 32 95% 44% | 橙（班次报表推送） |
+| `static-view-artifact` | `#dc2626` | 0 72% 51% | 红（静态视图交付） |
 
 ### 10.2 统计卡片 `renderStats`
 
@@ -1058,7 +1167,9 @@ import { tokens } from "@alioth/components";
 
 ### 10.6 FK 字段选择器 `ReferenceSelect`
 
-表单中的外键字段 MUST 使用 `type: "reference"` 配合已知 endpoint（`type: "number"` 形态由门禁拦截；门禁：`scripts/check/check-block-json.ts`）：
+表单中的外键字段 MUST 使用 `type: "reference"` 配合已知 endpoint，MUST NOT 使用 `type: "number"`。该字段语义由 `ReferenceSelect` 组件契约、表单测试与源码评审承担；`scripts/check/check-block-json.ts` 只校验 Block 引用结构，不判定此字段类型。
+
+执行面: 机器不可检 — FK 字段类型语义由 ReferenceSelect 组件契约、表单测试与源码评审承担
 
 ```typescript
 fk_country: {
@@ -1131,6 +1242,8 @@ fk_country: {
 
 #### 表格列
 
+- ✅ 表格标题行/工具栏固定：标题 + 工具栏 MUST 位于数据滚动体之外（`shrink-0`），不随数据行滚动
+- ✅ 表头行固定：`thead th` MUST 在数据滚动体内 `sticky top-0` + 不透明背景；数据行滚动时表头行不动（正本 = `DATA_SURFACE_SPEC.md` DS-2）
 - ✅ FK 字段必须通过 `_refs` 解析显示名称（`_refs?.subject?.notice`）
 - ✅ 刻度字段显示解析值（`_refs?.qk_amount?.mark`）
 - ✅ `order_cate` 使用 OrderCateBadge 组件
@@ -1154,6 +1267,8 @@ fk_country: {
 | 以头像/名称为核心的实体 | 卡片网格 `grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3` | 人员、组织   |
 | 需要对比多列的实体      | 表格 `table`                                              | 订单、任务   |
 | 状态驱动的看板          | 看板列                                                    | 审批、任务流 |
+
+> **一屏化与数据承载面契约**：表格/列表的有界高度链、页面标题/筛选条、表格标题行（工具栏）与表头行不随滚（标题行在滚动体外 `shrink-0`，表头 `sticky top-0` 不透明背景）、滚动属主声明、多数据面份额与空/满双态、下拉受限面板尺寸与设计预算，正本 = `DATA_SURFACE_SPEC.md` DS-1/DS-2（组件接口 = `DataSurface` / `ListSurface` / `PageSurface`）；本节只保留布局选型。
 
 ### 10.12 行内编辑（Inline Editing）
 
@@ -1216,7 +1331,7 @@ Pre-Proc/{ns}/Sources/Apps/Modules/{name}/frontend/
 └── src/
     ├── main.tsx              # Vite 入口（dev 模式使用）
     ├── single-spa.tsx        # single-spa 微前端生命周期（生产模式使用）
-    ├── App.tsx               # 根组件：路由 + ModuleI18nShell + 字典合并
+    ├── App.tsx               # 入口：createModuleApp（词典/布局/逃生口）
     ├── theme.css             # 模块主题色 CSS 变量
     ├── index.css             # Tailwind 指令入口
     │
@@ -1311,41 +1426,34 @@ Pre-Proc/{ns}/Sources/Apps/Modules/{name}/frontend/
 #### App.tsx — 根组件模板
 
 ```tsx
-import { Routes, Route, Navigate } from 'react-router';
-import { ModuleI18nShell } from '@alioth/i18n';
-import { componentsZhCN, componentsEn } from '@alioth/components';
+import { createModuleApp } from '@alioth/composables';
 import zhCNDict from './locales/zh-CN.json';
 import enDict from './locales/en.json';
-import { ModuleLayout } from './components/{Module}Layout';
+import { moduleLayoutOptions } from './components/{Module}Layout';
 import './theme.css';
 import './index.css';
 
-export default function App() {
-  return (
-    <ModuleI18nShell
-      dictionaries={{
-        'zh-CN': { ...componentsZhCN, ...zhCNDict },
-        en: { ...componentsEn, ...enDict },
-      }}
-    >
-      <Routes>
-        <Route element={<ModuleLayout />}>
-          <Route index element={<Navigate to="/entity" replace />} />
-          <Route path="/entity" element={<EntityListPage />} />
-          <Route path="/entity/new" element={<EntityFormPage />} />
-          <Route path="/entity/:id/edit" element={<EntityFormPage />} />
-        </Route>
-      </Routes>
-    </ModuleI18nShell>
-  );
-}
+// 布局产物由 createModuleLayout 声明（§11.11，含 moduleName/getModuleConfig/useNavItems/blockAssembly…）
+const App = createModuleApp({
+  dictionaries: { 'zh-CN': zhCNDict, en: enDict },
+  layout: moduleLayoutOptions,
+});
+
+export default App;
 ```
+
+**结构差异用逃生口表达（不改语义）**：自持 `<Routes>`（深链 / 自定义 404）⇒ `content: (<Routes>…</Routes>)`，
+此时 `layout` 不传 `blockComponents`；provider 包裹 ⇒ `wrap: (node) => <JotaiProvider>…</JotaiProvider>`；
+宿主语言配置 ⇒ `i18nConfig: { storageKey, defaultLocale, supportedLocales }`。
 
 **关键规则**：
 
-- 字典合并：组件字典先展开，模块字典后展开，模块键有更高优先级（§8.5）
-- 根路径跳转到首个实体列表页，不设 Dashboard 总览页面（AGENTS.md 已约定）
+- 入口 MUST 是 `createModuleApp`（MUST NOT 手写 `ModuleI18nShell` + 词典合并 + `createModuleLayout`；门禁 `check-module-entry-single-source`）
+- 字典合并：基础词典（`@alioth/components`）由基座展开在前，模块字典在其后，模块键有更高优先级（§8.5）
+- 根路径跳转到首个实体列表页，不设 Dashboard 总览页面
 - 禁止在 App.tsx 中定义超过 20 行的辅助函数或内联组件——应抽取到 `components/` 或 `api/`
+
+执行面: `module-entry-single-source`
 
 #### single-spa.tsx — 微前端生命周期
 
@@ -1367,6 +1475,7 @@ export const { bootstrap, mount, unmount } = createMicroAppLifecycle({
 
 - `moduleName` 必须与 pnpm workspace 包名后缀一致（如 `orders` → `@alioth/orders-frontend`）
 - `BrowserRouter` 的 `basename` 必须从 `props.baseUrl` 取用，禁止硬编码
+- **App 使用 `<Routes>`/`useRoutes` ⇒ 模块 MUST 提供 Router**（入口 `renderApp` 或 App 自身）；缺失时挂载即抛 `useRoutes` invariant、页面只剩应用壳（dev 实测 `rd-milestone` / `sap-execution`）。机器判据 = gate `module-entry-router`（`scripts/check/check-module-entry-router.ts`）
 
 ### 11.4 组件分层规则
 
@@ -1383,6 +1492,11 @@ export const { bootstrap, mount, unmount } = createMicroAppLifecycle({
 - 无业务逻辑的纯展示组件，优先用框架 `@alioth/components` 的现有组件组合
 - 在其他 2 个以上模块中重复出现的组件，应提升到 `Framework/frontend/components/src/` 作为共享组件
 - 禁止在 `src/pages/` 目录下创建子目录组织代码
+
+组件分层与跨模块引用面由门禁 `archunit` 机器判定（`scripts/check/check-archunit.ts`）：
+`src/components/` 反向依赖 `src/pages/`、`src/pages/` 子目录、跨模块相对路径穿越、
+未走 `exports` 的深度导入、未在 `package.json` 声明的跨模块依赖，均在 commit/push 两档拦截
+（**零容忍**，无存量基线——2026-11-09 起 `archunit.baseline.txt` 缺席 = 零豁免）。
 
 ### 11.5 模块间组件引用
 
@@ -1427,37 +1541,17 @@ src/pages/
 | 包管理   | 自装 `@radix-ui/*`、`react-hook-form`、`recharts`、`sonner`、`vaul`（门禁：`scripts/check/check-pnpm-circular-deps.ts`） | 框架已封装，应通过 `@alioth/components` 使用                        |
 | 状态管理 | Zustand、Redux、Recoil（门禁：`scripts/check/check-state-management-libs.ts`） | 已强制 Jotai v2 + React Query                                       |
 | 目录结构 | 在 `src/` 下创建 `hooks/`、`utils/`、`lib/`、`types/`、`atoms/`（由门禁拒绝：`scripts/check/check-frontend-layer-rules.ts`） | 统一 `api/`（hooks）+ `components/`（私有组件）+ `stores/`（atoms） |
-| 入口     | App.tsx 之外再创建第二份路由定义                                    | 单一路由来源，禁止分散                                              |
-| 字典     | 裸 `import 'react-i18next'` 或自定义 i18n 实例                      | 必须使用 `@alioth/i18n` 的 `ModuleI18nShell`                        |
+| 入口     | App.tsx 之外再创建第二份路由定义；手写 `createModuleLayout` 入口（门禁：`scripts/check/check-module-entry-single-source.ts`） | 单一入口 `createModuleApp`，路由经 `content` 逃生口统一注入           |
+| 传输     | 模块内直接 `fetch(` / 自写 401 刷新（门禁：`scripts/check/check-module-transport-single-source.ts`） | 经 `@alioth/api#createApiFetch` 注入策略                             |
+| 字典     | 裸 `import 'react-i18next'` 或自定义 i18n 实例                      | 必须使用 `@alioth/i18n`（入口经 `createModuleApp` 的 `dictionaries`/`i18nConfig`） |
 | 组件命名 | 文件名与框架组件同名（如自建 `Button.tsx`）                         | 冲突风险，应基于框架组件封装并改名                                  |
 
-### 11.8 全量模块对照表
+### 11.8 模块清单与 createModuleLayout 采用状态
 
-| 模块          | 有前端     | 对齐模板    | 说明               |
-| ------------- | ---------- | ----------- | ------------------ |
-| `clients`     | ✅         | ✅          |                    |
-| `vendors`     | ✅         | ✅          |                    |
-| `product`     | ✅         | ✅          |                    |
-| `inventory`   | ✅         | ✅          |                    |
-| `orders`      | ✅         | ✅          |                    |
-| `finance`     | ✅         | ✅          |                    |
-| `process`     | ✅         | ✅          |                    |
-| `logistics`   | ✅         | ✅          |                    |
-| `transport`   | ✅         | ✅          |                    |
-| `channel`     | ✅         | ✅          |                    |
-| `demand`      | ✅         | ✅          |                    |
-| `criterion`   | ✅         | ✅          |                    |
-| `plan`        | ✅         | ✅          |                    |
-| `develop`     | ✅         | ✅          |                    |
-| `structure`   | ✅         | ✅          |                    |
-| `measurement` | ✅         | ✅          |                    |
-| `devtools`    | ✅         | ✅          |                    |
-| `access`      | ✅         | ✅          |                    |
-| `members`     | ✅         | ✅          |                    |
-| `approve`     | ✅         | ✅          |                    |
-| `ai`          | ✅         | ✅          |                    |
-| `devices`     | ✅         | ✅          |                    |
-| `contacts`    | 仅 backend | —           | 仅 backend，无前端 |
+全量对照表已退役（旧 23 模块名与 ns 模块体系脱节）。现行判据：
+
+- 模块清单唯一真相源 = `Pre-Proc/{ns}/Sources/Apps/Modules/*` 目录 + §10.1.1 各 ns 色板登记（含提升/下线留痕）；
+- `createModuleLayout` 工厂 = 模块布局唯一入口（§11.11），现行模块一律经工厂装配——不再维护逐模块「对齐模板」快照表。
 
 ### 11.9 页面宽度约束
 
@@ -1476,6 +1570,29 @@ max-width: none; /* 禁止固定宽度限制 */
 ### 11.11 ModuleLayout 统一布局
 
 所有模块必须使用 `@alioth/components` 的 **`ModuleLayout`** 组件作为路由布局容器，由 **`createModuleLayout`** 工厂生成。
+
+**入口与布局两层（MUST）**：模块入口装配 MUST 经 **`createModuleApp`**，`createModuleLayout` 仅作为
+`layout` 选项的值（或其工厂产物）出现——手写 `ModuleI18nShell` + 词典合并 + `createModuleLayout` 三件套即违规
+（门禁 `check-module-entry-single-source` 判模块 `frontend/src` **全树**、非测试文件：`App.tsx` 转出口到
+`ModuleLayout.tsx` 的**双入口形态**同样在判定面内；实测 68 个模块曾各自手写）。三个逃生口用于表达**结构差异**，MUST NOT 改写语义：
+
+| 选项 | 用途 |
+|---|---|
+| `i18nConfig` | 原 `ModuleI18nShell config`（`storageKey` / `defaultLocale` / `supportedLocales`），逐字迁移 |
+| `content` | 模块在布局外自持 `<Routes>`（深链、非 nav 路由、自定义 404）⇒ 注入布局 children 槽（替代 `<Outlet/>`） |
+| `wrap` | provider 类（`JotaiProvider` / `QueryClientProvider`）包裹在布局外，层级与顺序保持不变 |
+| `createModuleBoundary({ dictionaries, i18nConfig })` | **布局外片段**（打印页等不带模块 chrome 又需 `useT` 的路由）的独立外壳工厂；MUST NOT 手写 `ModuleI18nShell`（门禁同下条） |
+
+模块 `src` 内的 HTTP 调用 MUST 经 `@alioth/api#createApiFetch`（`TransportPolicy` 注入默认头 / `Accept-Language` /
+`credentials` / 会话头注入开关 `injectSessionHeaders` / 401 续期单飞 / 重放一次）——MUST NOT 直接调用浏览器 `fetch(`（门禁 `check-module-transport-single-source`）。
+访问**外部服务**（请求目标非平台会话面，如对端 CORS 预检不放行自定义头）MUST 用外部服务专用实例
+`createApiFetch({ credentials: 'omit', injectSessionHeaders: false })`（不设 `refresh`），而非裸 `fetch(`——该实例
+不发 `x-auth-cookie-scope` 与 `X-CSRF-Token`；MUST NOT 用于平台会话面请求。契约正本 =
+`openspec/specs/api-resource-transport` :: `fetch-transport-session-header-injection` / `external-service-transport-instance-constraints`。
+
+执行面: `module-entry-single-source`
+执行面: `module-transport-single-source`
+执行面: Framework/frontend/api/src/transport.test.ts
 
 > 详细实现参考：`Framework/frontend/examples/module-template/LAYOUT_REFERENCE.md`
 
@@ -1524,7 +1641,10 @@ ModuleLayout (flex h-screen)
 - 导航激活项通过 `useLocation().pathname` 自动推断（`id` 前缀匹配 `href`）
 - 支持通过 `aiContext` 配置注入 EmpAgent 上下文
 - **宿主集成模式（Gateway 应用视角，`embedded: true`）**：模块由 Gateway `MicroFrontendLoader` 以 single-spa 挂载，`props.embedded = true` 经 `createMicroAppLifecycle` 写入 `window.__ALIOTH_APP_PROPS__`；模块侧 `ModuleLayout` 据此**仅渲染内容区**（`ContentArea padding="none"` + accent bar），Sidebar / TopBar / Footer 由 Gateway 绘制，模块经 `setModuleSidebar()` 把导航项与主色（`accentBarColor`）推给 Gateway。非集成模式（`embedded` 未设置，如模块独立运行）才渲染完整 `ModuleLayout`（Sidebar + TopBar + 内容区）。
-- Sidebar 顶部不渲染品牌 block。品牌由 Gateway TopBar 统一管理（详见 §11.11.6）。
+- **宿主边界（2026-12-07）**：上述 embedded 契约只描述 Gateway 应用视角。DubheAgent 复用同一 Web Module 微前端产物与 customProps，但由 Dubhe registry/壳承载；OpenActivity 经 Scene Registry 消费声明、不装载微前端；native 屏幕不嵌入 Web Block。MUST NOT 把 Gateway `setModuleSidebar`/ModuleTabs 行为描述为所有宿主的通用契约。
+
+执行面: scripts/check/check-module-contract.mjs
+- Sidebar 顶部不渲染品牌 block。Gateway Profile 下品牌由 Gateway TopBar 统一管理（详见 §11.11.6）；Dubhe/OpenActivity/native 按各自宿主壳归属品牌，不套用本句。
 - SideFoot 仅有折叠/展开切换功能，不含用户档案、退出登录等其他操作入口
 
 ##### 11.11.2.1 内容根（内容区边距与滚动唯一源）
@@ -1535,13 +1655,14 @@ ModuleLayout (flex h-screen)
 | --- | --- | --- |
 | 内容根类 | `.page` | `Framework/frontend/components/src/theme-components.css`（生产 dist 生效的 shipped 语义：`padding:20px 24px; width:100%; height:100%; overflow-y:auto`） |
 | 边距值 | `20px 24px` | 同上 + `HTML_DESIGN_SPEC.md` §3.5 页面容器 |
-| 滚动视口 | `.page` 自身（`height:100%` + `overflow-y:auto`） | 同上；`ContentArea` 的 `<main>` 在页面填满视口时不再滚动 |
+| 滚动视口 | `.page` 自身（`height:100%` + `overflow-y:auto`）——**防裁切兜底，不是设计授权** | 同上；`ContentArea` 的 `<main>` 在页面填满视口时不再滚动 |
+| **设计判据（一屏装下）** | 页面 MUST 按可视高布局：页根 `.page` + `flex flex-col` 高度链、页面 chrome（标题/筛选条/Tabs）`shrink-0` 在数据滚动体外、数据分区 `min-h-0` 有界；纵向滚动只允许在表格/列表组件内部；超可视高的非数据面改 Tab/分步/`SettingsSurface` 视口列 | 条款正本 = `SHELL_LAYOUT_SPEC.md` §1 R-6/R-7 + `DATA_SURFACE_SPEC.md` §1（表格/列表数据承载面契约）；运行期判据 = `scripts/check/check-content-scroll.ts`（改到的页面须通过；`.page` 兜底保证未收紧存量不裁内容） |
 
 - 页面根（`App.tsx` 的 `blockComponents` / `pageRoutes` 引用的页面组件，**含早返回分支**）MUST 携带 `.page`；
 - 页面根 MUST NOT 自持 `padding*`、`min-height:<vh>`、`overflow*`（后者会叠出第二个滚动容器）；模块自有 class（`.ct-app` 等）只承载模块色与后代规则；
-- 原型侧：模块原型（`Prototypes/Modules/{name}/llm-tsx/module.tsx`）的**内容视口** MUST 用 `py-5 px-6` + `overflow-y-auto`（与 `.page` 同值）。`module.tsx` 内带 `overflow-y-auto` 的元素即内容视口（embedded / standalone 两分支各一个时**两个都要**合规）；块内的嵌套滚动区属 Block 文件，不在本判据面。原型侧写工具类而非 `.page` 类名（工具类语义自含，与平台 `.page` 的唯一定义——`theme-components.css`——解耦）；
+- 原型侧：模块原型（`Prototypes/Modules/{name}/llm-tsx/module.tsx`）的**内容视口** MUST 用 `py-5 px-6` + `overflow-y-auto`（与 `.page` 同值）——该 `overflow-y-auto` 是**防裁切兜底，不是设计授权**：块内一屏几何 MUST 按 `DATA_SURFACE_SPEC.md` §1/§5 实现（滚动落在表格/列表数据承载面内部，页面 chrome 与块头 `shrink-0` 不随滚），内容视口不得成为整页滚动手段。`module.tsx` 内带 `overflow-y-auto` 的元素即内容视口（embedded / standalone 两分支各一个时**两个都要**合规）；块内的嵌套滚动区属 Block 文件，不在本判据面。原型侧写工具类而非 `.page` 类名（工具类语义自含，与平台 `.page` 的唯一定义——`theme-components.css`——解耦）；
 - 门禁：`bun scripts/check/check-content-root-padding.ts --fail`（判据 R1 页根缺 `.page` / R2 页根叠加 padding 工具类 / R3 模块 `theme.css` 在页面根选择器上声明 padding·`min-height:<vh>`·overflow / R4 原型视口非 `py-5 px-6`；解析走 `scripts/parser-utils.mjs`）。
-- **宿主壳侧滚动所有权**（唯一滚动属主 / 页根零 `overflow-*` / chrome 不随内容滚；Gateway 与 OpenActivity 生产壳）条款正本 = `SHELL_LAYOUT_SPEC.md` §1。本节 `.page` 是**模块面**滚动视口契约；Gateway admin 面 `.page` 退役中（同规约 §6 迁移台账，台账清零后判据面不含 Gateway）。
+- **宿主壳侧滚动所有权**（唯一滚动属主 / 页根零 `overflow-*` / chrome 不随内容滚；Gateway 与 OpenActivity 生产壳）条款正本 = `SHELL_LAYOUT_SPEC.md` §1。本节 `.page` 是**模块面**滚动视口契约；Gateway admin 面 `.page` 退役中（同规约 §6 迁移台账，台账清零后判据面不含 Gateway）。表格/列表数据承载面的组件接口、页面 chrome 分槽、滚动属主声明与设计预算正本 = `DATA_SURFACE_SPEC.md`（一屏化细则不在本节复述）。
 - **加入方式**：ns 目录放 `Pre-Proc/{ns}/content-root-contract.json`（声明 `containerClass` 与原型视口期望 token）；**未声明的 ns 一律跳过**，即本条款按 ns 迁移，MUST NOT 视为跨 ns 一次性切换。
 
 #### 11.11.3 Sidebar 尺寸与折叠按钮 Token
@@ -1674,6 +1795,17 @@ interface BlockNavKeyMap {
 2. binding-id 在同一 namespace 内解析方式一致（不混合 service id 与 factor code；门禁：`scripts/check/check-ontology-coords.ts`）
 3. 跨 NS 不互通
 
+##### 11.11.4.3.1 blocks[] 条目可选字段：preset 与 blockVersion
+
+| 字段 | 类型 | 语义 | 判据 |
+| --- | --- | --- | --- |
+| `preset` | `string`（kebab-case） | 选用的块预设变体 id——MUST 引用该块 `block.json#presets[].id`（定义归块、选择归组装，与 R1 组合键哲学一致；悬空引用被拒） | `scripts/check/check-block-json.ts` R14 |
+| `blockVersion` | `string`（semver） | 本模块已对齐的 `block.json#version` 依赖钉：缺省 = `unpinned`，与当前块版本不等 = `pending`（爆炸半径可见） | Meta `GET /blocks` 的 `sharing.consumerStatus` 派生；`?updates=pending` 过滤 |
+
+**前端消费边界**：`blocks[].label` 等字段的「与前端 App.tsx 的 blockAssembly 运行时副本逐字段一致」
+约束限于**前端已消费的字段集**；`preset`/`blockVersion` 为组装元数据（当前由设计/组装链消费），
+可选存在不触发前端副本同步义务。模块前端按 preset 变体渲染属 ns 采纳期工作。
+
 ##### 11.11.4.4 layer 语义
 
 `module.json` 的 `layer` 字段标识模块在依赖拓扑中的层级（Rust 类型 `i32`，项目 UI 展示 L0–L5 范围）：
@@ -1720,14 +1852,14 @@ interface BlockNavKeyMap {
 | `--primary`            | `355 68% 48%`                 | HSL 主色                        |
 | `--primary-foreground` | `0 0% 100%` / `355 68% 27%`   | 主色上文字（对比度 MUST ≥ 4.5:1） |
 | `--primary-text`       | `355 68% 30%`（浅主色）        | 主色作文字用（与白底 ≥ 4.5:1；用法 `text-primary-text`） |
-| `--primary-bg`         | `355 68% 48% / 0.08`          | 低透明背景，用于选中行/图标容器 |
+
+**自动派生、无需定义的模块变量**：`--primary-bg` / `--primary-bg-hover`（低透明背景，用于选中行 / 图标容器）由 `theme-base.css` 按模块的 `--primary` 派生——亮色 `:where([class^="mod-"])` 取 0.08 / 0.12，暗色 `.dark [class^="mod-"]` 取 0.15 / 0.22；仅当需要不同取值时才显式声明（亮色下显式声明恒优先，暗色下经 `.dark .mod-{name}` 覆盖）。两条派生规则都只在 `mod-` 为元素**首个**类名时命中；`mod-` 类不在首位的元素（如抽屉 / 弹层正文上的作用域类）须显式声明浅底档。
 
 **推荐定义的模块变量**：
 
 | 变量                 | 说明           |
 | -------------------- | -------------- |
 | `--primary-hover`    | 主按钮悬停     |
-| `--primary-bg-hover` | 低透明背景悬停 |
 
 模块 `theme.css` 必须 `@import "@alioth/components/theme-base.css";` 并添加 `@source "../../../../Framework/frontend/components/src";`，确保 Tailwind v4 能扫描到组件类名。
 
@@ -1985,6 +2117,7 @@ const [expanded, setExpanded] = useState<Record<string, boolean>>(() => {
 - 层级缩进使用 CSS padding/margin，不得使用动态 `paddingLeft` inline style
 - 表头列 padding 必须与数据行组件 padding 一致
 - 树形表行必须 `white-space: nowrap`，禁止行内换行
+- 树形表表头行 MUST 在数据滚动体内 `sticky top-0` + 不透明背景固定；表格标题行/工具栏 MUST 在滚动体外 `shrink-0`，数据行滚动时标题行与表头行都不动（正本 = `DATA_SURFACE_SPEC.md` DS-2）
 - 树形表不得使用入场动画或行过渡动画
 - 展开按钮占位必须使用 `visibility: hidden`，不得使用 `display: none`
 

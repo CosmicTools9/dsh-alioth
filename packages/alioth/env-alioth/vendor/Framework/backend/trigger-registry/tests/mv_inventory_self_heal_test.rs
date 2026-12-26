@@ -9,9 +9,14 @@
 
 use common::testing::connect_test_db;
 
+/// 两用例共享同一测试库，且用例 1 会 `DROP MATERIALIZED VIEW`——串行执行，
+/// 避免并行时对方把视图移除（`cargo test` 默认线程池并行跑同 binary 的用例）。
+static DB_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
 #[tokio::test]
 #[ignore = "需 DATABASE_URL 测试库"]
 async fn ensure_mv_inventory_self_heals() {
+    let _guard = DB_LOCK.lock().await;
     let url = std::env::var("DATABASE_URL").ok().filter(|s| !s.is_empty());
     let pool = match url {
         Some(_) => connect_test_db().await,
@@ -36,18 +41,36 @@ async fn ensure_mv_inventory_self_heals() {
         return;
     }
 
+    // 声明源列探测（模型同步面）：缺列 ⇒ 自愈必须降级（Ok + 不建视图），
+    // 这是 2026-10-20 启动崩溃的回归判据（ns 库未下发 sk_unit-pricing）。
+    let missing = trigger_registry::stock_materialization::mv_inventory_missing_base_columns(&pool)
+        .await
+        .expect("基表源列探测");
+
     // 准备：若视图已存在则 DROP（模拟缺失状态）；幂等重建由 ensure 完成
     sqlx::query("DROP MATERIALIZED VIEW IF EXISTS isahl.mv_inventory CASCADE")
         .execute(&pool)
         .await
         .expect("清理视图");
 
-    // 自愈：首次调用创建视图 + 索引 + 初始 REFRESH
+    // 可观测状态（交接单 §2）：视图缺失态可区分
+    let before = trigger_registry::stock_materialization::mv_inventory_status(&pool)
+        .await
+        .expect("mv_inventory_status");
+    if missing.is_empty() {
+        assert_eq!(before.state, "missing");
+        assert!(!before.ready && !before.populated);
+    } else {
+        assert_eq!(before.state, "missing_base_columns");
+        assert_eq!(before.missing_base_columns, missing);
+    }
+
+    // 自愈：首次调用创建视图 + 索引 + 初始 REFRESH（缺列时 = 降级 warn + Ok）
     trigger_registry::stock_materialization::ensure_mv_inventory(&pool)
         .await
-        .expect("ensure_mv_inventory 应自愈创建成功");
+        .expect("ensure_mv_inventory 不得因缺列报错（降级为 Ok）");
 
-    // 验证 1：视图存在于 pg_matviews
+    // 验证 1：视图存在性——缺列态 MUST NOT 创建；列齐态 MUST 就绪
     let exists: bool = sqlx::query_scalar(
         "SELECT EXISTS (SELECT 1 FROM pg_matviews \
          WHERE schemaname = 'isahl' AND matviewname = 'mv_inventory')",
@@ -55,15 +78,32 @@ async fn ensure_mv_inventory_self_heals() {
     .fetch_one(&pool)
     .await
     .expect("视图存在性查询");
+    if !missing.is_empty() {
+        assert!(
+            !exists,
+            "基表缺声明源列 {missing:?} 时视图 MUST NOT 被创建（降级保留既有定义）"
+        );
+        // 降级幂等：再次调用仍 Ok
+        trigger_registry::stock_materialization::ensure_mv_inventory(&pool)
+            .await
+            .expect("降级态幂等调用应 Ok");
+        return;
+    }
     assert!(exists, "自愈后视图应就绪");
 
+    let after = trigger_registry::stock_materialization::mv_inventory_status(&pool)
+        .await
+        .expect("mv_inventory_status");
+    assert_eq!(after.state, "ready");
+    assert!(after.ready && after.populated);
+
     // 验证 2：视图可查询（结构正确——列齐备；空集时查询本身不报错）
-    let row: Option<(i64, i64, Option<f64>, Option<f64>)> = sqlx::query_as(
-        "SELECT production_id, storage_id, qty::float8, capacity::float8 FROM isahl.mv_inventory LIMIT 1",
-    )
-    .fetch_optional(&pool)
-    .await
-    .expect("视图应可查询（无数据时返回 None 而非报错）");
+    // 只用非空列 `id` 作锚：`production_id`/`storage_id` 来自 ref_left/ref_right（可空）。
+    let row: Option<(i64, Option<f64>, Option<f64>)> =
+        sqlx::query_as("SELECT id, qty::float8, capacity::float8 FROM isahl.mv_inventory LIMIT 1")
+            .fetch_optional(&pool)
+            .await
+            .expect("视图应可查询（无数据时返回 None 而非报错）");
     let _ = row; // 空集合法——证明视图可执行查询且含 capacity 列
 
     // 验证 2b：capacity 列存在（定义漂移校验的前提）
@@ -76,6 +116,30 @@ async fn ensure_mv_inventory_self_heals() {
     .await
     .expect("capacity 列查询");
     assert!(has_cap, "自愈后视图应含 capacity 列");
+
+    // 验证 2c：unit_pricing 列存在（计价单位 = 模型因子 `unit-pricing` / 列 `sk_unit-pricing`）；
+    // legacy 数量单位 `unit`（sk_unit）不应再出现。
+    let has_unit_pricing: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM pg_attribute a JOIN pg_class c ON c.oid = a.attrelid \
+         WHERE c.relname = 'mv_inventory' AND a.attname = 'unit_pricing' \
+           AND a.attnum > 0 AND NOT a.attisdropped)",
+    )
+    .fetch_one(&pool)
+    .await
+    .expect("unit_pricing 列查询");
+    assert!(
+        has_unit_pricing,
+        "mv_inventory 应携带 unit_pricing 列（计价单位来自 sk_unit-pricing）"
+    );
+    let has_legacy_unit: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM pg_attribute a JOIN pg_class c ON c.oid = a.attrelid \
+         WHERE c.relname = 'mv_inventory' AND a.attname = 'unit' \
+           AND a.attnum > 0 AND NOT a.attisdropped)",
+    )
+    .fetch_one(&pool)
+    .await
+    .expect("legacy unit 列查询");
+    assert!(!has_legacy_unit, "mv_inventory 不应携带 legacy unit 列");
 
     // 验证 3：幂等——再次调用零副作用
     trigger_registry::stock_materialization::ensure_mv_inventory(&pool)
@@ -98,15 +162,32 @@ async fn ensure_mv_inventory_self_heals() {
 async fn mv_inventory_multi_metric_materializes() {
     use trigger_registry::stock_materialization::{ensure_mv_inventory, StockDim};
 
+    let _guard = DB_LOCK.lock().await;
     let pool = connect_test_db().await;
+    let missing = trigger_registry::stock_materialization::mv_inventory_missing_base_columns(&pool)
+        .await
+        .expect("基表源列探测");
+    if !missing.is_empty() {
+        eprintln!("skipped: 基表缺声明源列 {missing:?}（模型未同步）——mv_inventory 降级未建");
+        return;
+    }
     ensure_mv_inventory(&pool).await.expect("视图就绪");
+
+    // 前置清场：前轮失败会残留 fixture（唯一键 `(ref_left, ref_right, qk_period)` 投毒）
+    for sql in [
+        r#"DELETE FROM isahl."zc_id_prod-payload_rr_stor-container" WHERE code LIKE 'MM-ROW%'"#,
+        r#"DELETE FROM isahl."zc_id_scal-common" WHERE code LIKE 'MM-%'"#,
+        r#"DELETE FROM isahl."zc_id_scal-amount" WHERE code LIKE 'MM-%'"#,
+    ] {
+        sqlx::query(sql).execute(&pool).await.expect("前置清场");
+    }
 
     let mut tx = pool.begin().await.expect("begin tx");
 
     // fixture：rr_storage 行 + 四计量标量（scal-common ×3 + scal-amount ×1）
     let qty_s: i64 = sqlx::query_scalar(
         r#"INSERT INTO isahl."zc_id_scal-common" (id, code, notice, mark, created_by_id)
-           VALUES (isahl.gen_next_uid(419), $1, 'MM', $2::numeric, 1) RETURNING id"#,
+           VALUES (isahl.gen_next_uid(554), $1, 'MM', $2::numeric, 1) RETURNING id"#,
     )
     .bind("MM-QTY")
     .bind(10)
@@ -115,7 +196,7 @@ async fn mv_inventory_multi_metric_materializes() {
     .expect("qty");
     let w_s: i64 = sqlx::query_scalar(
         r#"INSERT INTO isahl."zc_id_scal-common" (id, code, notice, mark, created_by_id)
-           VALUES (isahl.gen_next_uid(419), $1, 'MM', $2::numeric, 1) RETURNING id"#,
+           VALUES (isahl.gen_next_uid(554), $1, 'MM', $2::numeric, 1) RETURNING id"#,
     )
     .bind("MM-W")
     .bind(20)
@@ -124,7 +205,7 @@ async fn mv_inventory_multi_metric_materializes() {
     .expect("w");
     let v_s: i64 = sqlx::query_scalar(
         r#"INSERT INTO isahl."zc_id_scal-common" (id, code, notice, mark, created_by_id)
-           VALUES (isahl.gen_next_uid(419), $1, 'MM', $2::numeric, 1) RETURNING id"#,
+           VALUES (isahl.gen_next_uid(554), $1, 'MM', $2::numeric, 1) RETURNING id"#,
     )
     .bind("MM-V")
     .bind(30)
@@ -133,7 +214,7 @@ async fn mv_inventory_multi_metric_materializes() {
     .expect("v");
     let amt_s: i64 = sqlx::query_scalar(
         r#"INSERT INTO isahl."zc_id_scal-amount" (id, code, notice, mark, created_by_id)
-           VALUES (isahl.gen_next_uid(416), 'MM-AMT', 'MM', 40::numeric, 1) RETURNING id"#,
+           VALUES (isahl.gen_next_uid(551), 'MM-AMT', 'MM', 40::numeric, 1) RETURNING id"#,
     )
     .fetch_one(&mut *tx)
     .await
@@ -141,7 +222,7 @@ async fn mv_inventory_multi_metric_materializes() {
     let row_id: i64 = sqlx::query_scalar(
         r#"INSERT INTO isahl."zc_id_prod-payload_rr_stor-container"
            (id, code, notice, ref_left, ref_right, qk_qty, qk_w_qty, qk_v_qty, qk_amount, created_by_id)
-           VALUES (isahl.gen_next_uid(517), 'MM-ROW', 'MM多计量', 900001, 900002, $1, $2, $3, $4, 1)
+           VALUES (isahl.gen_next_uid(498), 'MM-ROW', 'MM多计量', 900001, 900002, $1, $2, $3, $4, 1)
            RETURNING id"#,
     )
     .bind(qty_s).bind(w_s).bind(v_s).bind(amt_s)
@@ -193,7 +274,7 @@ async fn mv_inventory_multi_metric_materializes() {
     let mut tx2 = pool.begin().await.expect("begin tx2");
     let qty_s2: i64 = sqlx::query_scalar(
         r#"INSERT INTO isahl."zc_id_scal-common" (id, code, notice, mark, created_by_id)
-           VALUES (isahl.gen_next_uid(419), $1, 'MM', $2::numeric, 1) RETURNING id"#,
+           VALUES (isahl.gen_next_uid(554), $1, 'MM', $2::numeric, 1) RETURNING id"#,
     )
     .bind("MM-QTY2")
     .bind(10)
@@ -202,7 +283,7 @@ async fn mv_inventory_multi_metric_materializes() {
     .expect("qty2");
     let w_s2: i64 = sqlx::query_scalar(
         r#"INSERT INTO isahl."zc_id_scal-common" (id, code, notice, mark, created_by_id)
-           VALUES (isahl.gen_next_uid(419), $1, 'MM', $2::numeric, 1) RETURNING id"#,
+           VALUES (isahl.gen_next_uid(554), $1, 'MM', $2::numeric, 1) RETURNING id"#,
     )
     .bind("MM-W2")
     .bind(20)
@@ -211,7 +292,7 @@ async fn mv_inventory_multi_metric_materializes() {
     .expect("w2");
     let v_s2: i64 = sqlx::query_scalar(
         r#"INSERT INTO isahl."zc_id_scal-common" (id, code, notice, mark, created_by_id)
-           VALUES (isahl.gen_next_uid(419), $1, 'MM', $2::numeric, 1) RETURNING id"#,
+           VALUES (isahl.gen_next_uid(554), $1, 'MM', $2::numeric, 1) RETURNING id"#,
     )
     .bind("MM-V2")
     .bind(30)
@@ -220,7 +301,7 @@ async fn mv_inventory_multi_metric_materializes() {
     .expect("v2");
     let amt_s2: i64 = sqlx::query_scalar(
         r#"INSERT INTO isahl."zc_id_scal-amount" (id, code, notice, mark, created_by_id)
-           VALUES (isahl.gen_next_uid(416), 'MM-AMT2', 'MM', 40::numeric, 1) RETURNING id"#,
+           VALUES (isahl.gen_next_uid(551), 'MM-AMT2', 'MM', 40::numeric, 1) RETURNING id"#,
     )
     .fetch_one(&mut *tx2)
     .await
@@ -228,7 +309,7 @@ async fn mv_inventory_multi_metric_materializes() {
     sqlx::query(
         r#"INSERT INTO isahl."zc_id_prod-payload_rr_stor-container"
            (id, code, notice, ref_left, ref_right, qk_qty, qk_w_qty, qk_v_qty, qk_amount, created_by_id)
-           VALUES (isahl.gen_next_uid(517), 'MM-ROW2', 'MM多计量2', 900003, 900004, $1, $2, $3, $4, 1)"#,
+           VALUES (isahl.gen_next_uid(498), 'MM-ROW2', 'MM多计量2', 900003, 900004, $1, $2, $3, $4, 1)"#,
     )
     .bind(qty_s2).bind(w_s2).bind(v_s2).bind(amt_s2)
     .execute(&mut *tx2).await.expect("row2");

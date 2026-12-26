@@ -91,6 +91,12 @@ fn configure_auth_face(cfg: &mut web::ServiceConfig) {
         // （2026-09-24 双前缀修复后实证）
         .configure(auth::mfa_management::configure_routes)
         .configure(auth::notification_preferences::configure_routes)
+        // `/me/token-policy` MUST 先于 `scope("/me")`（profile）注册：actix scope 前缀匹配
+        // 不回退，后注册会被 `/me` 吞成 404。
+        .route(
+            "/me/token-policy",
+            web::get().to(auth::token_ttl::policy_handler),
+        )
         .configure(auth::profile::configure_routes)
         .configure(auth::social::configure)
         .configure(auth::portal::configure_routes)
@@ -243,6 +249,9 @@ fn build_auth_state(config: &Config) -> std::io::Result<AuthState> {
     // 注入内部令牌的 iss/aud 绑定（单第一方场景：audience == issuer）。
     // 必须在签发/验证任何令牌之前完成，decode_token 会强制校验这两个声明。
     auth::jwt::configure_token_validation(config.oidc_issuer.clone(), config.oidc_issuer.clone());
+    // 登录令牌 TTL 单源：先以部署 env 初始化；持久化行随后由启动链异步载入
+    // （`load_from_db`），admin PUT 再在写库成功后更新。
+    auth::token_ttl::configure(config.jwt_access_expiry, config.jwt_refresh_expiry);
     Ok(AuthState {
         jwt_private_key,
         jwt_public_key,
@@ -261,8 +270,8 @@ fn build_oauth_state(auth_state: &AuthState) -> auth::oauth_callback::OAuthAuthS
     auth::oauth_callback::OAuthAuthState {
         jwt_private_key: auth_state.jwt_private_key.clone(),
         jwt_public_key: auth_state.jwt_public_key.clone(),
-        jwt_access_expiry_secs: auth_state.jwt_access_expiry_secs,
-        jwt_refresh_expiry_secs: auth_state.jwt_refresh_expiry_secs,
+        jwt_access_expiry_secs: crate::auth::token_ttl::access_secs(),
+        jwt_refresh_expiry_secs: crate::auth::token_ttl::refresh_secs(),
     }
 }
 
@@ -300,6 +309,14 @@ pub fn assemble_embedded(
     wx_drivers: Vec<Box<dyn common::WechatMiniappLogin>>,
 ) -> std::io::Result<EmbeddedSso> {
     let auth_state = build_auth_state(&config)?;
+    // 内嵌形态同步接口（sso-embedded-assembly 契约）：持久化 TTL 以启动任务载入，
+    // 首个请求前通常已完成；admin PUT 在当前进程内即时生效，不依赖该载入。
+    {
+        let pool = pool.clone();
+        actix_web::rt::spawn(async move {
+            auth::token_ttl::load_from_db(&pool).await;
+        });
+    }
     Ok(EmbeddedSso {
         oauth_state: web::Data::new(build_oauth_state(&auth_state)),
         ws_state: web::Data::new(websocket::AppState::new()),
@@ -317,7 +334,15 @@ pub fn spawn_background(pool: sqlx::PgPool) {
 }
 
 /// Build a standalone SSO HTTP server (backward compatible).
+/// 兼容入口（无 driver 注入）；remote 形态由 ns 组合根经 build_server_with_drivers 供给。
 pub async fn build_server(config: Config) -> std::io::Result<actix_web::dev::Server> {
+    build_server_with_drivers(config, Vec::new()).await
+}
+
+pub async fn build_server_with_drivers(
+    config: Config,
+    wx_drivers: Vec<Box<dyn common::WechatMiniappLogin>>,
+) -> std::io::Result<actix_web::dev::Server> {
     use actix_web::{middleware::Logger, App, HttpResponse, HttpServer};
 
     // CSRF 生产 fail-loud（implement-csrf-protection design.md §9）：识别为生产而
@@ -346,12 +371,38 @@ pub async fn build_server(config: Config) -> std::io::Result<actix_web::dev::Ser
     // 自动跳过（幂等，无重复 DDL）；函数内部各步失败仅 WARN（不阻断启动，与上方 ensure 同口径）。
     ngac::ensure::ensure_ngac_extension_tables(&pool).await;
 
+    // 策略图暖机（首请求延迟）：`ensure_policy_loaded` 首次全量装载约数秒，
+    // 若等到首个 PDP 请求才做，登录后首个列表/写请求会整体变慢。启动期异步预热，
+    // 失败仅 WARN（请求路径仍有 ensure 兜底，不改变可用性）。
+    {
+        let warm_pool = pool.clone();
+        actix_web::rt::spawn(async move {
+            let pip = ngac::pip::PostgresPip::new(warm_pool);
+            match ngac::pdp::Pdp::global().ensure_policy_loaded(&pip).await {
+                Ok(()) => log::info!("NGAC policy graph warmed"),
+                Err(e) => log::warn!("NGAC policy graph warmup failed: {e}"),
+            }
+        });
+    }
+
     // NGAC 判定链 PIP 段函数（`effective_ua_ids` → `is_admin`，唯一实现）启动幂等 ensure：
     // 阻塞式（判据面缺失会让管理面门控/列表查询报错）→ 失败 loud 但不阻断启动
     // （`is_admin_user` 内亦有懒 ensure 兜底）。
     if let Err(e) = common::permissions::ensure_ngac_predicate_fns(&pool).await {
         common::telemetry::warn!("ensure ngac predicate fns failed: {}", e);
     }
+
+    // 属权/创建者派生点查表参注册表（平台默认集；嵌入形态 Gateway 组合根随后注册
+    // ns 全量注册表并覆盖同键）：避免 `lifecycle_own_res` 因缺表回退全继承族扫描。
+    let base_registry =
+        ngac_contract::resource_registry::ResourceRegistry::new().with_alioth_defaults();
+    ngac_host::register_ownership_tables(
+        base_registry
+            .list_types()
+            .into_iter()
+            .filter(|d| !d.table_name.is_empty())
+            .map(|d| (d.type_name.clone(), d.table_name.clone())),
+    );
 
     // Trigger smart registry（move-chat-admin-agents-to-sso）：admin/agents 写路径经
     // crud::trigger 依赖进程级 registry。embedded 形态由 Gateway host 的 init_framework
@@ -383,6 +434,8 @@ pub async fn build_server(config: Config) -> std::io::Result<actix_web::dev::Ser
     }
     // 装配单源 = `build_auth_state`（含令牌校验域注入 + jwt 材料派生；内嵌形态同源复用）。
     let auth_state = build_auth_state(&config)?;
+    // 持久化 TTL 覆盖 env 默认值（行缺失/读失败仅 WARN，不阻断启动）。
+    auth::token_ttl::load_from_db(&pool).await;
 
     let server_addr = config.server_addr.clone();
     let ws_app_state = web::Data::new(websocket::AppState::new());
@@ -393,9 +446,17 @@ pub async fn build_server(config: Config) -> std::io::Result<actix_web::dev::Ser
 
     log::info!("SSO Service listening on {}", server_addr);
 
+    // 微信小程序注册表（remote 形态缺此 Data ⇒ /auth/wechat/miniapp/login 抛
+
+    // "Requested application data is not configured correctly" 500；空集 ⇒ 400 fail-closed）
+
+    let wx_miniapp_registry =
+        web::Data::new(common::WechatMiniappRegistry::with_drivers(wx_drivers));
+
     let http_server = HttpServer::new(move || {
         let cors = common::build_cors().expect("Failed to build CORS config");
         App::new()
+            .wrap(common::http_envelope::envelope_middleware())
             .wrap(cors)
             .wrap(Logger::default())
             .wrap(auth::middleware::RequireAuth::new())
@@ -406,6 +467,7 @@ pub async fn build_server(config: Config) -> std::io::Result<actix_web::dev::Ser
             .app_data(web::Data::new(build_email_service(&config, &pool)))
             .app_data(web::Data::new(build_sms_service(&pool)))
             .app_data(web::Data::new(build_oauth_state(&auth_state)))
+            .app_data(wx_miniapp_registry.clone())
             .route(
                 "/health",
                 web::get()

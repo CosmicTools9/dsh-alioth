@@ -19,10 +19,7 @@ log = { workspace = true }
 runtime-contract = { path = "../runtime-contract" }
 rhai = { version = "1", features = ["serde", "internals"] }
 
-[dev-dependencies]
-criterion = { workspace = true }
 
-[[bench]]
-name = "runtime_benchmarks"
-harness = false
-
+# 继承平台根 [workspace.lints.cargo]（cargo 1.100 目录 manifest 裁决，见根 Cargo.toml）。
+[lints]
+workspace = true

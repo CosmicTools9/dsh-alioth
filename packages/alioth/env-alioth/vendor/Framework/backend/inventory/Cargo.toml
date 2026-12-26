@@ -9,10 +9,19 @@ actix-web = { workspace = true }
 sqlx = { workspace = true }
 serde = { workspace = true, features = ["derive"] }
 chrono = { workspace = true }
-thiserror = { workspace = true }
 rust_decimal = { workspace = true }
 async-trait = { workspace = true }
 common = { path = "../common" }
 crud = { path = "../crud" }
+ontology-binding = { path = "../ontology-binding" }
+log = { workspace = true }
+trigger-registry = { path = "../trigger-registry" }
 
 [dev-dependencies]
+async-trait = { workspace = true }
+common = { path = "../common" }
+tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
+
+# 继承平台根 [workspace.lints.cargo]（cargo 1.100 目录 manifest 裁决，见根 Cargo.toml）。
+[lints]
+workspace = true

@@ -113,14 +113,20 @@ pub async fn grant_resource_rights(
             .await
             .map_err(|e| sqlx::Error::Protocol(e.to_string()))?;
     if affected > 0 {
-        // grant 只回行数 ⇒ 同事务内回查受影响行以取镜像
+        // grant 只回行数 ⇒ 同事务内回查受影响关联行以取镜像。
+        // 对象键 = `(resource_type, fk_resource)` 解析 OA id，不能把资源 id 当 OA id。
         if let Some(id) = sqlx::query_scalar::<_, i64>(
             "SELECT a.id FROM isahl_auth.ngac_association a \
-             JOIN isahl_auth.ngac_user_attribute ua ON ua.id = a.fk_user_attribute \
-             WHERE ua.o_name = $1 AND a.fk_object_attribute = $2 AND a.deleted_at IS NULL \
+             JOIN isahl_auth.ngac_object_attribute oa \
+               ON oa.id = a.fk_object_attribute \
+             JOIN isahl_auth.ngac_user_attribute ua \
+               ON ua.id = a.fk_user_attribute \
+             WHERE ua.o_name = $1 AND oa.resource_type = $2 AND oa.fk_resource = $3 \
+               AND a.deleted_at IS NULL \
              ORDER BY a.id LIMIT 1",
         )
         .bind(ua_name)
+        .bind(resource_type)
         .bind(resource_id)
         .fetch_optional(&mut *tx)
         .await?
@@ -253,11 +259,8 @@ pub async fn create_prohibition(
     let right_ids = resolve_right_ids(&mut tx, rights).await?;
     let id: i64 = sqlx::query_scalar(
         "INSERT INTO isahl_auth.ngac_prohibition \
-         (fk_user_attribute, fk_object_attribute, ak_access_rights, fk_policy_class, created_by_id) \
-         SELECT $1, $2, $3, \
-                COALESCE((SELECT fk_policy_class FROM isahl_auth.ngac_object_attribute WHERE id = $2), 1), \
-                $4 \
-         RETURNING id",
+         (fk_user_attribute, fk_object_attribute, ak_access_rights, created_by_id) \
+         VALUES ($1, $2, $3, $4) RETURNING id",
     )
     .bind(ua_id)
     .bind(oa_id)
@@ -375,7 +378,7 @@ pub async fn delete_prohibition(
 // UA 指派（user_assignment）
 // ============================================================
 
-/// 指派 UA（`false` = 已存在，幂等无变更 ⇒ 不写审计）。
+/// 指派 UA（`false` = 已有有效绑定，幂等无变更 ⇒ 不写审计；软删行重绑恢复并写 update 审计）。
 pub async fn assign_user_attribute(
     pool: &PgPool,
     actor: &Actor,
@@ -383,6 +386,51 @@ pub async fn assign_user_attribute(
     ua_id: i64,
 ) -> Result<bool, sqlx::Error> {
     let mut tx = pool.begin().await?;
+    // 唯一键覆盖软删行：先锁行区分「有效绑定」与「仅软删行」——
+    // `ON CONFLICT DO NOTHING` 会把软删重绑误判为已存在且零审计。
+    let existing: Option<(i64, bool)> = sqlx::query_as(
+        "SELECT id, (deleted_at IS NOT NULL) FROM isahl_auth.ngac_user_rr_attribute \
+         WHERE fk_user = $1 AND fk_user_attribute = $2 FOR UPDATE",
+    )
+    .bind(user_id)
+    .bind(ua_id)
+    .fetch_optional(&mut *tx)
+    .await?;
+    if let Some((binding_id, is_deleted)) = existing {
+        if !is_deleted {
+            return Ok(false);
+        }
+        let old_values = user_rr_mirror_tx(&mut tx, user_id, ua_id).await?;
+        let r = sqlx::query(
+            "UPDATE isahl_auth.ngac_user_rr_attribute \
+             SET deleted_at = NULL, updated_at = NOW(), updated_by_id = $2 \
+             WHERE id = $1 AND deleted_at IS NOT NULL",
+        )
+        .bind(binding_id)
+        .bind(actor.user_id)
+        .execute(&mut *tx)
+        .await?;
+        if r.rows_affected() == 0 {
+            return Ok(false);
+        }
+        let new_values = user_rr_mirror_tx(&mut tx, user_id, ua_id).await?;
+        write_audit_tx(
+            &mut tx,
+            &AuditRecord {
+                action: "update",
+                entity_type: "user_assignment",
+                entity_id: binding_id,
+                old_values,
+                new_values,
+                actor: actor.user_id,
+                session_id: actor.session_id.clone(),
+                ip_address: actor.ip_address.clone(),
+            },
+        )
+        .await?;
+        tx.commit().await?;
+        return Ok(true);
+    }
     let inserted: Option<(i64,)> = sqlx::query_as(
         "INSERT INTO isahl_auth.ngac_user_rr_attribute (fk_user, fk_user_attribute, created_by_id) \
          VALUES ($1, $2, $3) \

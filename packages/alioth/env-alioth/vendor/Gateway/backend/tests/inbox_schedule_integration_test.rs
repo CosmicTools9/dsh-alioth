@@ -5,11 +5,197 @@
 //! 使用 aliothstudio_test 数据库，自建自清 fixture。
 
 use ::common::testing::connect_test_db;
+use actix_web::dev::Service;
+use actix_web::HttpMessage;
 use sqlx::PgPool;
 
 // ── Helpers ─────────────────────────────────────────────────────────────────
 
+/// 测试账号（**登录账号 id** —— 消息发送方身份经 auth_users.entity_id 链解析）
+///
+/// `ensure_test_sender/recipient` 已建立 entity → contact → info 链；本函数只补账号行，
+/// 使 `ContactsService::resolve_user_contact` 可解析（与 Gateway 生产链一致）。
+async fn ensure_test_user(pool: &PgPool, user_id: i64, entity_id: i64, username: &str) {
+    sqlx::query(
+        r#"INSERT INTO isahl_auth.auth_users (id, username, entity_id, created_at, updated_at)
+           VALUES ($1, $2, $3, NOW(), NOW())
+           ON CONFLICT (id) DO UPDATE SET entity_id = EXCLUDED.entity_id, username = EXCLUDED.username"#,
+    )
+    .bind(user_id)
+    .bind(username)
+    .bind(entity_id)
+    .execute(pool)
+    .await
+    .expect("insert test auth user");
+}
+
+/// 一套完整身份 fixture（账号 → 实体 → 联系人 → 联系方式）
+///
+/// 各测试 MUST 使用互不重叠的 id：`cleanup_inbox_fixtures` 会按 id 删除，
+/// 并行执行时共享 id 会被彼此清掉（2026-11-05 实测 outbox 用例因此失败）。
+struct TestIdentity {
+    user_id: i64,
+    entity_id: i64,
+    contact_id: i64,
+    info_id: i64,
+    name: &'static str,
+}
+
+const OUTBOX_SENDER: TestIdentity = TestIdentity {
+    user_id: -9995,
+    entity_id: -9994,
+    contact_id: -99972,
+    info_id: -99971,
+    name: "T2.3发件箱发件人",
+};
+
+const OUTBOX_RECIPIENT: TestIdentity = TestIdentity {
+    user_id: -9993,
+    entity_id: -9992,
+    contact_id: -99921,
+    info_id: -99920,
+    name: "T2.3发件箱收件人",
+};
+
+/// 建立 identity 链（实体叶 + 联系人 + 联系方式 + 账号）；返回 contact id
+async fn ensure_test_identity(pool: &PgPool, identity: &TestIdentity) -> i64 {
+    let TestIdentity {
+        user_id,
+        entity_id,
+        contact_id,
+        info_id,
+        name,
+    } = *identity;
+
+    sqlx::query(
+        r#"INSERT INTO isahl."zc_id_orga-non-banking-legal"
+             (id, notice, _t_, _f_, created_at, updated_at, dk_scene, dk_factor, dk_function)
+           VALUES ($1, $2, '测试', '测试', NOW(), NOW(),
+                   (SELECT id FROM isahl.zc_id_scene    WHERE code = 'JE'   AND deleted_at IS NULL LIMIT 1),
+                   (SELECT id FROM isahl.zc_id_factor   WHERE code = 'FJA'  AND deleted_at IS NULL LIMIT 1),
+                   (SELECT id FROM isahl.zc_id_function WHERE code = '↑_DA' AND deleted_at IS NULL LIMIT 1))
+           ON CONFLICT (id) DO NOTHING"#,
+    )
+    .bind(entity_id)
+    .bind(name)
+    .execute(pool)
+    .await
+    .expect("insert entity leaf");
+
+    let (dk_scene, dk_factor, dk_function) = ontology_binding::resolve(pool, ("TX", "FJA", "↓_GG"))
+        .await
+        .expect("resolve contacts coords");
+    sqlx::query(
+        r#"INSERT INTO isahl.zc_id_contacts (id, notice, _t_, _f_, created_at, updated_at, dk_scene, dk_factor, dk_function)
+           VALUES ($1, $2, '测试', '测试', NOW(), NOW(), $3, $4, $5)
+           ON CONFLICT (id) DO UPDATE SET notice = EXCLUDED.notice"#,
+    )
+    .bind(contact_id)
+    .bind(name)
+    .bind(dk_scene)
+    .bind(dk_factor)
+    .bind(dk_function)
+    .execute(pool)
+    .await
+    .expect("insert contact");
+
+    sqlx::query(
+        r#"INSERT INTO isahl.zc_id_entity_rr_contacts (ref_left, ref_right, created_at, updated_at)
+           VALUES ($1, $2, NOW(), NOW())
+           ON CONFLICT DO NOTHING"#,
+    )
+    .bind(entity_id)
+    .bind(contact_id)
+    .execute(pool)
+    .await
+    .expect("insert entity_rr_contacts");
+
+    let (dk_scene, dk_factor, dk_function) = ontology_binding::resolve(pool, ("RR", "PFA", "↓_MA"))
+        .await
+        .expect("resolve info-isahl coords");
+    sqlx::query(
+        r#"INSERT INTO isahl."zc_id_info-isahl"
+             (id, notice, _t_, _f_, created_at, updated_at, dk_scene, dk_factor, dk_function)
+           VALUES ($1, $2, 'isahl', '测试', NOW(), NOW(), $3, $4, $5)
+           ON CONFLICT (id) DO NOTHING"#,
+    )
+    .bind(info_id)
+    .bind(name)
+    .bind(dk_scene)
+    .bind(dk_factor)
+    .bind(dk_function)
+    .execute(pool)
+    .await
+    .expect("insert info-isahl leaf");
+
+    sqlx::query(
+        r#"INSERT INTO isahl."zc_id_contacts_rr_infos" (ref_left, ref_right, created_at, updated_at)
+           VALUES ($1, $2, NOW(), NOW())
+           ON CONFLICT DO NOTHING"#,
+    )
+    .bind(contact_id)
+    .bind(info_id)
+    .execute(pool)
+    .await
+    .expect("insert contacts_rr_infos");
+
+    ensure_test_user(pool, user_id, entity_id, name).await;
+    contact_id
+}
+
+/// 删除 identity 链（顺序与 ensure 相反；消息由调用方按标题清理）
+async fn cleanup_test_identity(pool: &PgPool, identity: &TestIdentity) {
+    let TestIdentity {
+        user_id,
+        entity_id,
+        contact_id,
+        info_id,
+        ..
+    } = *identity;
+    ::common::testing::cleanup_exec!(
+        pool,
+        "DELETE FROM isahl_auth.auth_users WHERE id = $1",
+        user_id
+    )
+    .ok();
+    ::common::testing::cleanup_exec!(
+        pool,
+        r#"DELETE FROM isahl."zc_id_contacts_rr_infos" WHERE ref_left = $1"#,
+        contact_id
+    )
+    .ok();
+    ::common::testing::cleanup_exec!(
+        pool,
+        r#"DELETE FROM isahl."zc_id_info-isahl" WHERE id = $1"#,
+        info_id
+    )
+    .ok();
+    ::common::testing::cleanup_exec!(
+        pool,
+        "DELETE FROM isahl.zc_id_contacts WHERE id = $1",
+        contact_id
+    )
+    .ok();
+    ::common::testing::cleanup_exec!(
+        pool,
+        "DELETE FROM isahl.zc_id_entity_rr_contacts WHERE ref_left = $1",
+        entity_id
+    )
+    .ok();
+    ::common::testing::cleanup_exec!(
+        pool,
+        r#"DELETE FROM isahl."zc_id_orga-non-banking-legal" WHERE id = $1"#,
+        entity_id
+    )
+    .ok();
+}
+
 // ── T2.3: 站内信 send / reply ───────────────────────────────────────────────
+
+/// 共享固定 fixture（`ensure_test_sender/recipient` 用 -9999/-9998 一套 id）⇒ 使用它们的用例
+/// MUST 互斥执行：并行时彼此的 `cleanup_inbox_fixtures` 会在对方夹具就绪后删除其行
+/// （2026-11-05 实测：加入第三条用例后 send/reply 交替失败）。
+static LEGACY_FIXTURE_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 /// 创建测试用 sender contact（fixture cleanup via negative IDs）
 async fn ensure_test_sender(pool: &PgPool) -> i64 {
@@ -202,65 +388,106 @@ async fn ensure_test_recipient(pool: &PgPool) -> i64 {
 }
 
 async fn cleanup_inbox_fixtures(pool: &PgPool) {
+    // 测试账号（fixture 固定 id）
+    ::common::testing::cleanup_exec!(
+        pool,
+        r#"DELETE FROM isahl_auth.auth_users WHERE id IN (-9997, -9996)"#
+    )
+    .ok();
     // 先删 rr_recipients（消息删除后子查询会落空，固定收件人 ID 兼容历史遗留）
-    sqlx::query(
+    ::common::testing::cleanup_exec!(
+        pool,
         r#"DELETE FROM isahl."zc_id_message_rr_contact-info"
            WHERE ref_left < 0
-              OR ref_right IN (-99992, -99993)
-              OR ref_left IN (SELECT id FROM isahl.zc_id_message WHERE notice LIKE '%T2.3测试%')"#,
+      OR ref_right IN (-99992, -99993)
+      OR ref_left IN (SELECT id FROM isahl.zc_id_message WHERE notice LIKE '%T2.3测试%')"#
     )
-    .execute(pool)
-    .await
     .ok();
     // 再删测试消息（按 title 关键词过滤，含 'Re: ' 前缀的回复）
-    sqlx::query(r#"DELETE FROM isahl.zc_id_message WHERE notice LIKE '%T2.3测试%'"#)
-        .execute(pool)
-        .await
-        .ok();
+    ::common::testing::cleanup_exec!(
+        pool,
+        r#"DELETE FROM isahl.zc_id_message WHERE notice LIKE '%T2.3测试%'"#
+    )
+    .ok();
     // 清理测试 contact 及其关联
-    sqlx::query(r#"DELETE FROM isahl."zc_id_contacts_rr_infos" WHERE ref_left IN (-9999, -9998)"#)
-        .execute(pool)
-        .await
-        .ok();
-    sqlx::query(r#"DELETE FROM isahl.zc_id_contact_infos WHERE id IN (-99991, -99982)"#)
-        .execute(pool)
-        .await
-        .ok();
-    sqlx::query(r#"DELETE FROM isahl."zc_id_info-isahl" WHERE id IN (-99991, -99982)"#)
-        .execute(pool)
-        .await
-        .ok();
-    sqlx::query(r#"DELETE FROM isahl.zc_id_contacts WHERE id IN (-9999, -9998)"#)
-        .execute(pool)
-        .await
-        .ok();
-    sqlx::query(r#"DELETE FROM isahl.zc_id_entity_rr_contacts WHERE ref_left IN (-9999, -9998)"#)
-        .execute(pool)
-        .await
-        .ok();
-    sqlx::query(r#"DELETE FROM isahl.zc_id_entity WHERE id IN (-9999, -9998)"#)
-        .execute(pool)
-        .await
-        .ok();
+    ::common::testing::cleanup_exec!(
+        pool,
+        r#"DELETE FROM isahl."zc_id_contacts_rr_infos" WHERE ref_left IN (-9999, -9998)"#
+    )
+    .ok();
+    ::common::testing::cleanup_exec!(
+        pool,
+        r#"DELETE FROM isahl.zc_id_contact_infos WHERE id IN (-99991, -99982)"#
+    )
+    .ok();
+    ::common::testing::cleanup_exec!(
+        pool,
+        r#"DELETE FROM isahl."zc_id_info-isahl" WHERE id IN (-99991, -99982)"#
+    )
+    .ok();
+    ::common::testing::cleanup_exec!(
+        pool,
+        r#"DELETE FROM isahl.zc_id_contacts WHERE id IN (-9999, -9998)"#
+    )
+    .ok();
+    ::common::testing::cleanup_exec!(
+        pool,
+        r#"DELETE FROM isahl.zc_id_entity_rr_contacts WHERE ref_left IN (-9999, -9998)"#
+    )
+    .ok();
+    ::common::testing::cleanup_exec!(
+        pool,
+        r#"DELETE FROM isahl.zc_id_entity WHERE id IN (-9999, -9998)"#
+    )
+    .ok();
 }
 
 #[tokio::test]
 async fn t2_3_send_message_inserts_recipients() {
     let pool = connect_test_db().await;
+    let _guard = LEGACY_FIXTURE_LOCK.lock().await;
     cleanup_inbox_fixtures(&pool).await;
 
     let sender_contact_id = ensure_test_sender(&pool).await;
+    let sender_info_id = -99991;
+    ensure_test_user(&pool, -9997, -9999, "T2.3发件人").await;
     let recipient_contact_id = ensure_test_recipient(&pool).await;
+    let recipient_info_id: i64 = -99982;
 
-    // 调用 InboxService::send
+    // 契约 = 联系方式 id：误传联系人 id MUST 被拒绝且不落行
+    let bad = framework_inbox::InboxService::send(
+        &pool,
+        -9997,
+        framework_inbox::SendMessageRequest {
+            title: "T2.3测试非法收件人".to_string(),
+            content: "联系人 id 不属于消息层身份空间".to_string(),
+            recipient_ids: vec![recipient_contact_id],
+            previous_id: None,
+        },
+    )
+    .await;
+    assert!(
+        !bad.success,
+        "contact id must be rejected as recipient, got: {}",
+        bad.message
+    );
+    let leaked: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM isahl.zc_id_message WHERE notice = 'T2.3测试非法收件人'",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap_or(0);
+    assert_eq!(leaked, 0, "rejected send must not persist a message row");
+
+    // 调用 InboxService::send（sender = 登录账号 id；recipient = 联系方式 id）
     let req = framework_inbox::SendMessageRequest {
         title: "T2.3测试消息".to_string(),
         content: "这是一条测试消息".to_string(),
-        recipient_ids: vec![recipient_contact_id],
+        recipient_ids: vec![recipient_info_id],
         previous_id: None,
     };
 
-    let resp = framework_inbox::InboxService::send(&pool, sender_contact_id, req).await;
+    let resp = framework_inbox::InboxService::send(&pool, -9997, req).await;
     assert!(resp.success, "send should succeed, got: {}", resp.message);
 
     // 验证消息落库
@@ -273,13 +500,33 @@ async fn t2_3_send_message_inserts_recipients() {
 
     assert_eq!(msg_id, msg_id, "message id should be positive");
 
+    // 发送方身份 = fk_sender-addr（首选联系方式），created_by_id 仅审计
+    let (sender_addr, created_by): (Option<i64>, Option<i64>) = sqlx::query_as(
+        r#"SELECT "fk_sender-addr", created_by_id FROM isahl.zc_id_message WHERE id = $1"#,
+    )
+    .bind(msg_id)
+    .fetch_one(&pool)
+    .await
+    .expect("message row");
+    assert_eq!(
+        sender_addr,
+        Some(sender_info_id),
+        "fk_sender-addr must be the resolved contact info id"
+    );
+    assert_eq!(
+        created_by,
+        Some(-9997),
+        "created_by_id must be the login user"
+    );
+    let _ = sender_contact_id;
+
     // 验证 rr_recipients 落库（写入子表 zc_id_message_rr_contact-info）
     let recipient_count: i64 = sqlx::query_scalar(
         r#"SELECT COUNT(*) FROM isahl."zc_id_message_rr_contact-info"
            WHERE ref_left = $1 AND ref_right = $2"#,
     )
     .bind(msg_id)
-    .bind(recipient_contact_id)
+    .bind(recipient_info_id)
     .fetch_one(&pool)
     .await
     .expect("should find recipient record");
@@ -292,12 +539,13 @@ async fn t2_3_send_message_inserts_recipients() {
            WHERE ref_left = $1 AND ref_right = $2"#,
     )
     .bind(msg_id)
-    .bind(recipient_contact_id)
+    .bind(recipient_info_id)
     .fetch_one(&pool)
     .await
     .unwrap_or(None);
 
     assert_eq!(feedback, None, "unread message should have NULL feedback");
+    let _ = recipient_contact_id;
 
     // 清理
     cleanup_inbox_fixtures(&pool).await;
@@ -306,19 +554,24 @@ async fn t2_3_send_message_inserts_recipients() {
 #[tokio::test]
 async fn t2_3_reply_message_inherits_thread() {
     let pool = connect_test_db().await;
+    let _guard = LEGACY_FIXTURE_LOCK.lock().await;
     cleanup_inbox_fixtures(&pool).await;
 
     let sender_contact_id = ensure_test_sender(&pool).await;
-    let recipient_contact_id = ensure_test_recipient(&pool).await;
+    let sender_info_id = -99991;
+    ensure_test_user(&pool, -9997, -9999, "T2.3发件人").await;
+    let _ = ensure_test_recipient(&pool).await;
+    let recipient_info_id: i64 = -99982;
+    ensure_test_user(&pool, -9996, -9998, "T2.3收件人").await;
 
     // 发送原始消息
     let original_req = framework_inbox::SendMessageRequest {
         title: "T2.3测试回复母消息".to_string(),
         content: "原始消息内容".to_string(),
-        recipient_ids: vec![recipient_contact_id],
+        recipient_ids: vec![recipient_info_id],
         previous_id: None,
     };
-    let resp = framework_inbox::InboxService::send(&pool, sender_contact_id, original_req).await;
+    let resp = framework_inbox::InboxService::send(&pool, -9997, original_req).await;
     assert!(resp.success, "original send should succeed");
 
     let original_msg_id: i64 = sqlx::query_scalar(
@@ -328,15 +581,14 @@ async fn t2_3_reply_message_inherits_thread() {
     .await
     .expect("find original message");
 
-    // 发送回复（recipient 是 original sender）
+    // 回复（收件人 = 联系方式 id；Gateway reply 直接取原消息 fk_sender-addr）
     let reply_req = framework_inbox::SendMessageRequest {
         title: "Re: T2.3测试回复母消息".to_string(),
         content: "这是回复内容".to_string(),
-        recipient_ids: vec![sender_contact_id],
+        recipient_ids: vec![sender_info_id],
         previous_id: Some(original_msg_id),
     };
-    let reply_resp =
-        framework_inbox::InboxService::send(&pool, recipient_contact_id, reply_req).await;
+    let reply_resp = framework_inbox::InboxService::send(&pool, -9996, reply_req).await;
     assert!(reply_resp.success, "reply should succeed");
 
     let reply_msg_id: i64 = sqlx::query_scalar(
@@ -380,17 +632,121 @@ async fn t2_3_reply_message_inherits_thread() {
            WHERE ref_left = $1 AND ref_right = $2"#,
     )
     .bind(reply_msg_id)
-    .bind(sender_contact_id)
+    .bind(sender_info_id)
     .fetch_one(&pool)
     .await
     .unwrap_or(0);
 
     assert_eq!(
         reply_recipient_count, 1,
-        "reply should have original sender as recipient"
+        "reply should have original sender's contact info as recipient"
+    );
+    let _ = sender_contact_id;
+
+    cleanup_inbox_fixtures(&pool).await;
+}
+
+/// 已读：收件人账号按**联系方式 id** 落反馈（历史 contact-id 行有过渡兜底）。
+#[tokio::test]
+async fn t2_3_mark_read_uses_recipient_info_id() {
+    let pool = connect_test_db().await;
+    let _guard = LEGACY_FIXTURE_LOCK.lock().await;
+    cleanup_inbox_fixtures(&pool).await;
+
+    let _ = ensure_test_sender(&pool).await;
+    ensure_test_user(&pool, -9997, -9999, "T2.3发件人").await;
+    let _ = ensure_test_recipient(&pool).await;
+    ensure_test_user(&pool, -9996, -9998, "T2.3收件人").await;
+    let recipient_info_id: i64 = -99982;
+
+    let req = framework_inbox::SendMessageRequest {
+        title: "T2.3测试已读".to_string(),
+        content: "已读身份空间".to_string(),
+        recipient_ids: vec![recipient_info_id],
+        previous_id: None,
+    };
+    let resp = framework_inbox::InboxService::send(&pool, -9997, req).await;
+    assert!(resp.success, "send should succeed, got: {}", resp.message);
+
+    let msg_id: i64 = sqlx::query_scalar(
+        "SELECT id FROM isahl.zc_id_message WHERE notice = 'T2.3测试已读' AND deleted_at IS NULL",
+    )
+    .fetch_one(&pool)
+    .await
+    .expect("find sent message");
+
+    let read = framework_inbox::InboxService::mark_read(&pool, msg_id, -9996).await;
+    assert!(read.success, "mark_read should succeed: {}", read.message);
+
+    let feedback: Option<String> = sqlx::query_scalar(
+        r#"SELECT feedback::text FROM isahl."zc_id_message_rr_contact-info"
+           WHERE ref_left = $1 AND ref_right = $2"#,
+    )
+    .bind(msg_id)
+    .bind(recipient_info_id)
+    .fetch_one(&pool)
+    .await
+    .unwrap_or(None);
+
+    assert_eq!(
+        feedback.as_deref(),
+        Some("read"),
+        "read state must be recorded on the recipient's contact info id"
     );
 
     cleanup_inbox_fixtures(&pool).await;
+}
+
+/// 发件箱：按发送方身份（`fk_sender-addr`）可见本人消息，他人不可见。
+///
+/// 使用**自持 fixture**（`OUTBOX_SENDER/RECIPIENT`）：与 T2.3 两条用例并行时，
+/// 共享 fixture 会被对方的 `cleanup_inbox_fixtures` 清掉。
+#[tokio::test]
+async fn t2_3_outbox_lists_own_sent_messages() {
+    let pool = connect_test_db().await;
+    cleanup_test_identity(&pool, &OUTBOX_SENDER).await;
+    cleanup_test_identity(&pool, &OUTBOX_RECIPIENT).await;
+    let _ = sqlx::query("DELETE FROM isahl.zc_id_message WHERE notice = '发件箱可见性用例'")
+        .execute(&pool)
+        .await;
+
+    ensure_test_identity(&pool, &OUTBOX_SENDER).await;
+    let _ = ensure_test_identity(&pool, &OUTBOX_RECIPIENT).await;
+
+    let req = framework_inbox::SendMessageRequest {
+        title: "发件箱可见性用例".to_string(),
+        content: "发件箱按发送方可见".to_string(),
+        recipient_ids: vec![OUTBOX_RECIPIENT.info_id],
+        previous_id: None,
+    };
+    let resp = framework_inbox::InboxService::send(&pool, OUTBOX_SENDER.user_id, req).await;
+    assert!(resp.success, "send should succeed, got: {}", resp.message);
+
+    let mine = framework_inbox::InboxService::list_outbox(&pool, OUTBOX_SENDER.user_id, 50).await;
+    assert_eq!(mine.sender_info_id, Some(OUTBOX_SENDER.info_id));
+    assert!(
+        mine.messages
+            .iter()
+            .any(|m| m.title.as_deref() == Some("发件箱可见性用例")),
+        "sender must see own message in outbox"
+    );
+
+    let others =
+        framework_inbox::InboxService::list_outbox(&pool, OUTBOX_RECIPIENT.user_id, 50).await;
+    assert_eq!(others.sender_info_id, Some(OUTBOX_RECIPIENT.info_id));
+    assert!(
+        !others
+            .messages
+            .iter()
+            .any(|m| m.title.as_deref() == Some("发件箱可见性用例")),
+        "other account must NOT see the message in its outbox"
+    );
+
+    let _ = sqlx::query("DELETE FROM isahl.zc_id_message WHERE notice = '发件箱可见性用例'")
+        .execute(&pool)
+        .await;
+    cleanup_test_identity(&pool, &OUTBOX_SENDER).await;
+    cleanup_test_identity(&pool, &OUTBOX_RECIPIENT).await;
 }
 
 // ── T3.2: Schedule toggle done ──────────────────────────────────────────────
@@ -436,11 +792,12 @@ async fn ensure_test_plan(pool: &PgPool) -> i64 {
 
 async fn cleanup_schedule_toggle(pool: &PgPool, plan_id: i64) {
     // 清理 primary-status 关系
-    sqlx::query(r#"DELETE FROM isahl."zc_id_lifecycle_r_primary-status" WHERE ref_left = $1"#)
-        .bind(plan_id)
-        .execute(pool)
-        .await
-        .ok();
+    ::common::testing::cleanup_exec!(
+        pool,
+        r#"DELETE FROM isahl."zc_id_lifecycle_r_primary-status" WHERE ref_left = $1"#,
+        plan_id
+    )
+    .ok();
 }
 
 #[tokio::test]
@@ -621,7 +978,7 @@ async fn t3_2_toggle_plan_done_overrides_foreign_primary_status() {
         Some(id) => id,
         None => sqlx::query_scalar(
             r#"INSERT INTO isahl."zc_id_stus-plan" (id, code, notice, created_at, updated_at, flag)
-               VALUES (isahl.gen_next_uid(103), 'in-progress', '进行中', NOW(), NOW(), 'doing')
+               VALUES (isahl.gen_next_uid(143), 'in-progress', '进行中', NOW(), NOW(), 'doing')
                RETURNING id"#,
         )
         .fetch_one(&pool)
@@ -849,17 +1206,19 @@ async fn t3_2_toggle_event_done_handles_todos_ids() {
 /// 清理 QuickAdd 测试数据（plan + segm）
 async fn cleanup_quickadd(pool: &PgPool, plan_id: i64, segm_id: Option<i64>) {
     if let Some(sid) = segm_id {
-        sqlx::query(r#"DELETE FROM isahl."zc_id_segm-date" WHERE id = $1"#)
-            .bind(sid)
-            .execute(pool)
-            .await
-            .ok();
-    }
-    sqlx::query(r#"DELETE FROM isahl.zc_id_plan WHERE id = $1"#)
-        .bind(plan_id)
-        .execute(pool)
-        .await
+        ::common::testing::cleanup_exec!(
+            pool,
+            r#"DELETE FROM isahl."zc_id_segm-date" WHERE id = $1"#,
+            sid
+        )
         .ok();
+    }
+    ::common::testing::cleanup_exec!(
+        pool,
+        r#"DELETE FROM isahl.zc_id_plan WHERE id = $1"#,
+        plan_id
+    )
+    .ok();
 }
 
 #[tokio::test]
@@ -1145,4 +1504,375 @@ async fn t6_overview_filters_by_visible_ids() {
         .execute(&pool)
         .await
         .ok();
+}
+
+// ── 站内信 HTTP 面（真实路由 + 真实测试库）────────────────────────────────────
+// 种子账号在 dev 库无「实体→联系人→联系方式」链且无绑定 API，故 HTTP 面用 fixture 身份验证：
+// 覆盖 401（无上下文）/ 发送 / 发件箱 / 已读 / 回复 的完整路由链。
+
+const HTTP_SENDER: TestIdentity = TestIdentity {
+    user_id: -9971,
+    entity_id: -9972,
+    contact_id: -99721,
+    info_id: -99722,
+    name: "T2.4 HTTP 发件人",
+};
+
+const HTTP_RECIPIENT: TestIdentity = TestIdentity {
+    user_id: -9973,
+    entity_id: -9974,
+    contact_id: -99741,
+    info_id: -99742,
+    name: "T2.4 HTTP 收件人",
+};
+
+#[actix_web::test]
+async fn t2_4_http_outbox_requires_context() {
+    let pool = connect_test_db().await;
+    let app = actix_web::test::init_service(
+        actix_web::App::new()
+            .app_data(actix_web::web::Data::new(pool.clone()))
+            .configure(alioth_gateway::api::inbox::configure_routes),
+    )
+    .await;
+
+    let resp = actix_web::test::call_service(
+        &app,
+        actix_web::test::TestRequest::get()
+            .uri("/messages/outbox")
+            .to_request(),
+    )
+    .await;
+    assert_eq!(resp.status(), actix_web::http::StatusCode::UNAUTHORIZED);
+}
+
+#[actix_web::test]
+async fn t2_4_http_send_outbox_read_reply_flow() {
+    let pool = connect_test_db().await;
+    cleanup_test_identity(&pool, &HTTP_SENDER).await;
+    cleanup_test_identity(&pool, &HTTP_RECIPIENT).await;
+    let _ = sqlx::query(
+        r#"DELETE FROM isahl."zc_id_message_rr_contact-info"
+           WHERE ref_left IN (SELECT id FROM isahl.zc_id_message WHERE notice LIKE 'T2.4 HTTP%')"#,
+    )
+    .execute(&pool)
+    .await;
+    let _ = sqlx::query("DELETE FROM isahl.zc_id_message WHERE notice LIKE 'T2.4 HTTP%'")
+        .execute(&pool)
+        .await;
+
+    let _ = ensure_test_identity(&pool, &HTTP_SENDER).await;
+    let _ = ensure_test_identity(&pool, &HTTP_RECIPIENT).await;
+
+    let app = actix_web::test::init_service(
+        actix_web::App::new()
+            .wrap_fn(|req, srv| {
+                req.extensions_mut()
+                    .insert(::common::context::RequestContext::new(
+                        HTTP_SENDER.user_id,
+                        "http-sender@test.local",
+                    ));
+                srv.call(req)
+            })
+            .app_data(actix_web::web::Data::new(pool.clone()))
+            .configure(alioth_gateway::api::inbox::configure_routes),
+    )
+    .await;
+
+    // 1) 发送（收件人 = 联系方式 id）
+    let resp = actix_web::test::call_service(
+        &app,
+        actix_web::test::TestRequest::post()
+            .uri("/messages")
+            .set_json(serde_json::json!({
+                "title": "T2.4 HTTP 发送",
+                "content": "HTTP 冒烟正文",
+                "recipient_ids": [HTTP_RECIPIENT.info_id.to_string()],
+            }))
+            .to_request(),
+    )
+    .await;
+    assert_eq!(resp.status(), actix_web::http::StatusCode::OK);
+    let body: serde_json::Value = actix_web::test::read_body_json(resp).await;
+    assert_eq!(body["success"], true, "send must succeed: {body}");
+
+    // 2) 发件箱可见（发送方身份 = 联系方式 id）
+    let resp = actix_web::test::call_service(
+        &app,
+        actix_web::test::TestRequest::get()
+            .uri("/messages/outbox")
+            .to_request(),
+    )
+    .await;
+    assert_eq!(resp.status(), actix_web::http::StatusCode::OK);
+    let outbox: serde_json::Value = actix_web::test::read_body_json(resp).await;
+    assert_eq!(
+        outbox["sender_info_id"],
+        serde_json::json!(HTTP_SENDER.info_id.to_string()),
+        "sender_info_id must be the contact info id string"
+    );
+    let message = outbox["messages"]
+        .as_array()
+        .and_then(|items| {
+            items
+                .iter()
+                .find(|m| m["title"] == serde_json::json!("T2.4 HTTP 发送"))
+        })
+        .cloned()
+        .expect("outbox must contain the sent message");
+    let message_id = message["id"]
+        .as_str()
+        .expect("outbox id must be a string")
+        .to_string();
+
+    // 3) 收件人标记已读
+    let resp = actix_web::test::call_service(
+        &app,
+        actix_web::test::TestRequest::patch()
+            .uri(&format!("/messages/{message_id}/read"))
+            .to_request(),
+    )
+    .await;
+    assert_eq!(resp.status(), actix_web::http::StatusCode::OK);
+
+    // 4) 回复（收件人 = 原消息 fk_sender-addr）
+    let resp = actix_web::test::call_service(
+        &app,
+        actix_web::test::TestRequest::post()
+            .uri(&format!("/messages/{message_id}/reply"))
+            .set_json(serde_json::json!({ "content": "HTTP 回复正文" }))
+            .to_request(),
+    )
+    .await;
+    assert_eq!(resp.status(), actix_web::http::StatusCode::OK);
+    let body: serde_json::Value = actix_web::test::read_body_json(resp).await;
+    assert_eq!(body["success"], true, "reply must succeed: {body}");
+
+    // 回复的收件人关系行 = 原发送方联系方式 id
+    // reply handler 复用原消息标题（不自动加 Re: 前缀）⇒ 取同标题的另一行
+    let reply_id: i64 = sqlx::query_scalar(
+        "SELECT id FROM isahl.zc_id_message WHERE notice = 'T2.4 HTTP 发送' AND id <> $1 AND deleted_at IS NULL ORDER BY id DESC LIMIT 1",
+    )
+    .bind(message_id.parse::<i64>().expect("message id numeric"))
+    .fetch_one(&pool)
+    .await
+    .expect("reply message row");
+    let reply_recipient: Option<i64> = sqlx::query_scalar(
+        r#"SELECT ref_right FROM isahl."zc_id_message_rr_contact-info"
+           WHERE ref_left = $1 AND deleted_at IS NULL LIMIT 1"#,
+    )
+    .bind(reply_id)
+    .fetch_optional(&pool)
+    .await
+    .unwrap_or(None);
+    assert_eq!(
+        reply_recipient,
+        Some(HTTP_SENDER.info_id),
+        "reply recipient must be the original sender's contact info id"
+    );
+
+    // 清理
+    let _ = sqlx::query(
+        r#"DELETE FROM isahl."zc_id_message_rr_contact-info"
+           WHERE ref_left IN (SELECT id FROM isahl.zc_id_message WHERE notice LIKE 'T2.4 HTTP%')"#,
+    )
+    .execute(&pool)
+    .await;
+    let _ = sqlx::query("DELETE FROM isahl.zc_id_message WHERE notice LIKE 'T2.4 HTTP%'")
+        .execute(&pool)
+        .await;
+    cleanup_test_identity(&pool, &HTTP_SENDER).await;
+    cleanup_test_identity(&pool, &HTTP_RECIPIENT).await;
+}
+
+// ── T2.5: overview 收件箱面按收件人联系方式可见（workspace-dock: message-send-endpoint）──
+//
+// 规约场景：A 发送给 B ⇒ **B 的 overview 消息列表出现该未读消息**。身份空间 = 联系方式 id，
+// 收件人判定 = `zc_id_message_rr_contact-info.ref_right`（MUST NOT 用 `created_by_id` 冒充收件人）。
+
+const OVERVIEW_SENDER: TestIdentity = TestIdentity {
+    user_id: -9961,
+    entity_id: -9962,
+    contact_id: -99621,
+    info_id: -99622,
+    name: "T2.5 收件箱发件人",
+};
+
+const OVERVIEW_RECIPIENT: TestIdentity = TestIdentity {
+    user_id: -9963,
+    entity_id: -9964,
+    contact_id: -99641,
+    info_id: -99642,
+    name: "T2.5 收件箱收件人",
+};
+
+/// 以指定登录账号身份请求 `/global/overview`，返回响应 JSON
+async fn overview_as(pool: &PgPool, user_id: i64) -> serde_json::Value {
+    let app = actix_web::test::init_service(
+        actix_web::App::new()
+            .wrap_fn(move |req, srv| {
+                req.extensions_mut()
+                    .insert(::common::context::RequestContext::new(
+                        user_id,
+                        "t2.5@test.local",
+                    ));
+                srv.call(req)
+            })
+            .app_data(actix_web::web::Data::new(pool.clone()))
+            .configure(alioth_gateway::api::global_overview::configure_routes),
+    )
+    .await;
+
+    let resp = actix_web::test::call_service(
+        &app,
+        actix_web::test::TestRequest::get()
+            .uri("/global/overview")
+            .to_request(),
+    )
+    .await;
+    assert_eq!(resp.status(), actix_web::http::StatusCode::OK);
+    actix_web::test::read_body_json(resp).await
+}
+
+fn overview_has_title(body: &serde_json::Value, title: &str) -> bool {
+    body["data"]["messages"]
+        .as_array()
+        .map(|items| items.iter().any(|m| m["title"] == title))
+        .unwrap_or(false)
+}
+
+fn overview_message<'a>(body: &'a serde_json::Value, title: &str) -> Option<&'a serde_json::Value> {
+    body["data"]["messages"]
+        .as_array()?
+        .iter()
+        .find(|m| m["title"] == title)
+}
+
+#[actix_web::test]
+async fn t2_5_overview_message_visible_to_recipient_only() {
+    let pool = connect_test_db().await;
+    cleanup_test_identity(&pool, &OVERVIEW_SENDER).await;
+    cleanup_test_identity(&pool, &OVERVIEW_RECIPIENT).await;
+    let _ = sqlx::query(
+        r#"DELETE FROM isahl."zc_id_message_rr_contact-info"
+           WHERE ref_left IN (SELECT id FROM isahl.zc_id_message WHERE notice LIKE 'T2.5%')"#,
+    )
+    .execute(&pool)
+    .await;
+    let _ = sqlx::query("DELETE FROM isahl.zc_id_message WHERE notice LIKE 'T2.5%'")
+        .execute(&pool)
+        .await;
+
+    let _ = ensure_test_identity(&pool, &OVERVIEW_SENDER).await;
+    let _ = ensure_test_identity(&pool, &OVERVIEW_RECIPIENT).await;
+
+    let resp = framework_inbox::InboxService::send(
+        &pool,
+        OVERVIEW_SENDER.user_id,
+        framework_inbox::SendMessageRequest {
+            title: "T2.5 通知".to_string(),
+            content: "过账失败摘要".to_string(),
+            recipient_ids: vec![OVERVIEW_RECIPIENT.info_id],
+            previous_id: None,
+        },
+    )
+    .await;
+    assert!(resp.success, "send must succeed: {}", resp.message);
+
+    let msg_id: i64 = sqlx::query_scalar(
+        "SELECT id FROM isahl.zc_id_message WHERE notice = 'T2.5 通知' ORDER BY id DESC LIMIT 1",
+    )
+    .fetch_one(&pool)
+    .await
+    .expect("message row");
+
+    // 1) 收件人：overview 消息列表可见 + 未读 + 未读计数命中
+    let recipient_view = overview_as(&pool, OVERVIEW_RECIPIENT.user_id).await;
+    assert!(
+        overview_has_title(&recipient_view, "T2.5 通知"),
+        "recipient MUST see the message in overview: {recipient_view}"
+    );
+    let item = overview_message(&recipient_view, "T2.5 通知").expect("message item");
+    assert_eq!(item["unread"], true, "message must be unread for recipient");
+    assert_eq!(
+        item["content"], "过账失败摘要",
+        "content must map from comments"
+    );
+    assert_eq!(
+        recipient_view["data"]["counts"]["unread_total"], 1,
+        "recipient unread_total must count the message"
+    );
+
+    // 2) 发送人：收件箱不出现（我发出的消息走 outbox）
+    let sender_view = overview_as(&pool, OVERVIEW_SENDER.user_id).await;
+    assert!(
+        !overview_has_title(&sender_view, "T2.5 通知"),
+        "sender MUST NOT see own sent message in inbox list: {sender_view}"
+    );
+    assert_eq!(
+        sender_view["data"]["counts"]["unread_total"], 0,
+        "sender unread_total must not count own sent message"
+    );
+
+    // 3) 收件人标记已读 ⇒ 未读状态与计数按联系方式身份收敛
+    let read =
+        framework_inbox::InboxService::mark_read(&pool, msg_id, OVERVIEW_RECIPIENT.user_id).await;
+    assert!(read.success, "mark_read must succeed: {}", read.message);
+    let after_read = overview_as(&pool, OVERVIEW_RECIPIENT.user_id).await;
+    let item = overview_message(&after_read, "T2.5 通知").expect("message item after read");
+    assert_eq!(
+        item["unread"], false,
+        "message must be read after mark_read"
+    );
+    assert_eq!(
+        after_read["data"]["counts"]["unread_total"], 0,
+        "unread_total must drop after mark_read"
+    );
+
+    // 4) 系统通知通道保留：受益账号（ak_benefit_user）可见；created_by_id 不是读据
+    let (dk_scene, dk_factor, dk_function) =
+        ontology_binding::resolve(&pool, ("JB", "GHC", "↓_KC"))
+            .await
+            .expect("resolve msgs-system coords");
+    sqlx::query(
+        r#"INSERT INTO isahl."zc_id_msgs-system"
+             (notice, comments, created_by_id, ak_benefit_user, dk_scene, dk_factor, dk_function)
+           VALUES ('T2.5 系统通知', '定时任务提醒', $1, ARRAY[$2]::bigint[], $3, $4, $5)"#,
+    )
+    .bind(OVERVIEW_SENDER.user_id)
+    .bind(OVERVIEW_RECIPIENT.user_id)
+    .bind(dk_scene)
+    .bind(dk_factor)
+    .bind(dk_function)
+    .execute(&pool)
+    .await
+    .expect("insert system notification fixture");
+
+    let benefit_view = overview_as(&pool, OVERVIEW_RECIPIENT.user_id).await;
+    assert!(
+        overview_has_title(&benefit_view, "T2.5 系统通知"),
+        "benefit user MUST see system notification: {benefit_view}"
+    );
+    assert_eq!(
+        benefit_view["data"]["counts"]["unread_total"], 1,
+        "unread_total must count the system notification for its benefit user"
+    );
+    let creator_view = overview_as(&pool, OVERVIEW_SENDER.user_id).await;
+    assert!(
+        !overview_has_title(&creator_view, "T2.5 系统通知"),
+        "created_by_id MUST NOT make the system notification visible: {creator_view}"
+    );
+
+    // 清理消息（用户消息 + 系统通知）
+    let _ = sqlx::query(
+        r#"DELETE FROM isahl."zc_id_message_rr_contact-info"
+           WHERE ref_left IN (SELECT id FROM isahl.zc_id_message WHERE notice LIKE 'T2.5%')"#,
+    )
+    .execute(&pool)
+    .await;
+    let _ = sqlx::query("DELETE FROM isahl.zc_id_message WHERE notice LIKE 'T2.5%'")
+        .execute(&pool)
+        .await;
+    cleanup_test_identity(&pool, &OVERVIEW_SENDER).await;
+    cleanup_test_identity(&pool, &OVERVIEW_RECIPIENT).await;
 }

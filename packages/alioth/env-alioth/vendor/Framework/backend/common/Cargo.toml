@@ -11,6 +11,8 @@ actix-web = { workspace = true }
 ngac-decision = { path = "../ngac-decision" }
 # NGAC 宿主侧求值器 + 决策输入 SQL 单一定义（extract-ngac-decision-host）
 ngac-host = { path = "../ngac-host" }
+# 计费重量规则求值唯一引擎（extract-billing-weight-to-common；billing_weight 模块消费）
+runtime-engine = { path = "../runtime-engine" }
 actix-cors = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
@@ -30,25 +32,33 @@ rust_decimal = { workspace = true }
 # native-tls，二者不能并存。实测（2026-09-24）：rustls 路径对 smtp.exmail.qq.com:587 STARTTLS
 # 报 `peer closed connection without sending TLS close_notify` 且**邮件未投递**，而同参数 curl
 # （OpenSSL 系）可投递 ⇒ 差异只在 TLS 实现栈。详见 openspec/changes/fix-email-smtp-tls-backend。
-lettre = { version = "0.11", default-features = false, features = ["smtp-transport", "tokio1", "tokio1-native-tls", "builder", "pool"] }
+lettre = { workspace = true, optional = true }
 reqwest = { workspace = true }
-hmac = "0.13"
-sha1 = "0.11"
+hmac = { workspace = true }
+sha1 = { workspace = true }
 sha2 = { workspace = true }
 base64 = { workspace = true }
 hex = { workspace = true }
 # CSRF 单实现（src/auth.rs）：常量时间比较 + 256bit CSPRNG
 subtle = { workspace = true }
 rand = { workspace = true }
-percent-encoding = "2"
+percent-encoding = { workspace = true }
 uuid = { workspace = true }
 # 生产依赖：`src/plan_execution.rs`（record_plan_execution/record_slice_flip，被 schedule/scheduler 调用）
 # 直接使用 `ontology_binding::resolve` 解析坐标三元组——此前误置于 [dev-dependencies]，导致
 # 任何以普通依赖方式编译 common 的场景（如 `cargo check -p <service>`）报 E0433。
 ontology-binding = { path = "../ontology-binding" }
 
+[features]
+# 邮件 adapter 只由真实消费者启用；Meta 等仅消费核心类型的构建不链接 lettre/native-tls。
+default = []
+email = ["dep:lettre"]
+
 [lib]
 
 [dev-dependencies]
-tokio = { workspace = true }
 actix-rt = { workspace = true }
+
+# 继承平台根 [workspace.lints.cargo]（cargo 1.100 目录 manifest 裁决，见根 Cargo.toml）。
+[lints]
+workspace = true

@@ -12,10 +12,11 @@
  * 不渲染 TopBar / Footer。TopBar 由全局壳统一提供。
  * standalone 模式（embedded=false/undefined）：渲染完整 Gateway Shell 作为验证基准。
  *
- * 集成契约见 openspec/changes/spec-block-module-app-shell-contract/specs/block-module-app-integration/spec.md
+ * 集成契约见 openspec/specs/block-module-app-integration/spec.md
  */
 import {
   vendorScripts,
+  sharedShellScript,
   REQUIRE_SHIM,
   BOOT_FADE_CSS,
   PREVIEW_ENHANCE_CSS,
@@ -23,7 +24,11 @@ import {
   bootSkeletonHTML,
   mountScript,
   previewTopBarRight,
+  hostPreviewHTML,
+  hostPreviewStyle,
+  type DesignArtifactMetadata,
 } from './shell-shared';
+import type { NativeScreenSpec } from './shell-shared';
 import { MODULE_SHELL_CSS } from './shell-css';
 
 export interface ModuleShellOpts {
@@ -39,6 +44,13 @@ export interface ModuleShellOpts {
   iconPool: string;
   /** 预览模式:仅渲染壳骨架(boot-skeleton + CSS),省略 vendor/bundle/mountScript */
   previewMode?: boolean;
+  /** 共享壳外置(候选 2 烘焙收敛):html 在 bundle 前注入 vendor/gateway-shell.bundle.js,
+      模块源码经 alioth-prototype-shell 别名从全局取壳——壳修复免全量重建 */
+  sharedShell?: boolean;
+  /** 设计宿主元数据；Gateway 缺省保持既有字节结构。 */
+  design?: DesignArtifactMetadata;
+  /** native 多屏预览规格（仅 previewMode）。 */
+  nativeScreens?: NativeScreenSpec[];
 }
 
 export function renderModuleShell(opts: ModuleShellOpts): string {
@@ -52,10 +64,14 @@ export function renderModuleShell(opts: ModuleShellOpts): string {
     tokensCss,
     iconPool,
     previewMode,
+    sharedShell,
+    design,
+    nativeScreens,
   } = opts;
   const driver = previewMode
     ? ''
     : `${REQUIRE_SHIM}
+${sharedShell ? sharedShellScript(rootPath) : ''}
 <script src="${bundleJs}"></script>
 ${mountScript({ kind: 'module', globalName, name, baseUrl: '/', notFoundTitle: '模块未加载', notFoundHint: 'bundle 未导出模块布局组件' })}`;
   return `<!DOCTYPE html>
@@ -68,7 +84,7 @@ ${mountScript({ kind: 'module', globalName, name, baseUrl: '/', notFoundTitle: '
 <link rel="stylesheet" href="${rootPath}.agents/skills/alioth-design/references/vendor/fonts/inter.css">
 <link rel="stylesheet" href="${rootPath}.agents/skills/alioth-design/references/vendor/fonts/jetbrains-mono.css">
 ${tokensCss}
-<style>${MODULE_SHELL_CSS}</style>
+<style>${MODULE_SHELL_CSS}</style>${hostPreviewStyle(design)}
 </head>
 <body class="${bodyClass}">
 
@@ -80,7 +96,7 @@ ${tokensCss}
 
 <div id="root">${
     previewMode
-      ? `<div class="flex h-screen flex-col overflow-hidden bg-background">
+      ? (design ? hostPreviewHTML({ design, name, nativeScreens }) : null) ?? `<div class="flex h-screen flex-col overflow-hidden bg-background">
   <header class="h-14 border-b flex items-center justify-between px-6 bg-background shrink-0">
     <div class="flex items-center gap-2 min-w-0 relative h-full">
       <a href="#" class="flex items-center gap-2.5 text-foreground no-underline min-w-0 overflow-hidden">
@@ -123,7 +139,7 @@ ${tokensCss}
         </div>
       </nav>
       <div class="border-t px-3 h-10 flex items-center gap-2">
-        <button class="w-7 h-7 rounded-md flex items-center justify-center text-muted-foreground hover:bg-accent transition-colors cursor-pointer border-none bg-transparent" title="折叠侧栏">◀</button>
+        <button type="button" class="w-7 h-7 rounded-md flex items-center justify-center text-muted-foreground hover:bg-accent transition-colors cursor-pointer border-none bg-transparent" title="折叠侧栏">◀</button>
       </div>
     </aside>
     <div class="flex flex-col min-w-0 overflow-hidden flex-1">
@@ -132,8 +148,8 @@ ${tokensCss}
         <div class="flex flex-col h-full">
           <div class="flex-1 min-h-0 overflow-y-auto p-6">
             <div class="flex items-center gap-3 mb-5">
-              <button class="inline-flex items-center gap-1.5 h-8 px-3 rounded-lg bg-primary text-primary-foreground text-sm font-medium border-none cursor-pointer">+ 新建单位</button>
-              <button class="inline-flex items-center gap-1.5 h-8 px-3 rounded-lg border text-sm cursor-pointer bg-transparent">⟳ 导入标准</button>
+              <button type="button" class="inline-flex items-center gap-1.5 h-8 px-3 rounded-lg bg-primary text-primary-foreground text-sm font-medium border-none cursor-pointer">+ 新建单位</button>
+              <button type="button" class="inline-flex items-center gap-1.5 h-8 px-3 rounded-lg border text-sm cursor-pointer bg-transparent">⟳ 导入标准</button>
               <span class="ml-auto text-sm text-muted-foreground">共 32 个单位</span>
             </div>
             <div class="bg-card border border-border rounded-lg overflow-hidden">
@@ -170,7 +186,7 @@ ${tokensCss}
     <div class="w-80 h-full shrink-0 border-l border-border bg-card flex flex-col overflow-hidden">
       <div class="h-14 border-b border-border flex items-center justify-between px-4 shrink-0">
         <span class="text-sm font-semibold text-foreground">工作区</span>
-        <button class="w-7 h-7 rounded-md flex items-center justify-center text-muted-foreground hover:bg-accent transition-colors cursor-pointer border-none bg-transparent" title="关闭">✕</button>
+        <button type="button" class="w-7 h-7 rounded-md flex items-center justify-center text-muted-foreground hover:bg-accent transition-colors cursor-pointer border-none bg-transparent" title="关闭">✕</button>
       </div>
       <div class="flex-1 overflow-y-auto p-3">
         <div class="text-sm text-muted-foreground p-3">工作区内容区</div>

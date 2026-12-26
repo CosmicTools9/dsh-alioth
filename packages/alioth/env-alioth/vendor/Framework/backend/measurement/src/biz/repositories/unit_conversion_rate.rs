@@ -10,7 +10,8 @@ use crud::{AliothRepository, GenericRepository};
 use sqlx::PgPool;
 
 use crate::biz::models::{
-    CreateUnitConversionRateRequest, UnitConversionRate, UpdateUnitConversionRateRequest,
+    validate_precision, CreateUnitConversionRateRequest, UnitConversionRate,
+    UpdateUnitConversionRateRequest,
 };
 use crate::biz::repositories::{rate_leaf_sql_for_dimension, RATE_LEAF_PARENT};
 
@@ -71,6 +72,7 @@ impl
         user_id: i64,
     ) -> Result<UnitConversionRate, ApiError> {
         let p = self.generic.pool();
+        validate_precision(req.precision_)?;
         let sql = match req.dimension_key.as_deref() {
             Some(dim_key) => rate_leaf_sql_for_dimension(dim_key).insert_sql,
             None => RATE_LEAF_PARENT.insert_sql,
@@ -95,6 +97,7 @@ impl
         user_id: i64,
     ) -> Result<Option<UnitConversionRate>, ApiError> {
         let p = self.generic.pool();
+        validate_precision(req.precision_)?;
         sqlx::query_as::<_, UnitConversionRate>(
             r#"UPDATE isahl.zc_id_rate AS e
                SET notice = COALESCE($1, notice), ck_left = COALESCE($2, ck_left),

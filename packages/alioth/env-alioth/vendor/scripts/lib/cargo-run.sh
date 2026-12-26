@@ -109,6 +109,12 @@ if [ -f "${_CARGO_RUN_LIB_DIR}/cargo-target-dirs.sh" ]; then
     # shellcheck source=scripts/lib/cargo-target-dirs.sh
     source "${_CARGO_RUN_LIB_DIR}/cargo-target-dirs.sh"
 fi
+# repo-role.sh：仓角色判据（平台仓 vs ns 仓；锚点 = 仓根 `.alioth/platform.conf`，唯一实现）
+# —— cargo_enter_manifest_root 的 workspace 分流据此，MUST NOT 在消费方自造第二判据。
+if [ -f "${_CARGO_RUN_LIB_DIR}/repo-role.sh" ]; then
+    # shellcheck source=scripts/lib/repo-role.sh
+    source "${_CARGO_RUN_LIB_DIR}/repo-role.sh"
+fi
 cargo_select_target() {
     local default_target
     default_target="$(_cargo_tmp_root)/alioth-check"
@@ -148,20 +154,36 @@ cargo_ensure_source_config() {
     # shellcheck source=./cargo-mirror-fallback.sh
     # shellcheck disable=SC1091
     source "${root}/scripts/lib/cargo-mirror-fallback.sh"
-    # 验证预算放宽到 90s：择源验证自身是 `cargo fetch`，在并发 cargo 持包缓存锁时会排队——
-    # 30s（脚本默认）下会把「排队中」误判为「该源不可用」并删掉配置（实测）。
-    CARGO_MIRROR_VERIFY_TIMEOUT="${CARGO_MIRROR_VERIFY_TIMEOUT:-90}" cargo_mirror_select >&2 || true
+    # 验证预算与库默认同值（600s）：择源验证自身是 `cargo fetch`，冷缓存/并发持包缓存锁时会排队——
+    # 30s（更早的脚本默认）/90s（本处旧值）都会把「排队中」误判为「该源不可用」并删掉配置（实测）。
+    CARGO_MIRROR_VERIFY_TIMEOUT="${CARGO_MIRROR_VERIFY_TIMEOUT:-600}" cargo_mirror_select >&2 || true
     return 0
 }
 
-# ── manifest 根解析（平台仓 = 仓根；ns 仓 = Pre-Proc/{ns} 独立 workspace）───────
-# 拆分后 ns 仓（Alioth-NS-*）**没有**仓根 Cargo.toml：其独立 workspace 是
-# `Pre-Proc/{ns}/Cargo.toml`（见 build-ns.sh 头注释「日常开发：cd Pre-Proc/{ns}」）。
-# 调用方统一 `cd ${PROJECT_ROOT}`，若不在 ns 仓做这一步，`cargo check -p {ns}-service-*`
-# 会在仓根报 `could not find Cargo.toml`（2026-09-25 实证）。
-# 平台仓有仓根 manifest ⇒ 原语义不变（不进目录）。
+# ── manifest 根解析（ns 仓 = Pre-Proc/{ns} 独立 workspace；平台仓 = 仓根）───────
+# 调用方统一 `cd ${PROJECT_ROOT}`（仓根）后由本函数定位真正的 cargo workspace 根：
+#   · ns 仓的独立 workspace = `Pre-Proc/{ns}/Cargo.toml`（见 build-ns.sh 头注释「日常开发：
+#     cd Pre-Proc/{ns}」）。不做这一步的两次实证：2026-09-25 仓根无 manifest ⇒
+#     `could not find Cargo.toml`；2026-10-13 仓根自有了生成物 mini-workspace（共享适配器
+#     继承根）⇒ 仓根能解析但**不含** ns 服务成员，`cargo check -p {ns}-service-*` 仍 rc=101
+#     （`dependency.actix-cors was not found`），同一命令在 `Pre-Proc/{ns}` 内 rc=0
+#     ⇒ ns 仓 MUST 优先进该目录。
+#   · 平台仓的仓根 manifest 即平台 workspace ⇒ 留在仓根（原语义不变）。
+# 仓角色判据 = 仓根 `.alioth/platform.conf` 存在性（唯一实现 = scripts/lib/repo-role.sh::
+# repo_role）；MUST 用它区分两类仓——平台仓的 `Pre-Proc/*` 是各 ns 仓的**符号链接**
+# （5 个 ns workspace 在平台仓视角全部可解析），若按目录存在性扫描会把平台 `-p` 检查
+# 误带进某个 ns workspace。
 cargo_enter_manifest_root() {
-    [ -f "${PROJECT_ROOT}/Cargo.toml" ] && return 0
+    local is_ns=0
+    if declare -F repo_role >/dev/null 2>&1; then
+        if [ "$(repo_role "${PROJECT_ROOT}")" = ns ]; then is_ns=1; fi
+    elif [ -f "${PROJECT_ROOT}/.alioth/platform.conf" ]; then
+        is_ns=1
+    fi
+    # 平台仓（非 ns 仓）+ 有仓根 manifest ⇒ 原语义不变（留在仓根）
+    if [ "${is_ns}" -eq 0 ] && [ -f "${PROJECT_ROOT}/Cargo.toml" ]; then
+        return 0
+    fi
     local f count=0 first=""
     for f in "${PROJECT_ROOT}"/Pre-Proc/*/Cargo.toml; do
         [ -f "${f}" ] || continue
@@ -263,7 +285,7 @@ fi
 # `fmla v0.8h, ...`）在 **arm64 默认 target** 下编译报
 #   `error: instruction requires: fullfp16`（8 处）⇒ **任何** cargo 构建（dev / release / test）
 # 都会失败（实测：`mise run meta` 的钉扎产物构建在此中止）。修法 = 注入 `-C target-feature=+fp16`
-# （rustc 1.98 的 arm64 特性名；LLVM 旧名 `fullfp16` 未收录 ⇒ 误用会被忽略并告警）。
+# （rustc 的 arm64 特性名；LLVM 旧名 `fullfp16` 未收录 ⇒ 误用会被忽略并告警）。
 # 仅在 CPU 支持半精度（`/proc/cpuinfo` 含 `asimdhp`）且用户未显式设 `RUSTFLAGS` 时注入；
 # 不支持 FP16 的 arm64 机器**本就无法构建**本项目（gemm-f16 编译即失败）⇒ 注入不额外抬高门槛。
 cargo_ensure_arm64_fp16() {

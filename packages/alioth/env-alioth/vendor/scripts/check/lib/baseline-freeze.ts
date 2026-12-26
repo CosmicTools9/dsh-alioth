@@ -1,5 +1,5 @@
 /**
- * baseline-freeze.ts — `check-all.sh` 基线冻结的**判定入口**（判定表唯一实现 = `./baseline`）
+ * baseline-freeze.ts — `run-gates t1` 基线冻结的**判定入口**（判定表唯一实现 = `./baseline`）
  * （openspec: harden-check-all-baseline-freeze；spec: precommit-execution
  *  :: check-all-baseline-freeze-reproducibility）
  *
@@ -10,19 +10,19 @@
  * **掩盖了提交树真实回归**，且归因成本极高。
  *
  * 两条纪律（判定表见 change design）：
- *   ① 冻结 MUST 在可复现面上产生：脏面默认**拒绝**（`check-all.sh --init`）；显式放行时 MUST 标记 `dirtyFace`。
+ *   ① 冻结 MUST 在可复现面上产生：脏面默认**拒绝**（`run-gates t1 --init`）；显式放行时 MUST 标记 `dirtyFace`。
  *   ② 标记 MUST **剥夺豁免力**：`dirtyFace` 条目的 `pass` 基线 MUST NOT 豁免当前 `fail`。
  *
  * 本模块 = 纯判定（无 IO 副作用；`--self-test` 级断言在 `baseline-freeze.test.ts`，经 `scripts-unit-tests` 常驻）。
  *
- * CLI（供 `check-all.sh` bash 侧调用；语义与纯函数同源）:
+ * CLI（供执行器调用；语义与纯函数同源）:
  *   bun baseline-freeze.ts classify                     # stdin 逐行 <= `git status --porcelain` 输出
  *   bun baseline-freeze.ts entry-exempts --base-status pass --dirty-face true
  * 退出码: classify 恒 0；entry-exempts 0=豁免（grandfathered）｜1=不豁免｜2=参数错误
  */
 import { exempts } from './baseline';
 
-/** 脏面分类结果（`check-all.sh --init` 的冻结决策输入） */
+/** 脏面分类结果（`run-gates t1 --init` 的冻结决策输入） */
 export interface FreezeClass {
   /** 是否存在未提交改动（决定「拒绝冻结」或「标记 dirtyFace」） */
   dirtyFace: boolean;

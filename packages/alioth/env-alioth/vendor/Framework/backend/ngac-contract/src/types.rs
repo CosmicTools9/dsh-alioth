@@ -72,6 +72,42 @@ pub struct PdpListResponse {
     /// Resource IDs the user can access. `None` means all resources visible.
     #[serde(with = "common::serde_zuid::opt_seq")]
     pub visible_ids: Option<Vec<i64>>,
+    /// 判决执行参数载荷（add-ngac-decision-params）：行级/字段级范围。
+    /// `None` = 无参数（语义与既有 visible_ids 路径逐字一致；旧 PDP 不下发 ⇒ 反序列化为 None）；
+    /// deny 判决 ⇒ MUST 为 None（不携带放行性参数）。装配位 = Gateway PEP
+    /// （注册表钉死参数 ⊕ 本载荷预留位，每请求即时合并零缓存）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub params: Option<ngac_decision::params::DecisionParams>,
+}
+
+/// 单次业务请求所需的完整实时判定输入。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PdpEvaluateRequest {
+    #[serde(with = "common::serde_zuid")]
+    pub user_id: i64,
+    pub decision: CheckItem,
+    pub list_types: Vec<String>,
+    pub columns: bool,
+    /// 属权点查表参覆盖（resource_type → 物理表，如 `contracts → zc_id_contract`）。
+    ///
+    /// 来源 = Gateway 组合根注册表（含 ns 接线；SSO 侧注册表只见平台默认集，
+    /// ns 类型缺位 ⇒ 全继承族扫描——change narrow-ngac-ownership-hot-path）。
+    /// 空映射/缺字段 = 旧行为（SSO 自有注册表 → NULL 回退）；仅影响点查目标表
+    /// （性能路径），不改变判定语义。
+    #[serde(default)]
+    pub resource_tables: std::collections::HashMap<String, String>,
+}
+
+/// 与请求顺序一致的实时判定结果。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PdpEvaluateResponse {
+    pub decision: PdpCheckResponse,
+    pub lists: Vec<PdpListResponse>,
+    #[serde(default)]
+    pub list_errors: Vec<Option<String>>,
+    pub columns: Option<PdpColumnsResponse>,
+    #[serde(default)]
+    pub columns_error: Option<String>,
 }
 
 /// NGAC 列级授权请求——查询用户对某资源类型可访问的列集合。

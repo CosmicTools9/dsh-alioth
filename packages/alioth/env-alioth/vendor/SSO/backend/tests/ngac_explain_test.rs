@@ -220,41 +220,43 @@ async fn cleanup(pool: &PgPool, email: &str, s: &Seed) {
         .next()
         .unwrap_or("ngac_admin")
         .replace('-', "_");
-    sqlx::query(
+    ::common::testing::cleanup_exec!(
+        pool,
         "DELETE FROM isahl_auth.ngac_user_rr_attribute \
          WHERE fk_user IN (SELECT id FROM isahl_auth.auth_users WHERE username=$1)",
+        &username
     )
-    .bind(&username)
-    .execute(pool)
-    .await
     .ok();
-    sqlx::query("DELETE FROM isahl_auth.auth_user_emails WHERE email=$1")
-        .bind(email)
-        .execute(pool)
-        .await
-        .ok();
-    sqlx::query("DELETE FROM isahl_auth.auth_users WHERE username=$1")
-        .bind(&username)
-        .execute(pool)
-        .await
-        .ok();
-    sqlx::query("DELETE FROM isahl_auth.ngac_prohibition WHERE fk_object_attribute = $1")
-        .bind(oa_id)
-        .execute(pool)
-        .await
-        .ok();
-    sqlx::query("DELETE FROM isahl_auth.ngac_association WHERE fk_object_attribute = $1")
-        .bind(oa_id)
-        .execute(pool)
-        .await
-        .ok();
-    // 删除测试创建的 OA（含关联规则），避免污染共享测试库（uq_ngac_oa_resource）
-    sqlx::query(
-        "DELETE FROM isahl_auth.ngac_object_attribute WHERE resource_type = $1 AND fk_resource = 0",
+    ::common::testing::cleanup_exec!(
+        pool,
+        "DELETE FROM isahl_auth.auth_user_emails WHERE email=$1",
+        email
     )
-    .bind(&rt)
-    .execute(pool)
-    .await
+    .ok();
+    ::common::testing::cleanup_exec!(
+        pool,
+        "DELETE FROM isahl_auth.auth_users WHERE username=$1",
+        &username
+    )
+    .ok();
+    ::common::testing::cleanup_exec!(
+        pool,
+        "DELETE FROM isahl_auth.ngac_prohibition WHERE fk_object_attribute = $1",
+        oa_id
+    )
+    .ok();
+    ::common::testing::cleanup_exec!(
+        pool,
+        "DELETE FROM isahl_auth.ngac_association WHERE fk_object_attribute = $1",
+        oa_id
+    )
+    .ok();
+    // 删除测试创建的 OA（含关联规则），避免污染共享测试库（uq_ngac_oa_resource）
+    ::common::testing::cleanup_exec!(
+        pool,
+        "DELETE FROM isahl_auth.ngac_object_attribute WHERE resource_type = $1 AND fk_resource = 0",
+        &rt
+    )
     .ok();
 }
 

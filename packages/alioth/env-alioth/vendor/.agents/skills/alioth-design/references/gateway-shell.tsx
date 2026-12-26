@@ -155,11 +155,20 @@ declare global {
 const SvgIcon = window.SvgIcon;
 const ICONS = window.ICONS || {};
 
+// 图标缺位的渲染回退键：与 scripts/lib/icon-pool.ts 的 FALLBACK_ICON 同值
+//（本壳无外部依赖、不 import；同值由 scripts/lib/shell-icon-fallback.test.ts 守住）
+const FALLBACK_ICON = "layout";
+
 function icon(key: string, size = 16) {
-  return SvgIcon && ICONS[key] ? (
-    <SvgIcon html={ICONS[key]} size={size} />
-  ) : (
-    <span style={{ fontSize: size - 2 }}>•</span>
+  const html = ICONS[key] || ICONS[FALLBACK_ICON];
+  if (SvgIcon && html) return <SvgIcon html={html} size={size} />;
+  // 图标组件 / 池整体不可用：仅尺寸占位。MUST NOT 输出文本——占位文本会进入所在可点击元素的
+  // 文本内容与无障碍名称，使「按标签文本定位」的点击判据逐字匹配失败。
+  return (
+    <span
+      aria-hidden="true"
+      style={{ display: "inline-block", width: size, height: size }}
+    />
   );
 }
 
@@ -375,11 +384,15 @@ export function ModuleTabs({
         )}
       </div>
 
-      {/* ≥lg：内联页签（既有视觉不变） */}
+      {/* ≥lg：内联页签 —— 横向可滚动条带（2026-10-12 修复 App 壳 9+ 页签在 1440 档
+          溢入右簇:mall-erp a-v195 实测 [1178,11,116,33]×[1218,10,198,36] overlap 76x33）。
+          容器约束在自身 flex 份额内滚动(overflow-x-auto + hide-scrollbar,无横向滚动条
+          可见线索违背基准 D1 的情形不适用——条带本身即 tablist,滚动为其原生语义),
+          页签不再越界;宽度充裕时视觉与既有完全一致。 */}
       <div
         role="tablist"
         aria-label="模块导航"
-        className="hidden lg:flex items-center gap-0.5 min-w-0 "
+        className="hidden lg:flex items-center gap-0.5 min-w-0 overflow-x-auto hide-scrollbar"
       >
         {tabs.map((t) => {
           const isActive = !!t.active;
@@ -1913,6 +1926,8 @@ export function GatewayShell(props: GatewayShellProps) {
           )}
           <main className="flex-1 w-full h-full bg-muted/30 overflow-hidden">
             <div className="flex flex-col h-full">
+              {/* 内容区滚动体 = 防裁切兜底，非设计滚动面（SHELL_LAYOUT_SPEC R-6）：
+                  Gateway/OpenActivity 页面 MUST 按可视高布局，纵向滚动只在表格/列表内部 */}
               <div
                 className={cn(
                   "flex-1 min-h-0",

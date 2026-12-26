@@ -17,23 +17,33 @@ async fn open_test_pool() -> Option<PgPool> {
         eprintln!("skipped: DATABASE_URL 未设置");
         return None;
     }
-    Some(common::testing::connect_test_db().await)
+    let pool = common::testing::connect_test_db().await;
+    common::ngac_org::register_ownership_tables([(
+        RT.to_string(),
+        "zc_id_subj-position".to_string(),
+    )]);
+    Some(pool)
 }
 
 async fn cleanup(pool: &PgPool) {
-    let _ = sqlx::query("DELETE FROM isahl_auth.ngac_ownership_policy WHERE resource_type = $1")
-        .bind(RT)
-        .execute(pool)
-        .await;
-    let _ = sqlx::query("DELETE FROM isahl.\"zc_id_subj-position\" WHERE notice LIKE 'zz-own-h%'")
-        .execute(pool)
-        .await;
-    let _ = sqlx::query("DELETE FROM isahl_auth.ngac_user_attribute WHERE o_name LIKE 'zz-own-h%'")
-        .execute(pool)
-        .await;
-    let _ = sqlx::query("DELETE FROM isahl_auth.auth_users WHERE username LIKE 'zz-own-h%'")
-        .execute(pool)
-        .await;
+    let _ = ::common::testing::cleanup_exec!(
+        pool,
+        "DELETE FROM isahl_auth.ngac_ownership_policy WHERE resource_type = $1",
+        RT
+    );
+    let _ = ::common::testing::cleanup_exec!(
+        pool,
+        "DELETE FROM isahl.\"zc_id_subj-position\" WHERE notice LIKE 'zz-own-h%'"
+    );
+    let _ = ::common::testing::cleanup_exec!(
+        pool,
+        "DELETE FROM isahl_auth.ngac_user_attribute WHERE o_name LIKE 'zz-own-h%'"
+    );
+    let _ = ::common::testing::cleanup_exec!(pool, "DELETE FROM isahl_audit.audit_logs WHERE user_id IN (SELECT id FROM isahl_auth.auth_users WHERE username LIKE 'zz-own-h%')");
+    let _ = ::common::testing::cleanup_exec!(
+        pool,
+        "DELETE FROM isahl_auth.auth_users WHERE username LIKE 'zz-own-h%'"
+    );
 }
 
 async fn make_ua(pool: &PgPool, name: &str) -> i64 {

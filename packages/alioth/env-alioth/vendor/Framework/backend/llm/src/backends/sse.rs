@@ -3,11 +3,16 @@
 //! 三个后端请求/响应结构同构（`choices[].delta.content`），SSE 解析逻辑
 //! 抽为共享模块，避免三份重复实现（REUSE_FIRST_SPEC §3）。
 //!
-//! 空产出守卫（fix-chat-ai-empty-reply）：thinking 模型（DeepSeek v4 默认
+//! 空产出守卫（fix-chat-ai-empty-reply）：thinking 模型（DeepSeek 默认
 //! 开启、effort 实际 high）思考耗尽 max_tokens 预算时，流仅含
 //! `reasoning_content` 帧并以正常 finish 结束——content 零字节。静默成功
 //! 会沿 orchestrator → WS/HTTP → 前端传播成空白气泡，因此流结束时从未
 //! 产出非空 content → 以 `Err(BackendError::NoContent(finish_reason))` 终止。
+//!
+//! 流内失败帧（DeepSeek 2026-11 起）：生成中断时末帧携带顶层 `error`
+//! （`choices` 为空、无 `[DONE]`），审核拒绝时末帧携带 `delta.refusal`。
+//! 两者 MUST 以 `Upstream` / `Refused` 错误项上报——当坏帧忽略会退化成
+//! `NoContent(unknown)`，把上游可诊断原因抹成不可诊断原因。
 
 use super::{BackendError, StreamToolCallOutcome, TokenUsage, ToolCallResult};
 use futures_util::StreamExt;
@@ -17,17 +22,50 @@ use std::collections::BTreeMap;
 /// SSE 流式帧（OpenAI 兼容：`data: {choices:[{delta:{content}}]}`）。
 #[derive(Debug, Deserialize)]
 struct SseChunk {
+    /// 生成失败帧（HTTP 200 已发出后推理中断）MUST 允许 `choices` 缺省/为空
+    #[serde(default)]
     choices: Vec<SseChoice>,
     /// 顶层 usage（多数 provider 在 `stream_options.include_usage` 的最终帧下发；
     /// 缺省不解析）
     #[serde(default)]
     usage: Option<SseUsage>,
+    /// 流内错误帧（DeepSeek：末帧携带 `error`，`choices` 为空且无 `[DONE]`）
+    #[serde(default)]
+    error: Option<SseErrorFrame>,
+}
+
+/// 流内错误帧（`{"error":{"message":…,"type":…,"code":…}}`）
+#[derive(Debug, Deserialize)]
+struct SseErrorFrame {
+    #[serde(default)]
+    message: String,
+    #[serde(rename = "type")]
+    err_type: Option<String>,
+    code: Option<String>,
+}
+
+impl SseErrorFrame {
+    /// 可诊断文案：`message` 优先，缺失时退回 `type`/`code`（MUST NOT 返回空串）。
+    fn describe(&self) -> String {
+        if !self.message.is_empty() {
+            return self.message.clone();
+        }
+        match (&self.err_type, &self.code) {
+            (Some(t), Some(c)) => format!("{} ({})", t, c),
+            (Some(t), None) => t.clone(),
+            (None, Some(c)) => c.clone(),
+            (None, None) => "stream error without message".to_string(),
+        }
+    }
 }
 
 #[derive(Debug, Deserialize)]
 struct SseChoice {
     delta: SseDelta,
     finish_reason: Option<String>,
+    /// DeepSeek 扩展：服务端工具进度事件（`step_reasoning_done` / `call_started` / `call_completed`）
+    #[serde(default)]
+    server_tool_event: Option<serde_json::Value>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -37,6 +75,39 @@ struct SseDelta {
     /// 工具调用增量分片（OpenAI 兼容：index 路由、arguments 跨 chunk 追加）
     #[serde(default)]
     tool_calls: Option<Vec<SseToolDelta>>,
+    /// 内容审核拒绝说明（`safety_check` 命中时末帧下发）
+    #[serde(default)]
+    refusal: Option<String>,
+    /// thinking 增量（DeepSeek `reasoning_content`）
+    #[serde(default)]
+    reasoning_content: Option<String>,
+    /// 服务端工具调用（web tools）——仅末帧携带完整值，原样回传
+    #[serde(default)]
+    server_tool_calls: Option<serde_json::Value>,
+    /// 正文引用（web tools）——仅末帧携带完整值
+    #[serde(default)]
+    annotations: Option<Vec<SseAnnotation>>,
+    /// 会话标题（`title` 扩展）——仅末帧携带
+    #[serde(default)]
+    title: Option<String>,
+}
+
+/// `annotations[].url_citation`（Chat Completions 扩展字段）
+#[derive(Debug, Deserialize)]
+struct SseAnnotation {
+    #[serde(rename = "type")]
+    kind: String,
+    url_citation: SseUrlCitation,
+}
+
+#[derive(Debug, Deserialize)]
+struct SseUrlCitation {
+    url: String,
+    title: Option<String>,
+    #[serde(default)]
+    start_index: u64,
+    #[serde(default)]
+    end_index: u64,
 }
 
 /// `delta.tool_calls[]` 单元素增量
@@ -61,6 +132,44 @@ struct SseToolFunctionDelta {
 struct SseUsage {
     prompt_tokens: Option<u64>,
     completion_tokens: Option<u64>,
+    /// 缓存命中的输入 token
+    #[serde(default)]
+    prompt_cache_hit_tokens: Option<u64>,
+    #[serde(default)]
+    prompt_tokens_details: Option<SsePromptDetails>,
+    #[serde(default)]
+    completion_tokens_details: Option<SseCompletionDetails>,
+    #[serde(default)]
+    server_tool_use: Option<serde_json::Value>,
+}
+
+#[derive(Debug, Deserialize)]
+struct SsePromptDetails {
+    #[serde(default)]
+    cached_tokens: Option<u64>,
+}
+
+#[derive(Debug, Deserialize)]
+struct SseCompletionDetails {
+    #[serde(default)]
+    reasoning_tokens: Option<u64>,
+}
+
+impl SseUsage {
+    fn details(&self) -> super::UsageDetails {
+        super::UsageDetails {
+            cached_input_tokens: self.prompt_cache_hit_tokens.or_else(|| {
+                self.prompt_tokens_details
+                    .as_ref()
+                    .and_then(|d| d.cached_tokens)
+            }),
+            reasoning_tokens: self
+                .completion_tokens_details
+                .as_ref()
+                .and_then(|d| d.reasoning_tokens),
+            server_tool_use: self.server_tool_use.clone(),
+        }
+    }
 }
 
 /// 单行 SSE 数据的解析动作（`parse_sse_line` 返回值）。
@@ -72,6 +181,10 @@ enum SseAction {
     Done,
     /// 需要下发消费者的 content chunk（保序，通常单元素）
     Chunks(Vec<String>),
+    /// 流内错误帧（生成中断）——以 `BackendError::Upstream` 上报
+    Error(String),
+    /// 内容审核拒绝（`delta.refusal`）——以 `BackendError::Refused` 上报
+    Refused(String),
 }
 
 /// 解析单行 SSE 数据，更新 `got_content` / `finish_reason` 追踪状态。
@@ -93,10 +206,17 @@ fn parse_sse_line(
     let Ok(chunk) = serde_json::from_str::<SseChunk>(data) else {
         return SseAction::None;
     };
+    // 流内错误帧：MUST 上报而非当坏帧忽略（否则退化为 NoContent(unknown)）
+    if let Some(err) = chunk.error {
+        return SseAction::Error(err.describe());
+    }
     let mut chunks = Vec::new();
     for choice in chunk.choices {
         if choice.finish_reason.is_some() {
             *finish_reason = choice.finish_reason;
+        }
+        if let Some(refusal) = choice.delta.refusal.filter(|r| !r.is_empty()) {
+            return SseAction::Refused(refusal);
         }
         if let Some(content) = choice.delta.content {
             if !content.is_empty() {
@@ -142,6 +262,8 @@ pub fn spawn_sse_parser_with_finish_slot(
         let mut closed = false;
         let mut got_content = false;
         let mut finish_reason: Option<String> = None;
+        // 流内失败（error 帧 / 内容拒绝）：循环外统一上报，避免与空产出守卫混淆
+        let mut terminal: Option<BackendError> = None;
 
         while let Some(byte_chunk) = bytes_stream.next().await {
             match byte_chunk {
@@ -163,6 +285,16 @@ pub fn spawn_sse_parser_with_finish_slot(
                                         break;
                                     }
                                 }
+                            }
+                            SseAction::Error(msg) => {
+                                terminal = Some(BackendError::Upstream(msg));
+                                closed = true;
+                                break;
+                            }
+                            SseAction::Refused(msg) => {
+                                terminal = Some(BackendError::Refused(msg));
+                                closed = true;
+                                break;
                             }
                         }
                         if closed {
@@ -188,6 +320,11 @@ pub fn spawn_sse_parser_with_finish_slot(
             if let Ok(mut slot) = slot_for_task.lock() {
                 *slot = Some(fr);
             }
+        }
+        // 流内失败：以分类错误上报（可诊断），MUST NOT 落入空产出守卫
+        if let Some(err) = terminal {
+            let _ = tx.send(Err(err)).await;
+            return;
         }
         // 正常结束（[DONE] 或流耗尽）：从未产出非空 content → 空产出守卫
         if !got_content {
@@ -220,6 +357,18 @@ struct SseToolsState {
     calls: BTreeMap<u32, ToolDeltaAccum>,
     /// 顶层 usage 帧（最终帧常见；缺失为 None）
     usage: Option<TokenUsage>,
+    /// thinking 增量拼接（多轮工具回传 MUST 回传 CoT）
+    reasoning_content: String,
+    /// 服务端工具调用（web tools；末帧携带，原样回传）
+    server_tool_calls: Option<serde_json::Value>,
+    /// 正文引用（web tools；末帧携带）
+    annotations: Vec<super::UrlCitation>,
+    /// 会话标题（`title` 扩展；末帧携带）
+    title: Option<String>,
+    /// 用量明细（缓存命中 / 思考 token / 服务端工具计数）
+    usage_details: super::UsageDetails,
+    /// 服务端工具进度事件（按到达顺序原样累积）
+    server_tool_events: Vec<serde_json::Value>,
 }
 
 /// 解析工具流式单行 SSE 数据（OpenAI `delta.tool_calls` 分片语义）：
@@ -239,10 +388,44 @@ fn parse_sse_tools_line(line: &str, state: &mut SseToolsState) -> SseAction {
     let Ok(chunk) = serde_json::from_str::<SseChunk>(data) else {
         return SseAction::None;
     };
+    if let Some(err) = chunk.error {
+        return SseAction::Error(err.describe());
+    }
     let mut chunks = Vec::new();
     for choice in chunk.choices {
         if choice.finish_reason.is_some() {
             state.finish_reason = choice.finish_reason;
+        }
+        if let Some(event) = choice.server_tool_event {
+            state.server_tool_events.push(event);
+        }
+        if let Some(refusal) = choice.delta.refusal.filter(|r| !r.is_empty()) {
+            return SseAction::Refused(refusal);
+        }
+        if let Some(reasoning) = choice.delta.reasoning_content.filter(|r| !r.is_empty()) {
+            state.reasoning_content.push_str(&reasoning);
+        }
+        if let Some(server) = choice.delta.server_tool_calls {
+            state.server_tool_calls = Some(server);
+        }
+        if let Some(annotations) = choice.delta.annotations {
+            state.annotations = annotations
+                .into_iter()
+                .filter(|a| a.kind == "url_citation")
+                .map(|a| super::UrlCitation {
+                    url: a.url_citation.url.clone(),
+                    title: a
+                        .url_citation
+                        .title
+                        .filter(|t| !t.is_empty())
+                        .unwrap_or_else(|| a.url_citation.url.clone()),
+                    start_index: a.url_citation.start_index as usize,
+                    end_index: a.url_citation.end_index as usize,
+                })
+                .collect();
+        }
+        if let Some(title) = choice.delta.title.filter(|t| !t.is_empty()) {
+            state.title = Some(title);
         }
         if let Some(content) = choice.delta.content {
             if !content.is_empty() {
@@ -281,6 +464,7 @@ fn parse_sse_tools_line(line: &str, state: &mut SseToolsState) -> SseAction {
     }
     if let Some(usage) = chunk.usage {
         state.usage = super::map_usage(usage.prompt_tokens, usage.completion_tokens);
+        state.usage_details = usage.details();
     }
     if chunks.is_empty() {
         SseAction::None
@@ -311,6 +495,16 @@ fn finalize_tool_state(state: &SseToolsState) -> StreamToolCallOutcome {
         tool_calls,
         usage: state.usage,
         finish_reason: state.finish_reason.clone(),
+        reasoning_content: if state.reasoning_content.is_empty() {
+            None
+        } else {
+            Some(state.reasoning_content.clone())
+        },
+        server_tool_calls: state.server_tool_calls.clone(),
+        annotations: state.annotations.clone(),
+        title: state.title.clone(),
+        usage_details: state.usage_details.clone(),
+        server_tool_events: state.server_tool_events.clone(),
     }
 }
 
@@ -329,6 +523,8 @@ pub fn spawn_sse_tools_parser(
         let mut buf: Vec<u8> = Vec::new();
         let mut closed = false;
         let mut state = SseToolsState::default();
+        // 流内失败（error 帧 / 内容拒绝）：循环外统一上报
+        let mut terminal: Option<BackendError> = None;
 
         while let Some(byte_chunk) = bytes_stream.next().await {
             match byte_chunk {
@@ -351,6 +547,16 @@ pub fn spawn_sse_tools_parser(
                                     }
                                 }
                             }
+                            SseAction::Error(msg) => {
+                                terminal = Some(BackendError::Upstream(msg));
+                                closed = true;
+                                break;
+                            }
+                            SseAction::Refused(msg) => {
+                                terminal = Some(BackendError::Refused(msg));
+                                closed = true;
+                                break;
+                            }
                         }
                         if closed {
                             break;
@@ -371,6 +577,11 @@ pub fn spawn_sse_tools_parser(
         }
         if let Ok(mut slot) = slot_for_task.lock() {
             *slot = Some(finalize_tool_state(&state));
+        }
+        // 流内失败：以分类错误上报（可诊断），MUST NOT 落入空产出守卫
+        if let Some(err) = terminal {
+            let _ = tx.send(Err(err)).await;
+            return;
         }
         // 正常结束（[DONE] 或流耗尽）：从未产出非空内容/工具分片 → 空产出守卫
         if !state.got_content {
@@ -442,6 +653,106 @@ mod tests {
         assert_eq!(parse("").0, SseAction::None);
         assert_eq!(parse(": keep-alive").0, SseAction::None);
         assert_eq!(parse("data: not-json").0, SseAction::None, "坏帧忽略不致命");
+    }
+
+    #[test]
+    fn error_frame_maps_to_upstream() {
+        // 生成中断：末帧携带顶层 error、choices 为空、无 [DONE]
+        let (action, got, _fr) = parse(
+            r#"data: {"error":{"message":"The model failed to generate a complete response. Please retry.","type":"api_error"},"choices":[],"usage":{"prompt_tokens":7,"completion_tokens":0}}"#,
+        );
+        assert_eq!(
+            action,
+            SseAction::Error(
+                "The model failed to generate a complete response. Please retry.".into()
+            ),
+            "error 帧 MUST 上报 Upstream 文案，MUST NOT 当坏帧忽略"
+        );
+        assert!(!got, "error 帧不产生 content");
+    }
+
+    #[test]
+    fn error_frame_without_message_falls_back_to_type() {
+        let (action, _, _) = parse(r#"data: {"error":{"type":"server_busy"},"choices":[]}"#);
+        assert_eq!(action, SseAction::Error("server_busy".into()));
+    }
+
+    #[test]
+    fn error_frame_without_choices_key_is_parsed() {
+        // `choices` 缺省不应让错误帧解析失败（缺省 = 空）
+        let (action, _, _) = parse(r#"data: {"error":{"message":"boom"}}"#);
+        assert_eq!(action, SseAction::Error("boom".into()));
+    }
+
+    #[test]
+    fn refusal_delta_maps_to_refused() {
+        let (action, got, fr) = parse(
+            r#"data: {"choices":[{"delta":{"refusal":"The following images were blocked by content moderation: messages.1.content.0"},"finish_reason":"content_filter"}]}"#,
+        );
+        assert_eq!(
+            action,
+            SseAction::Refused(
+                "The following images were blocked by content moderation: messages.1.content.0"
+                    .into()
+            ),
+            "delta.refusal MUST 上报 Refused，MUST NOT 退化为空产出"
+        );
+        assert!(!got, "拒绝帧不产生 content");
+        assert_eq!(fr.as_deref(), Some("content_filter"));
+    }
+
+    #[test]
+    fn tools_parser_also_maps_error_frames() {
+        let mut st = tools_state();
+        let action = parse_sse_tools_line(
+            r#"data: {"error":{"message":"inference interrupted"},"choices":[]}"#,
+            &mut st,
+        );
+        assert_eq!(action, SseAction::Error("inference interrupted".into()));
+        assert!(!st.got_content);
+    }
+
+    #[test]
+    fn tools_stream_captures_reasoning_and_web_metadata() {
+        let mut st = tools_state();
+        parse_sse_tools_line(
+            r#"data: {"choices":[{"delta":{"reasoning_content":"think"},"finish_reason":null}]}"#,
+            &mut st,
+        );
+        parse_sse_tools_line(
+            r#"data: {"choices":[{"delta":{"content":"answer"},"finish_reason":null}]}"#,
+            &mut st,
+        );
+        parse_sse_tools_line(
+            r#"data: {"choices":[{"delta":{"server_tool_calls":[{"index":0,"calls":[]}],"annotations":[{"type":"url_citation","url_citation":{"url":"https://a","title":"A","start_index":0,"end_index":3}}],"title":"T"},"finish_reason":"stop"}]}"#,
+            &mut st,
+        );
+        let outcome = finalize_tool_state(&st);
+        assert_eq!(outcome.reasoning_content.as_deref(), Some("think"));
+        assert!(outcome.server_tool_calls.is_some());
+        assert_eq!(outcome.annotations.len(), 1);
+        assert_eq!(outcome.annotations[0].url, "https://a");
+        assert_eq!(outcome.annotations[0].end_index, 3);
+        assert_eq!(outcome.title.as_deref(), Some("T"));
+        assert_eq!(outcome.finish_reason.as_deref(), Some("stop"));
+    }
+
+    #[test]
+    fn tools_stream_captures_usage_details_and_server_events() {
+        let mut st = tools_state();
+        parse_sse_tools_line(
+            r#"data: {"choices":[{"delta":{"content":"x"},"finish_reason":null,"server_tool_event":{"type":"call_started","step":0}}]}"#,
+            &mut st,
+        );
+        parse_sse_tools_line(
+            r#"data: {"choices":[],"usage":{"prompt_tokens":5,"completion_tokens":2,"prompt_cache_hit_tokens":3,"completion_tokens_details":{"reasoning_tokens":1},"server_tool_use":{"tool_search":1}}}"#,
+            &mut st,
+        );
+        let out = finalize_tool_state(&st);
+        assert_eq!(out.server_tool_events.len(), 1);
+        assert_eq!(out.usage_details.cached_input_tokens, Some(3));
+        assert_eq!(out.usage_details.reasoning_tokens, Some(1));
+        assert_eq!(out.usage_details.server_tool_use.unwrap()["tool_search"], 1);
     }
 
     #[test]

@@ -133,30 +133,32 @@ async fn cleanup_column_policies(pool: &PgPool, user_id: i64, resource_type: &st
         "DELETE FROM isahl_auth.ngac_user_rr_attribute WHERE fk_user_attribute IN \
          (SELECT id FROM isahl_auth.ngac_user_attribute WHERE o_name=$1)",
     ] {
-        sqlx::query(sql).bind(&ua_name).execute(pool).await.unwrap();
+        ::common::testing::cleanup_exec!(pool, sql, &ua_name).unwrap();
     }
-    sqlx::query(
+    ::common::testing::cleanup_exec!(
+        pool,
         "DELETE FROM isahl_auth.ngac_object_attribute WHERE resource_type=$1 AND fk_resource=0",
+        resource_type
     )
-    .bind(resource_type)
-    .execute(pool)
-    .await
     .unwrap();
-    sqlx::query("DELETE FROM isahl_auth.ngac_user_attribute WHERE o_name=$1")
-        .bind(&ua_name)
-        .execute(pool)
-        .await
-        .unwrap();
-    sqlx::query("DELETE FROM isahl_auth.ngac_policy_class WHERE o_name=$1")
-        .bind(format!("default-col-test-{user_id}"))
-        .execute(pool)
-        .await
-        .unwrap();
-    sqlx::query("DELETE FROM isahl_auth.auth_users WHERE username = $1")
-        .bind(format!("col-test-{user_id}"))
-        .execute(pool)
-        .await
-        .unwrap();
+    ::common::testing::cleanup_exec!(
+        pool,
+        "DELETE FROM isahl_auth.ngac_user_attribute WHERE o_name=$1",
+        &ua_name
+    )
+    .unwrap();
+    ::common::testing::cleanup_exec!(
+        pool,
+        "DELETE FROM isahl_auth.ngac_policy_class WHERE o_name=$1",
+        format!("default-col-test-{user_id}")
+    )
+    .unwrap();
+    ::common::testing::cleanup_exec!(
+        pool,
+        "DELETE FROM isahl_auth.auth_users WHERE username = $1",
+        format!("col-test-{user_id}")
+    )
+    .unwrap();
 }
 
 /// 直调 columns 端点逻辑（等价 SQL——PDP handler 复用同一查询，避免启动 HTTP 服务）

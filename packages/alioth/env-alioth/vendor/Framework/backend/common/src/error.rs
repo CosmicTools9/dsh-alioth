@@ -69,6 +69,15 @@ pub enum AliothError {
     #[error("冲突：{0}")]
     Conflict(String),
 
+    /// 唯一约束冲突 (HTTP 409)——写路径撞唯一索引（PG 23505）的机器可识别语义，
+    /// 区别于 `Conflict`（版本/并发编辑）与 `Database`（其余库错误）；
+    /// `constraint` = 违反的唯一约束名（PG 未知时为空串）。change add-db-ingest-preflight-gates C3
+    #[error("唯一约束冲突：{constraint}")]
+    DuplicateKey {
+        /// 违反的唯一约束名
+        constraint: String,
+    },
+
     /// 字段验证错误 (HTTP 400)
     #[error("字段 '{field}' 验证失败：{message}")]
     Validation {
@@ -112,11 +121,17 @@ impl AliothError {
     /// 从 sqlx 错误智能转换为 AliothError
     ///
     /// - `RowNotFound` → `NotFound`
-    /// - 约束违反 → `BadRequest`
+    /// - 唯一约束违反（PG 23505）→ `DuplicateKey`（机器可识别,约束名入变体）
+    /// - 其余具名约束违反（外键/检查）→ `BadRequest`
     /// - 其他 → `Database`
     pub fn from_sqlx(err: sqlx::Error) -> Self {
         match err {
             sqlx::Error::RowNotFound => AliothError::NotFound("资源不存在".to_string()),
+            sqlx::Error::Database(dbe) if dbe.kind() == sqlx::error::ErrorKind::UniqueViolation => {
+                AliothError::DuplicateKey {
+                    constraint: dbe.constraint().unwrap_or_default().to_string(),
+                }
+            }
             sqlx::Error::Database(dbe) if dbe.constraint().is_some() => {
                 AliothError::BadRequest(format!("约束违反: {}", dbe))
             }
@@ -237,7 +252,7 @@ impl ResponseError for AliothError {
             AliothError::Unauthorized(_) => StatusCode::UNAUTHORIZED,
             AliothError::Forbidden(_) => StatusCode::FORBIDDEN,
             AliothError::NotFound(_) => StatusCode::NOT_FOUND,
-            AliothError::Conflict(_) => StatusCode::CONFLICT,
+            AliothError::Conflict(_) | AliothError::DuplicateKey { .. } => StatusCode::CONFLICT,
             AliothError::Internal(_)
             | AliothError::Database(_)
             | AliothError::Serialization(_)
@@ -254,6 +269,7 @@ impl ResponseError for AliothError {
             AliothError::Forbidden(_) => "FORBIDDEN",
             AliothError::NotFound(_) => "NOT_FOUND",
             AliothError::Conflict(_) => "CONFLICT",
+            AliothError::DuplicateKey { .. } => "DUPLICATE_KEY",
             AliothError::Validation { .. } => "VALIDATION_ERROR",
             AliothError::Internal(_) => "INTERNAL_ERROR",
             AliothError::Database(_) => "DATABASE_ERROR",
@@ -359,5 +375,92 @@ mod tests {
         let json: serde_json::Value = serde_json::from_slice(&body).unwrap();
 
         assert_eq!(json["code"], "NOT_FOUND");
+    }
+
+    /// 测试用 sqlx DatabaseError mock(唯一约束/外键两形态)
+    /// ErrorKind 未实现 Clone ⇒ 存 tag,`kind()` 现场映射(构造即值语义)
+    #[derive(Debug)]
+    struct MockDbError {
+        message: String,
+        code: Option<String>,
+        constraint: Option<String>,
+        kind_tag: u8, // 0 = UniqueViolation, 1 = ForeignKeyViolation
+    }
+    impl MockDbError {
+        fn kind(&self) -> sqlx::error::ErrorKind {
+            match self.kind_tag {
+                0 => sqlx::error::ErrorKind::UniqueViolation,
+                1 => sqlx::error::ErrorKind::ForeignKeyViolation,
+                _ => sqlx::error::ErrorKind::Other,
+            }
+        }
+    }
+    impl std::fmt::Display for MockDbError {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str(&self.message)
+        }
+    }
+    impl std::error::Error for MockDbError {}
+    impl sqlx::error::DatabaseError for MockDbError {
+        fn message(&self) -> &str {
+            &self.message
+        }
+        fn code(&self) -> Option<std::borrow::Cow<'_, str>> {
+            self.code.as_deref().map(std::borrow::Cow::Borrowed)
+        }
+        fn constraint(&self) -> Option<&str> {
+            self.constraint.as_deref()
+        }
+        fn kind(&self) -> sqlx::error::ErrorKind {
+            MockDbError::kind(self)
+        }
+        fn as_error(&self) -> &(dyn std::error::Error + Send + Sync + 'static) {
+            self
+        }
+        fn as_error_mut(&mut self) -> &mut (dyn std::error::Error + Send + Sync + 'static) {
+            self
+        }
+        fn into_error(self: Box<Self>) -> Box<dyn std::error::Error + Send + Sync + 'static> {
+            self
+        }
+    }
+
+    #[test]
+    fn test_sqlx_unique_violation_maps_to_duplicate_key_409() {
+        // PG 23505 形态:SQLSTATE 23505 + 约束名 + UniqueViolation kind
+        let dbe = MockDbError {
+            message: "duplicate key value violates unique constraint".to_string(),
+            code: Some("23505".to_string()),
+            constraint: Some("zc_bill_no_key".to_string()),
+            kind_tag: 0,
+        };
+        let api_err: AliothError = sqlx::Error::Database(Box::new(dbe)).into();
+        let response = api_err.error_response();
+        assert_eq!(response.status(), actix_web::http::StatusCode::CONFLICT);
+        let body = response.into_body().try_into_bytes().unwrap();
+        let json: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(json["code"], "DUPLICATE_KEY");
+        assert!(
+            json["message"].as_str().unwrap().contains("zc_bill_no_key"),
+            "消息 MUST 含违反的约束名: {}",
+            json["message"]
+        );
+    }
+
+    #[test]
+    fn test_sqlx_foreign_key_violation_keeps_bad_request() {
+        // PG 23503 形态:外键违反维持既有 BAD_REQUEST 语义(change 划界:既有语义不变)
+        let dbe = MockDbError {
+            message: "insert or update on table violates foreign key constraint".to_string(),
+            code: Some("23503".to_string()),
+            constraint: Some("fk_bill_org".to_string()),
+            kind_tag: 1,
+        };
+        let api_err: AliothError = sqlx::Error::Database(Box::new(dbe)).into();
+        let response = api_err.error_response();
+        assert_eq!(response.status(), actix_web::http::StatusCode::BAD_REQUEST);
+        let body = response.into_body().try_into_bytes().unwrap();
+        let json: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(json["code"], "BAD_REQUEST");
     }
 }

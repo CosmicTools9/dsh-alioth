@@ -1,6 +1,7 @@
 use actix_web::{web, HttpRequest, HttpResponse};
 use sqlx::PgPool;
 use std::collections::HashMap;
+use std::sync::OnceLock;
 
 use chrono::Utc;
 
@@ -83,6 +84,42 @@ pub async fn check_access_batch(
     HttpResponse::Ok().json(PdpCheckBatchResponse { results })
 }
 
+/// 资源类型 → isahl 表名（SSO 平台默认注册表；未登记类型返回 None）。
+pub(crate) fn resource_table_for(resource_type: &str) -> Option<&'static str> {
+    static MAP: OnceLock<HashMap<String, String>> = OnceLock::new();
+    let map = MAP.get_or_init(|| {
+        let registry =
+            ngac_contract::resource_registry::ResourceRegistry::new().with_alioth_defaults();
+        registry
+            .list_types()
+            .into_iter()
+            .filter(|d| !d.table_name.is_empty())
+            .map(|d| (d.type_name.clone(), d.table_name.clone()))
+            .collect()
+    });
+    map.get(resource_type).map(String::as_str)
+}
+
+/// 属权/创建者派生点查的表参解析（单源）。
+///
+/// 解析序：显式请求覆盖 `table_override` → 进程级 type→table 注册表
+/// （`ngac_host::ownership_table_for`；Gateway 组合根全量注册 / SSO 启动注册平台默认集）→
+/// SSO 平台默认注册表（`resource_table_for`）→ `resource_type` 本身为合法 `zc_id_*` 表名
+/// → None（`lifecycle_own_res` 空集 fail-closed，MUST NOT 回退全继承族扫描）。
+pub(crate) fn resolve_table(resource_type: &str, table_override: Option<&str>) -> Option<String> {
+    let explicit = table_override
+        .map(str::trim)
+        .filter(|t| !t.is_empty())
+        .map(str::to_string)
+        .or_else(|| ngac_host::ownership_table_for(resource_type))
+        .or_else(|| resource_table_for(resource_type).map(str::to_string));
+    ngac_host::resolve_ownership_table(resource_type, explicit.as_deref())
+}
+
+/// PDP 决策（实时评估，无缓存）——I4（policy-invariants）：PEP/SSO MUST NOT 缓存
+/// 决策结果，横向一致 MUST 经 DB 或 SSO；授权撤销属数据面变更，进程内缓存无法即时
+/// 失效（2026-10-26 摘除）。
+///
 /// 资源级决策核心（含 **bootstrap Permit 兜底**）。
 ///
 /// 被 `ngac_decide` HTTP handler 与 `ngac_pep` 中间件共用，确保 PEP 不复用裸
@@ -95,6 +132,19 @@ pub(crate) async fn decide_access(
     user_id: i64,
     resource: &str,
     action: &str,
+) -> Decision {
+    decide_access_scoped(pool, user_id, resource, action, None).await
+}
+
+/// 同 [`decide_access`]，属权点查表参可被请求覆盖（`PdpEvaluateRequest::resource_tables`，
+/// change narrow-ngac-ownership-hot-path）：`table_override` 优先于 SSO 自有注册表；
+/// 校验（正则白名单 + 上限）由 evaluate 装配层完成，此处消费已验证值。
+pub(crate) async fn decide_access_scoped(
+    pool: &PgPool,
+    user_id: i64,
+    resource: &str,
+    action: &str,
+    table_override: Option<&str>,
 ) -> Decision {
     let resource_parts: Vec<&str> = resource.split(':').collect();
     if resource_parts.len() != 2 {
@@ -117,8 +167,16 @@ pub(crate) async fn decide_access(
     // 输入装配（密级上限 → bootstrap → UA/OA 闭包 → creator 派生）+ 合并 + 决策序
     // 全量委托；`decide_detailed` 一并返回装配真值（义务上下文单源，MUST NOT 二次查询）。
     // 失败（DB / 策略加载）⇒ fail-closed `Deny`（与旧行为一致）。
+    let resource_table = resolve_table(resource_type, table_override);
     let (decision, inputs) = match ngac_host::Evaluator::global()
-        .decide_detailed(pool, user_id, resource_type, fk_resource, action)
+        .decide_detailed_scoped(
+            pool,
+            user_id,
+            resource_type,
+            fk_resource,
+            action,
+            resource_table.as_deref(),
+        )
         .await
     {
         Ok(v) => v,
@@ -328,10 +386,18 @@ pub(crate) async fn explain_access(
     // 创建者授权派生（derive-creator-grants-from-lifecycle）：与 decide_access 同序——仅翻转
     // NotApplicable ⇒ Permit（Deny 不可覆盖）；explain 语义 = reason 标注 creator-derived
     //（无物理关联行可引，ADDED 规约）。
+    let resource_table = resolve_table(resource_type, None);
     let creator_derived = merged == Decision::NotApplicable
-        && ngac_host::creator_derived_permits(pool, user_id, fk_resource, action)
-            .await
-            .unwrap_or(false);
+        && ngac_host::creator_derived_permits(
+            pool,
+            user_id,
+            resource_type,
+            fk_resource,
+            action,
+            resource_table.as_deref(),
+        )
+        .await
+        .unwrap_or(false);
     // Admin 治理豁免 = 遍历后兜底（仅 NotApplicable 时放行）——已在 evaluate_merge_in 内
     // 与 decide_access 同源；此处仅把决策映射为 explain 的 outcome/reason 文案。
     let admin_exempted = merged == Decision::Permit && is_admin && !steps.iter().any(|s| s.matched);
@@ -521,27 +587,7 @@ pub async fn ngac_decide(
     if let Err(resp) = super::enforce_decision_subject(&req_http, req.user_id) {
         return resp;
     }
-    let decision = decide_access(pool.get_ref(), req.user_id, &req.resource, &req.action).await;
-    let permitted = decision == Decision::Permit;
-    let reason = match decision {
-        Decision::Deny => "Access explicitly denied by prohibition or label ceiling".to_string(),
-        Decision::Permit => "Access granted".to_string(),
-        Decision::NotApplicable => "No matching access right found".to_string(),
-    };
-
-    // 义务随判决下发（wire-obligations-into-pep-audit / §2.6）：零配置面短路（EXISTS
-    // 单查）；有配置才构建求值上下文（UA 名集 = PIP 同源解析、OA 名集 = 闭包单源）——
-    // PEP 审计行据此落 `obligations_triggered`，与 SSO 决策审计同源对称。
-    let obligations = super::evaluate_response_obligations(
-        pool.get_ref(),
-        req.user_id,
-        &req.resource,
-        &req.action,
-        &decision,
-    )
-    .await;
-
-    // 将决策异步写入审计事件表（fire-and-forget），打通 EPP 管道。
+    let (response, decision) = evaluate_decision(pool.get_ref(), &req, None).await;
     audit_decision(
         pool.clone(),
         req.user_id,
@@ -550,10 +596,42 @@ pub async fn ngac_decide(
         decision,
         &req_http,
     );
+    HttpResponse::Ok().json(response)
+}
 
-    HttpResponse::Ok().json(ngac_contract::PdpCheckResponse {
-        permitted,
-        reason,
-        obligations,
-    })
+pub(crate) async fn evaluate_decision(
+    pool: &PgPool,
+    req: &ngac_contract::PdpCheckRequest,
+    table_override: Option<&str>,
+) -> (ngac_contract::PdpCheckResponse, Decision) {
+    let decision = decide_access_scoped(
+        pool,
+        req.user_id,
+        &req.resource,
+        &req.action,
+        table_override,
+    )
+    .await;
+    let permitted = decision == Decision::Permit;
+    let reason = match decision {
+        Decision::Deny => "Access explicitly denied by prohibition or label ceiling".to_string(),
+        Decision::Permit => "Access granted".to_string(),
+        Decision::NotApplicable => "No matching access right found".to_string(),
+    };
+    let obligations = super::evaluate_response_obligations(
+        pool,
+        req.user_id,
+        &req.resource,
+        &req.action,
+        &decision,
+    )
+    .await;
+    (
+        ngac_contract::PdpCheckResponse {
+            permitted,
+            reason,
+            obligations,
+        },
+        decision,
+    )
 }

@@ -1,6 +1,7 @@
 pub mod contacts;
 pub mod cooperation_evaluations;
 pub mod crud;
+pub mod driver_directory;
 pub mod identities;
 pub mod identity;
 pub mod org_levels;

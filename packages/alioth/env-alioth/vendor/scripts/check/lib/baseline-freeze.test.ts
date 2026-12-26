@@ -17,7 +17,7 @@ describe('classifyFreeze（冻结前脏面分类）', () => {
   });
 
   test('单行 ⇒ 脏面', () => {
-    expect(classifyFreeze([' M scripts/check/check-all.sh']).dirtyFace).toBe(true);
+    expect(classifyFreeze([' M scripts/pre/run-gates.ts']).dirtyFace).toBe(true);
   });
 
   test('空白行不计入（避免 \n 尾随造成的假脏）', () => {

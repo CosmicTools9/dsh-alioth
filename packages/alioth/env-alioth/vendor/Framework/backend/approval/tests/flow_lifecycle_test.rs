@@ -96,7 +96,7 @@ async fn seed_design(pool: &sqlx::PgPool, notice: &str, code: &str) -> i64 {
     .unwrap();
     sqlx::query(
         r#"INSERT INTO isahl."zc_id_lifecycle_r_primary-status" (id, ref_left, ref_right)
-           VALUES (isahl.gen_next_uid(260), $1, $2)"#,
+           VALUES (isahl.gen_next_uid(317), $1, $2)"#,
     )
     .bind(design_id)
     .bind(status_id)

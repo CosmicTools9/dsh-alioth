@@ -399,21 +399,22 @@ mod tests {
         assert_eq!(biz.kind, CascadeKind::BusinessRef);
     }
 
-    /// 明细（detail 族）业务引用默认级联（2026-08-27 用户裁决）
+    /// 明细（detail 族）业务引用默认级联（2026-08-27 用户裁决；锚定对随模型演进重锚——
+    /// 原 `zc_id_deta-tsp` 已退役，现行 detail 对 = zc_id_deta-audit.fk_list → zc_id_audit /
+    /// zc_id_deta-audit.fk_docment → zc_id_document）
     #[test]
     fn detail_business_ref_cascades_by_default() {
-        // zc_id_deta-tsp.fk_item → zc_id_lifecycle；fk_list → zc_id_stat-tsp-voucher
-        let targets = derive_cascade_targets("zc_id_stat-tsp-voucher", &cfg());
+        let targets = derive_cascade_targets("zc_id_audit", &cfg());
         let biz = targets
             .iter()
-            .find(|t| t.table == "zc_id_deta-tsp" && t.fk_column == "fk_list")
+            .find(|t| t.table == "zc_id_deta-audit" && t.fk_column == "fk_list")
             .expect("明细引用默认应级联（detail 族）");
         assert_eq!(biz.kind, CascadeKind::BusinessRef);
 
-        let targets2 = derive_cascade_targets("zc_id_lifecycle", &cfg());
+        let targets2 = derive_cascade_targets("zc_id_document", &cfg());
         let biz2 = targets2
             .iter()
-            .find(|t| t.table == "zc_id_deta-tsp" && t.fk_column == "fk_item")
+            .find(|t| t.table == "zc_id_deta-audit" && t.fk_column == "fk_docment")
             .expect("明细引用默认应级联（detail 族）");
         assert_eq!(biz2.kind, CascadeKind::BusinessRef);
     }
@@ -425,11 +426,11 @@ mod tests {
             detail_business_refs: false,
             ..CascadeConfig::default()
         };
-        let targets = derive_cascade_targets("zc_id_stat-tsp-voucher", &config);
+        let targets = derive_cascade_targets("zc_id_audit", &config);
         assert!(
             !targets
                 .iter()
-                .any(|t| t.table == "zc_id_deta-tsp" && t.fk_column == "fk_list"),
+                .any(|t| t.table == "zc_id_deta-audit" && t.fk_column == "fk_list"),
             "detail_business_refs=false 时明细引用不得级联: {:?}",
             targets
         );

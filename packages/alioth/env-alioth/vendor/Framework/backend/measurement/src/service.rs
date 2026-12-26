@@ -24,6 +24,8 @@ pub struct MeasurementUnitResp {
     pub dimension: String,
     pub system: String,
     pub base: bool,
+    /// 单位默认精度（`precision_`；None = 未设置）
+    pub precision_: Option<i64>,
     pub multiplier: Decimal,
     pub created_at: chrono::DateTime<chrono::Utc>,
     pub updated_at: Option<chrono::DateTime<chrono::Utc>>,
@@ -41,6 +43,8 @@ pub struct MeasurementUnitDetail {
     pub dimension: Option<String>,
     pub system: Option<String>,
     pub base: Option<bool>,
+    /// 单位默认精度（`precision_`；None = 未设置）
+    pub precision_: Option<i64>,
     pub multiplier: Option<Decimal>,
 }
 
@@ -90,6 +94,7 @@ impl MeasurementService {
             dimension: unit.dimension.unwrap_or_default(),
             system: unit.system.unwrap_or_default(),
             base: unit.base.unwrap_or(false),
+            precision_: unit.precision_,
             multiplier,
             created_at: unit.created_at,
             updated_at: unit.updated_at,
@@ -135,6 +140,7 @@ impl MeasurementService {
             dimension: unit.dimension,
             system: unit.system,
             base: unit.base,
+            precision_: unit.precision_,
             multiplier,
         })
     }

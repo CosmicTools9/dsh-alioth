@@ -10,7 +10,9 @@ use common::AliothError as ApiError;
 use crud::{AliothRepository, GenericRepository};
 use sqlx::PgPool;
 
-use crate::biz::models::{CreateScalarPriceRequest, ScalarPrice, UpdateScalarPriceRequest};
+use crate::biz::models::{
+    validate_precision, CreateScalarPriceRequest, ScalarPrice, UpdateScalarPriceRequest,
+};
 
 #[derive(Clone)]
 pub struct ScalarPriceRepository {
@@ -23,6 +25,31 @@ impl From<PgPool> for ScalarPriceRepository {
             generic: GenericRepository::new(pool),
         }
     }
+}
+
+/// 刻度精度解析（模型语义：unit.precision_ = 单位使用时的默认精度；scale.precision_ = 单行计量精度）。
+///
+/// 显式 `precision_` 通过值域校验后直用；缺省 ⇒ 回落到该单位的默认精度（单位无值时留 NULL）。
+async fn resolve_precision(
+    pool: &PgPool,
+    requested: Option<i64>,
+    unit: Option<i64>,
+) -> Result<Option<i64>, ApiError> {
+    if requested.is_some() {
+        validate_precision(requested)?;
+        return Ok(requested);
+    }
+    let Some(unit_id) = unit else {
+        return Ok(None);
+    };
+    let unit_precision: Option<Option<i64>> = sqlx::query_scalar(
+        r#"SELECT precision_ FROM isahl.zc_id_unit WHERE id = $1 AND deleted_at IS NULL"#,
+    )
+    .bind(unit_id)
+    .fetch_optional(pool)
+    .await
+    .map_err(ApiError::from)?;
+    Ok(unit_precision.flatten())
 }
 
 #[async_trait]
@@ -61,6 +88,8 @@ impl AliothRepository<ScalarPrice, CreateScalarPriceRequest, UpdateScalarPriceRe
         user_id: i64,
     ) -> Result<ScalarPrice, ApiError> {
         let p = self.generic.pool();
+        // 刻度单行精度：显式值优先；缺省 ⇒ 该单位的使用默认精度（`zc_id_unit.precision_`）
+        let precision_ = resolve_precision(self.generic.pool(), req.precision_, req.unit).await?;
         sqlx::query_as::<_, ScalarPrice>(
             r#"INSERT INTO isahl."zc_id_scal-price" (notice, code, comments, mark, sk_unit, precision_, retain_signal, t_color_, ref_count, created_by_id)
                VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
@@ -73,7 +102,7 @@ impl AliothRepository<ScalarPrice, CreateScalarPriceRequest, UpdateScalarPriceRe
         .bind(&req.comments)
         .bind(req.value)
         .bind(req.unit)
-        .bind(req.precision_)
+        .bind(precision_)
         .bind(req.retain_signal)
         .bind(&req.t_color_)
         .bind(req.ref_count)
@@ -89,6 +118,7 @@ impl AliothRepository<ScalarPrice, CreateScalarPriceRequest, UpdateScalarPriceRe
         user_id: i64,
     ) -> Result<Option<ScalarPrice>, ApiError> {
         let p = self.generic.pool();
+        validate_precision(req.precision_)?;
         sqlx::query_as::<_, ScalarPrice>(
             r#"UPDATE isahl."zc_id_scal-price"
                SET notice = COALESCE($1, notice), code = COALESCE($2, code),

@@ -14,7 +14,9 @@ impl PoolConfig {
     /// 声明缺省值（ENVIRONMENT_SPEC §7.3：10 / 30）——环境变量缺失或非法时回落。
     pub const DEFAULT: Self = Self {
         max_connections: 10,
-        acquire_timeout_secs: 30,
+        // 30s 会让「取不到连接」把登录请求一起拖死（2026-10-22 SSO 池打满实测）；
+        // 5s fail-fast，前端/网关可快速返回 503 并重试。
+        acquire_timeout_secs: 5,
     };
 }
 
@@ -53,13 +55,42 @@ fn pool_config_from_env() -> PoolConfig {
 /// 触发 1635 个函数的 LLVM 编译（含 inlining/optimization），单次执行从 49.9 ms 劣化到 17.8 s。
 /// 库级 `ALTER DATABASE … SET jit = off` 会波及该库全部角色与工具（psql / pg_dump / reset 链），
 /// 进程级（本池）更精准（openspec `gateway-infra-reliability::gateway-pool-jit-disabled`）。
-pub const SESSION_GUCS: [(&str, &str); 1] = [("jit", "off")];
+/// `plan_cache_mode=force_generic_plan`：模型大量使用表继承（`zc_id_lifecycle` 503 个
+/// 子表），带具体参数的自定义计划每次都要枚举全部子表（实测绑定阶段 1–3.3s/次）；
+/// 通用计划对同一 prepared statement 只规划一次（单次 ~20ms）。2026-10-26 主体列表/
+/// 合同提交 4s 的根因。
+pub const SESSION_GUCS: [(&str, &str); 2] =
+    [("jit", "off"), ("plan_cache_mode", "force_generic_plan")];
+
+/// 会话级 GUC 串（libpq `options=` 形态）。
+///
+/// - `jit=off`（见 [`SESSION_GUCS`]）；
+/// - `DATABASE_STATEMENT_TIMEOUT_MS`（可选，正整数毫秒）：单条查询上限。SSO 进程默认注入
+///   8s（`scripts/dev/dev-sso.sh` / 发布 `start.sh` start_sso 段）——PDP 属权查询失效时
+///   快速失败而不是长期占连接拖垮登录；Gateway 种子重放不注入（大文件重放需要长事务）。
+fn session_gucs() -> Vec<(String, String)> {
+    let mut gucs = SESSION_GUCS
+        .iter()
+        .map(|(k, v)| (k.to_string(), v.to_string()))
+        .collect::<Vec<_>>();
+    if let Ok(raw) = std::env::var("DATABASE_STATEMENT_TIMEOUT_MS") {
+        if let Ok(ms) = raw.trim().parse::<u64>() {
+            if ms > 0 {
+                gucs.push(("statement_timeout".to_string(), format!("{ms}ms")));
+            }
+        }
+    }
+    gucs
+}
 
 /// 由 `DATABASE_URL` 构造连接选项（含 [`SESSION_GUCS`]）；池创建唯一入口。
 fn connect_options(database_url: &str) -> Result<PgConnectOptions, sqlx::Error> {
     Ok(database_url
         .parse::<PgConnectOptions>()?
-        .options(SESSION_GUCS))
+        // 连接自证身份：运维排查（pg_stat_activity / keep-data 重建被活动连接阻断）时
+        // 可区分 Gateway / SSO / OpenActivity（2026-11-12 盒上实证：app 名全空）。
+        .application_name("gateway")
+        .options(session_gucs()))
 }
 
 #[derive(Clone)]
@@ -85,7 +116,7 @@ impl Database {
             "Database pool ready: max_connections={}, acquire_timeout={}s, session_gucs={:?}",
             cfg.max_connections,
             cfg.acquire_timeout_secs,
-            SESSION_GUCS
+            session_gucs()
         );
 
         Ok(Self { pool })
@@ -130,7 +161,7 @@ mod tests {
         let cfg = resolve_pool_config(None, None);
         assert_eq!(cfg, PoolConfig::DEFAULT);
         assert_eq!(cfg.max_connections, 10);
-        assert_eq!(cfg.acquire_timeout_secs, 30);
+        assert_eq!(cfg.acquire_timeout_secs, 5);
     }
 
     #[test]

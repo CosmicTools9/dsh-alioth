@@ -51,15 +51,20 @@ async fn scope_options_lists_all_proc_branches() {
     let expected: HashSet<&str> = [
         "zc_id_proc-approve",
         "zc_id_proc-cicd",
+        "zc_id_proc-investigate",
         "zc_id_proc-loading",
         "zc_id_proc-make",
         "zc_id_proc-project",
         "zc_id_proc-purchase",
+        "zc_id_proc-review",
         "zc_id_proc-service",
     ]
     .into_iter()
     .collect();
-    assert_eq!(tables, expected, "branches 必须覆盖全部 7 个 proc 叶表");
+    assert_eq!(
+        tables, expected,
+        "branches 必须覆盖全部 9 个 proc 叶表（context_meta::SCOPE_BRANCHES 单源对齐）"
+    );
     // 业务概念解析（isahl_meta.meta_collections）
     let approve = branches
         .iter()

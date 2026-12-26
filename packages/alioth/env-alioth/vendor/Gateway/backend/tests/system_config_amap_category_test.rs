@@ -57,11 +57,12 @@ fn authed_req(username: &str) -> HttpRequest {
 }
 
 async fn cleanup(pool: &sqlx::PgPool) {
-    sqlx::query(r#"DELETE FROM isahl."zc_id_prot-env_config" WHERE code = ANY($1)"#)
-        .bind(vec![AMAP_CODE, APPROVAL_CODE])
-        .execute(pool)
-        .await
-        .ok();
+    ::common::testing::cleanup_exec!(
+        pool,
+        r#"DELETE FROM isahl."zc_id_prot-env_config" WHERE code = ANY($1)"#,
+        vec![AMAP_CODE, APPROVAL_CODE]
+    )
+    .ok();
 }
 
 async fn body_json(resp: actix_web::HttpResponse) -> Value {
@@ -76,11 +77,11 @@ async fn amap_env_family_code_scoping_and_probe_draft() {
     let repo = SystemConfigRepo::new(pool.clone());
 
     // ── fixture：env 表一行 amap + 一行 approval（scope-test 专用 code，不碰 auto-approve）──
-    system_config::SystemConfigRepository::insert(
+    let created_amap = system_config::SystemConfigRepository::insert(
         &repo,
         &system_config::CreateSystemConfigRequest {
             notice: Some("amap 夹具".to_string()),
-            code: Some(AMAP_CODE.to_string()),
+            code: None,
             _f_: Some("amap".to_string()),
             _t_: Some("amap".to_string()),
             comments: None,
@@ -94,6 +95,11 @@ async fn amap_env_family_code_scoping_and_probe_draft() {
     )
     .await
     .expect("insert amap fixture");
+    assert_eq!(
+        created_amap.code.as_deref(),
+        Some(AMAP_CODE),
+        "amap 缺省创建 MUST 自动写入 integration:amap"
+    );
 
     system_config::SystemConfigRepository::insert(
         &repo,

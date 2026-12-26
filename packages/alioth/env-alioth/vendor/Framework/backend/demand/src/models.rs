@@ -40,7 +40,7 @@ pub struct Requirement {
     /// 关联引用嵌入数据（_refs.category / _refs.place 名称解析，禁 raw ID）
     #[sqlx(default)]
     #[serde(rename = "_refs")]
-    pub _refs: Option<serde_json::Value>,
+    pub _refs: Option<crud::RefsJson>,
 }
 
 impl Identifiable for Requirement {

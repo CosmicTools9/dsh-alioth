@@ -101,3 +101,19 @@ if (typeof globalThis.cliLog === 'undefined') {
 }
 // ═══ /compat ═══`;
 }
+
+// ── CLI 面（shell 侧委托入口;判据单源化 2026-10-11:此前 ego-cli.sh 自持同判据副本）──
+//   bun scripts/lib/ego-cli.ts style   → 打印 nodejs | stdin
+//   bun scripts/lib/ego-cli.ts argv    → 打印子命令（stdin 代际为空串）
+if (import.meta.main) {
+  const sub = process.argv[2] ?? 'style';
+  if (sub === 'style') {
+    console.log(egoCliStyle());
+  } else if (sub === 'argv') {
+    const args = egoSpawnArgs();
+    console.log(args.includes('nodejs') ? 'nodejs' : '');
+  } else {
+    console.error('用法: bun scripts/lib/ego-cli.ts style|argv');
+    process.exit(2);
+  }
+}

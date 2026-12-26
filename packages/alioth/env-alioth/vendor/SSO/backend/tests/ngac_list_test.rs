@@ -134,21 +134,24 @@ async fn cleanup_list_policies(pool: &PgPool, user_ids: &[i64]) {
     .fetch_all(pool)
     .await
     .unwrap();
-    sqlx::query("DELETE FROM isahl_auth.ngac_association WHERE fk_user_attribute = ANY($1)")
-        .bind(&ua_ids)
-        .execute(pool)
-        .await
-        .unwrap();
-    sqlx::query("DELETE FROM isahl_auth.ngac_user_rr_attribute WHERE fk_user = ANY($1)")
-        .bind(user_ids)
-        .execute(pool)
-        .await
-        .unwrap();
-    sqlx::query("DELETE FROM isahl_auth.auth_users WHERE id = ANY($1)")
-        .bind(user_ids)
-        .execute(pool)
-        .await
-        .unwrap();
+    ::common::testing::cleanup_exec!(
+        pool,
+        "DELETE FROM isahl_auth.ngac_association WHERE fk_user_attribute = ANY($1)",
+        &ua_ids
+    )
+    .unwrap();
+    ::common::testing::cleanup_exec!(
+        pool,
+        "DELETE FROM isahl_auth.ngac_user_rr_attribute WHERE fk_user = ANY($1)",
+        user_ids
+    )
+    .unwrap();
+    ::common::testing::cleanup_exec!(
+        pool,
+        "DELETE FROM isahl_auth.auth_users WHERE id = ANY($1)",
+        user_ids
+    )
+    .unwrap();
 }
 
 /// 直调 list 端点 handler

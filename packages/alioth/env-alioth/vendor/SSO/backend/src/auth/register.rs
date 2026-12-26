@@ -212,6 +212,7 @@ async fn register_core(
             r#"
             UPDATE isahl_auth.auth_users
             SET password_hash = $1, status = 'pending_approval',
+                settings = COALESCE(settings, '{}'::jsonb) - 'deleted_at' - 'deleted_by',
                 updated_at = NOW()
             WHERE id = $2
             RETURNING id
@@ -283,7 +284,7 @@ async fn register_core(
     let refresh_token = jwt::encode_refresh_token(
         &temp_claims,
         &auth_state.jwt_private_key,
-        auth_state.jwt_refresh_expiry_secs,
+        crate::auth::token_ttl::refresh_secs(),
     )
     .map_err(|e| {
         log::error!("Failed to generate refresh token: {}", e);
@@ -352,7 +353,7 @@ async fn register_core(
     let response = set_refresh_cookie(
         response,
         &refresh_token,
-        auth_state.jwt_refresh_expiry_secs,
+        crate::auth::token_ttl::refresh_secs(),
         None,
     );
     let response = jwt::set_access_cookie(

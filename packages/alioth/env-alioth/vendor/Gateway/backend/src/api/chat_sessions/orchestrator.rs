@@ -7,7 +7,17 @@ use std::sync::Arc;
 use ai_agent::agents::tool_orchestrator::ActionHandler;
 use ai_agent::agents::{extract_json_block, tool_orchestrator};
 
+use super::background_jobs::BackgroundJobDeps;
 use super::context_envelope::ChatContextEnvelope;
+use super::form_surface;
+
+// change `add-data-analysis-surface`：不修改 mod.rs，按文件路径在本模块内声明。
+#[path = "analysis_surface.rs"]
+mod analysis_surface;
+// change `add-planning-a2ui-surface`：任务规划表格 → 确定性 DataTable surface。
+#[path = "planning_surface.rs"]
+mod planning_surface;
+use super::surface_validation::validate_surface;
 use crate::api::chat_sessions::ports::{
     AgentDispatchPort, LlmConfigPort, MessageMetaFields, MessageStorePort, SessionStorePort,
 };
@@ -160,12 +170,130 @@ fn derive_allowed_tool_names(tools: &[ai_agent::agents::ToolDefinition]) -> Vec<
         .collect()
 }
 
+/// 会话联网检索开关（部署配置）：`CHAT_WEB_SEARCH=1|true|on|yes`。
+///
+/// 规约正本 = `openspec/specs/gateway-chat-web-search`（`web-search-mode-switch` /
+/// `web-mode-excludes-function-tools` / 引用渲染）；改动本开关语义 MUST 同步该 capability。
+/// 文档附件的工具型 API 契约（OCR / ASR / TTS / Search / Fetch / Files，
+/// `analyze_turn_documents` 消费）= `openspec/specs/deepseek-tool-apis`。
+///
+/// 开启后对话回合 MUST NOT 挂函数工具——上游禁止 `deepseek_web_search`/`deepseek_read_url`
+/// 与 function 工具同请求（400）；本路径改为服务端联网检索 + 引用。
+fn chat_web_search_enabled() -> bool {
+    std::env::var("CHAT_WEB_SEARCH")
+        .map(|v| {
+            matches!(
+                v.trim().to_ascii_lowercase().as_str(),
+                "1" | "true" | "on" | "yes"
+            )
+        })
+        .unwrap_or(false)
+}
+
+/// 把服务端联网检索的引用渲染进正文：按 **Unicode 码点** 位置（上游语义）插入 `[n]`，
+/// 末尾追加 Markdown 来源列表（沿用既有 Markdown 渲染，无需前端改动）。
+fn render_citations(text: String, citations: &[llm::UrlCitation]) -> String {
+    if citations.is_empty() {
+        return text;
+    }
+    use std::collections::BTreeMap;
+    let total = text.chars().count();
+    let mut by_pos: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
+    for (i, c) in citations.iter().enumerate() {
+        if c.end_index > 0 {
+            by_pos
+                .entry(c.end_index.min(total))
+                .or_default()
+                .push(i + 1);
+        }
+    }
+    let mut out = String::with_capacity(text.len() + citations.len() * 8);
+    for (idx, ch) in text.chars().enumerate() {
+        if let Some(nums) = by_pos.get(&idx) {
+            for n in nums {
+                out.push_str(&format!("[{}]", n));
+            }
+        }
+        out.push(ch);
+    }
+    if let Some(nums) = by_pos.get(&total) {
+        for n in nums {
+            out.push_str(&format!("[{}]", n));
+        }
+    }
+    out.push_str("\n\n");
+    for (i, c) in citations.iter().enumerate() {
+        out.push_str(&format!("{}. [{}]({})\n", i + 1, c.title, c.url));
+    }
+    out
+}
+
+/// `chat_message_meta.structured` 承载联网回合回传载荷的键（零 DDL，沿用 linked_work 模式）。
+const PROVIDER_BLOCKS_KEY: &str = "llm_provider_blocks";
+const PROVIDER_REASONING_KEY: &str = "llm_reasoning";
+
+/// 把协议回传载荷并入 assistant 消息 `structured`（保留既有键；无载荷原样返回）。
+/// `blocks` 已带 `{protocol, blocks}` 包装（写入端在生成阶段标注协议）。
+fn merge_provider_blocks(
+    structured: Option<Value>,
+    blocks: Option<&Value>,
+    reasoning: Option<&str>,
+) -> Option<Value> {
+    if blocks.is_none() && reasoning.is_none() {
+        return structured;
+    }
+    let mut map = match structured {
+        Some(Value::Object(m)) => m,
+        Some(other) => {
+            let mut m = serde_json::Map::new();
+            m.insert("agent_structured".to_string(), other);
+            m
+        }
+        None => serde_json::Map::new(),
+    };
+    if let Some(b) = blocks {
+        map.insert(PROVIDER_BLOCKS_KEY.to_string(), b.clone());
+    }
+    if let Some(r) = reasoning {
+        map.insert(
+            PROVIDER_REASONING_KEY.to_string(),
+            Value::String(r.to_string()),
+        );
+    }
+    Some(Value::Object(map))
+}
+
+/// 从 `structured` 读取协议回传载荷：协议不匹配 ⇒ 丢弃块（跨协议切换时旧载荷不兼容），
+/// reasoning 与协议无关仍保留。
+fn stored_provider_payload(
+    structured: Option<&Value>,
+    protocol: &str,
+) -> (Option<Value>, Option<String>) {
+    let Some(s) = structured else {
+        return (None, None);
+    };
+    let blocks = s
+        .get(PROVIDER_BLOCKS_KEY)
+        .filter(|v| v.get("protocol").and_then(|p| p.as_str()) == Some(protocol))
+        .and_then(|v| v.get("blocks"))
+        .cloned();
+    let reasoning = s
+        .get(PROVIDER_REASONING_KEY)
+        .and_then(|v| v.as_str())
+        .map(str::to_string);
+    (blocks, reasoning)
+}
+
 /// 模型档位 → LLM model_override 解析（纯函数，单测覆盖）。
-/// "flash" → flash 档模型名；"deep"/None → None（主模型默认）；未知档位 → Err。
-fn resolve_model_override(tier: Option<&str>, flash_model: &str) -> Result<Option<String>, String> {
+/// 默认/None 与 "flash" → Flash 档（常规任务）；"deep" → 旗舰模型（复杂任务）；未知档位 → Err。
+fn resolve_model_override(
+    tier: Option<&str>,
+    flagship_model: &str,
+    flash_model: &str,
+) -> Result<Option<String>, String> {
     match tier {
-        None | Some("deep") => Ok(None),
-        Some("flash") => Ok(Some(flash_model.to_string())),
+        None | Some("flash") => Ok(Some(flash_model.to_string())),
+        Some("deep") => Ok(Some(flagship_model.to_string())),
         Some(other) => Err(format!(
             "Unknown model tier '{}', expected \"deep\" or \"flash\"",
             other
@@ -177,7 +305,7 @@ pub struct TurnInput {
     pub session_id: i64,
     pub user_id: i64,
     pub locale: String,
-    /// 模型档位（chat 模型切换）："deep" | "flash"；None = 主模型默认
+    /// 模型档位（chat 模型切换）："deep"（旗舰）/ "flash"（默认）；None = 默认 Flash 档
     pub model: Option<String>,
     /// 取消信号接收端（D2.9）；None = 不可取消（行为不变，非破坏）。
     pub cancel: Option<tokio::sync::watch::Receiver<bool>>,
@@ -201,6 +329,22 @@ pub struct CreateSessionInput {
     pub locale: String,
 }
 
+/// 一轮入站用户消息的逐轮载荷（wire 顶层字段原样收集；归一与落库在
+/// `add_message` 内单点完成）。
+///
+/// 收束为结构体而非逐项加参：`context` / `attachments` / `knowledge_refs` /
+/// `linked_work` 是同一轮的归属载荷、总是成组出现，展平后形参已越过 clippy
+/// 上限（8/7）——结构体让「同一轮」的边界自证，也避免新增顶层字段继续推高
+/// 参数面（`linked_work` 即为本 change 新增的第四个）。
+#[derive(Debug, Default, Clone)]
+pub struct NewMessage {
+    pub content: String,
+    pub context: Option<Value>,
+    pub attachments: Option<Value>,
+    pub knowledge_refs: Option<Value>,
+    pub linked_work: Option<Value>,
+}
+
 #[async_trait]
 pub trait SessionOrchestrator: Send + Sync {
     /// 处理一轮对话。`on_chunk` 非 None 时启用流式出向（D2.10 typed 事件：
@@ -218,10 +362,7 @@ pub trait SessionOrchestrator: Send + Sync {
     async fn add_message(
         &self,
         session_id: i64,
-        content: &str,
-        context: Option<Value>,
-        attachments: Option<Value>,
-        knowledge_refs: Option<Value>,
+        message: NewMessage,
         user_id: i64,
     ) -> Result<ChatMessageResponse, String>;
     async fn switch_agent(
@@ -314,350 +455,12 @@ impl TokioBackgroundScheduler {
     }
 
     async fn run(&self, job: BackgroundJob) {
-        match &job {
-            BackgroundJob::MemoryConsolidation { .. } => self.run_memory_consolidation(job).await,
-            BackgroundJob::RollingSummary { .. } => self.run_rolling_summary(job).await,
-            BackgroundJob::DraftRefine { .. } => self.run_draft_refine(job).await,
-            BackgroundJob::AutoTitle { .. } => self.run_auto_title(job).await,
-        }
-    }
-
-    async fn run_memory_consolidation(&self, job: BackgroundJob) {
-        let BackgroundJob::MemoryConsolidation {
-            session_id,
-            user_id,
-            subject_id,
-            counterpart_id,
-            old_subject,
-            old_counterpart,
-            recent_lines,
-            attempt_at,
-        } = job
-        else {
-            return;
+        let deps = BackgroundJobDeps {
+            pool: self.pool.clone(),
+            session_store: self.session_store.clone(),
+            llm_config: self.llm_config.clone(),
         };
-        let session_store = self.session_store.clone();
-        let llm_config = self.llm_config.clone();
-        let memory_store = super::memory_store::ChatMemoryStore::new(self.pool.clone());
-        // R5：attempt 起点标记 pending（节流锚点 = 尝试时刻）
-        let _ = session_store
-            .update_session_state(
-                session_id,
-                user_id,
-                bg_task_state_patch("memory_state", "pending", attempt_at),
-            )
-            .await;
-        let svc = match llm_config.load_service().await {
-            Ok(s) => s,
-            Err(e) => {
-                common::telemetry::warn!("memory: llm load failed: {}", e);
-                let _ = session_store
-                    .update_session_state(
-                        session_id,
-                        user_id,
-                        bg_task_state_patch("memory_state", "failed", attempt_at),
-                    )
-                    .await;
-                return;
-            }
-        };
-        let flash_model = svc.config().flash_model.clone();
-        let prompt = format!(
-            "你是双层记忆管理员。主体记忆（跨对话方共享）：{}\n\n\
-             对话方记忆（仅本对话方）：{}\n\n最近对话：\n{}\n\n\
-             任务：提取/更新稳定的偏好与事实（增量，不臆造），输出 JSON：\
-             {{\"subject\": {{...合并后的完整主体记忆...}}, \
-             \"counterpart\": {{...合并后的完整对话方记忆...}}}}。\
-             约束：个人事实（金额/联系方式/身份标识/客户个人信息）MUST 只进 counterpart，\
-             MUST NOT 写进 subject；无更新的层保持原值；不要输出其它文字。",
-            serde_json::to_string(&old_subject).unwrap_or_default(),
-            serde_json::to_string(&old_counterpart).unwrap_or_default(),
-            recent_lines.join("\n")
-        );
-        let text = match svc
-            .generate_detailed("", &prompt, None, None, None, None, Some(&flash_model))
-            .await
-        {
-            Ok((t, _)) => t,
-            Err(e) => {
-                common::telemetry::warn!("memory: generate failed: {}", e);
-                let _ = session_store
-                    .update_session_state(
-                        session_id,
-                        user_id,
-                        bg_task_state_patch("memory_state", "failed", attempt_at),
-                    )
-                    .await;
-                return;
-            }
-        };
-        let Some(raw) = ai_agent::agents::extract_json_block(&text) else {
-            common::telemetry::warn!("memory: 输出非 JSON，放弃本轮沉淀");
-            let _ = session_store
-                .update_session_state(
-                    session_id,
-                    user_id,
-                    bg_task_state_patch("memory_state", "failed", attempt_at),
-                )
-                .await;
-            return;
-        };
-        if !raw.is_object() {
-            common::telemetry::warn!("memory: 输出非对象，放弃本轮沉淀");
-            let _ = session_store
-                .update_session_state(
-                    session_id,
-                    user_id,
-                    bg_task_state_patch("memory_state", "failed", attempt_at),
-                )
-                .await;
-            return;
-        }
-        // 归属解析：双层对象；缺键时容忍为「整对象即主体层」（旧形态兼容）
-        let (mut subject_mem, mut counterpart_mem) =
-            split_memory_layers(raw.clone(), &old_subject, &old_counterpart);
-        // 规则兜底：禁入类事实强制落 L2（模型误判在此被改写）
-        enforce_l1_deny_rules(&mut subject_mem, &mut counterpart_mem);
-        if let Err(e) = memory_store.save_subject(subject_id, subject_mem).await {
-            common::telemetry::warn!("memory: subject save failed: {}", e);
-            let _ = session_store
-                .update_session_state(
-                    session_id,
-                    user_id,
-                    bg_task_state_patch("memory_state", "failed", attempt_at),
-                )
-                .await;
-            return;
-        }
-        if let Some(cid) = counterpart_id {
-            if let Err(e) = memory_store
-                .save_counterpart(subject_id, cid, counterpart_mem)
-                .await
-            {
-                common::telemetry::warn!("memory: counterpart save failed: {}", e);
-            }
-        }
-        // R5：成功标记 ok（沉淀已落库）
-        let _ = session_store
-            .update_session_state(
-                session_id,
-                user_id,
-                bg_task_state_patch("memory_state", "ok", attempt_at),
-            )
-            .await;
-    }
-
-    async fn run_rolling_summary(&self, job: BackgroundJob) {
-        let BackgroundJob::RollingSummary {
-            session_id,
-            user_id,
-            prev_summary,
-            spill_text,
-            attempt_at,
-        } = job
-        else {
-            return;
-        };
-        let session_store = self.session_store.clone();
-        let llm_config = self.llm_config.clone();
-        // R5：attempt 起点标记 pending（节流锚点 = 尝试时刻）
-        let _ = session_store
-            .update_session_state(
-                session_id,
-                user_id,
-                bg_task_state_patch("summary_state", "pending", attempt_at),
-            )
-            .await;
-        let svc = match llm_config.load_service().await {
-            Ok(s) => s,
-            Err(e) => {
-                common::telemetry::warn!("summary: llm load failed: {}", e);
-                let _ = session_store
-                    .update_session_state(
-                        session_id,
-                        user_id,
-                        bg_task_state_patch("summary_state", "failed", attempt_at),
-                    )
-                    .await;
-                return;
-            }
-        };
-        let flash_model = svc.config().flash_model.clone();
-        let prompt = format!(
-            "你是对话摘要器。已有摘要：{}\n\n新增待压缩的旧对话：\n{}\n\n\
-             任务：把新增内容合并进摘要（保留关键事实/决策/未竟事项，丢弃寒暄），\
-             输出更新后的摘要正文（≤800 字），只输出摘要本身。",
-            prev_summary, spill_text
-        );
-        let text = match svc
-            .generate_detailed("", &prompt, None, None, None, None, Some(&flash_model))
-            .await
-        {
-            Ok((t, _)) => t,
-            Err(e) => {
-                common::telemetry::warn!("summary: generate failed: {}", e);
-                let _ = session_store
-                    .update_session_state(
-                        session_id,
-                        user_id,
-                        bg_task_state_patch("summary_state", "failed", attempt_at),
-                    )
-                    .await;
-                return;
-            }
-        };
-        let new_summary: String = text.trim().chars().take(800).collect();
-        if new_summary.is_empty() {
-            // 空摘要 = 失败：留标记供下轮节流重试
-            let _ = session_store
-                .update_session_state(
-                    session_id,
-                    user_id,
-                    bg_task_state_patch("summary_state", "failed", attempt_at),
-                )
-                .await;
-            return;
-        }
-        // 成功：summary_state ok 与 conversation_summary 同 patch 落库
-        let mut ok_patch = bg_task_state_patch("summary_state", "ok", attempt_at);
-        ok_patch["conversation_summary"] = Value::String(new_summary);
-        if let Err(e) = session_store
-            .update_session_state(session_id, user_id, ok_patch)
-            .await
-        {
-            common::telemetry::warn!("summary: save failed (session {}): {}", session_id, e);
-        }
-    }
-
-    async fn run_draft_refine(&self, job: BackgroundJob) {
-        let BackgroundJob::DraftRefine {
-            session_id,
-            user_id,
-            old_draft,
-            recent_text,
-            source_turn_count,
-            attempt_at,
-        } = job
-        else {
-            return;
-        };
-        let session_store = self.session_store.clone();
-        let llm_config = self.llm_config.clone();
-        let _ = session_store
-            .update_session_state(
-                session_id,
-                user_id,
-                bg_task_state_patch("draft_context_state", "pending", attempt_at),
-            )
-            .await;
-        let svc = match llm_config.load_service().await {
-            Ok(s) => s,
-            Err(e) => {
-                common::telemetry::warn!("draft: llm load failed: {}", e);
-                let _ = session_store
-                    .update_session_state(
-                        session_id,
-                        user_id,
-                        bg_task_state_patch("draft_context_state", "failed", attempt_at),
-                    )
-                    .await;
-                return;
-            }
-        };
-        let flash_model = svc.config().flash_model.clone();
-        let prompt = draft_refine_prompt(&old_draft, &recent_text);
-        let text = match svc
-            .generate_detailed("", &prompt, None, None, None, None, Some(&flash_model))
-            .await
-        {
-            Ok((t, _)) => t,
-            Err(e) => {
-                common::telemetry::warn!("draft: generate failed: {}", e);
-                let _ = session_store
-                    .update_session_state(
-                        session_id,
-                        user_id,
-                        bg_task_state_patch("draft_context_state", "failed", attempt_at),
-                    )
-                    .await;
-                return;
-            }
-        };
-        let new_draft: String = text.trim().chars().take(1500).collect();
-        if new_draft.is_empty() {
-            // 空草稿 = 失败：留标记供下轮节流重试
-            let _ = session_store
-                .update_session_state(
-                    session_id,
-                    user_id,
-                    bg_task_state_patch("draft_context_state", "failed", attempt_at),
-                )
-                .await;
-            return;
-        }
-        // 成功：重写式更新（draft_context 整体替换，非 append）
-        let ok_patch = draft_context_success_patch(&new_draft, source_turn_count, attempt_at);
-        if let Err(e) = session_store
-            .update_session_state(session_id, user_id, ok_patch)
-            .await
-        {
-            common::telemetry::warn!("draft: save failed (session {}): {}", session_id, e);
-        }
-    }
-
-    async fn run_auto_title(&self, job: BackgroundJob) {
-        let BackgroundJob::AutoTitle {
-            session_id,
-            user_id,
-            user_text,
-            reply_text,
-        } = job
-        else {
-            return;
-        };
-        let session_store = self.session_store.clone();
-        let llm_config = self.llm_config.clone();
-        let svc = match llm_config.load_service().await {
-            Ok(s) => s,
-            Err(e) => {
-                common::telemetry::warn!("auto-title: llm load failed: {}", e);
-                return;
-            }
-        };
-        let flash_model = svc.config().flash_model.clone();
-        let prompt = format!(
-            "根据以下对话概括主题，不超过16个字，仅输出标题本身，不要引号。\n用户：{}\n助手：{}",
-            user_text, reply_text
-        );
-        match svc
-            .generate_detailed("", &prompt, None, None, None, None, Some(&flash_model))
-            .await
-        {
-            Ok((text, _)) => {
-                let title: String = text
-                    .trim()
-                    .trim_matches(['"', '\'', '「', '」', '《', '》'])
-                    .chars()
-                    .take(16)
-                    .collect();
-                if title.is_empty() {
-                    return;
-                }
-                if let Err(e) = session_store
-                    .update_session_title(session_id, user_id, &title)
-                    .await
-                {
-                    common::telemetry::warn!(
-                        "auto-title: update session {} title failed: {}",
-                        session_id,
-                        e
-                    );
-                }
-            }
-            Err(e) => {
-                common::telemetry::warn!("auto-title: generate failed: {}", e);
-            }
-        }
+        super::background_jobs::run(deps, job).await;
     }
 }
 
@@ -1007,7 +810,12 @@ impl DefaultSessionOrchestrator {
                 );
                 continue;
             };
-            let content = llm::ImageContent { mime, data };
+            let content = llm::ImageContent {
+                mime,
+                data,
+                url: None,
+                detail: None,
+            };
             match llm
                 .inspect_image(
                     &content,
@@ -1030,52 +838,59 @@ impl DefaultSessionOrchestrator {
 
     /// C8/D2.4：HTTP execute-action 真实执行/拒绝审计。成功 → Permit；执行被
     /// 拒（CONFIRMATION_REQUIRED/handler 失败）→ Deny + error。
-    /// metadata{action_type,target_count,confirmed,error?}；user_email 自会话
-    /// 属主 auth_users 解析（回落 user:{id}）。await + 错误仅 telemetry——
-    /// 审计写入不阻断执行主链。
+    /// metadata{action_type,target_ids,target_count,confirmed,linked_work?,error?}；
+    /// user_email 自会话属主 `auth_users` 解析（回落 `user:{id}`）。await + 错误仅
+    /// telemetry——审计写入不阻断执行主链。
     ///
-    /// 参数（8，含 `&self`）：会话/动作/属主/动作类型/目标数/确认位/结果——均为审计载荷的
-    /// 独立字段，拆结构体只在该调用点加一层噪声，按 documented exemption 处置。
-    #[allow(clippy::too_many_arguments)]
+    /// 归属载荷收束为 [`super::linked_work::ActionAttribution`]（原 8 参签名已触
+    /// clippy 上限，且目标集/引用与既有字段同组出现）。
+    /// `object_path` 形态逐字不变（会话侧既有 join 键）；对象侧可 join 性由 metadata
+    /// 的 `target_ids`（string 形态，有界 + 截断标记）与 `linked_work` 提供。
     async fn audit_action_execution(
         &self,
-        session_id: i64,
-        action_id: &str,
-        user_id: i64,
-        action_type: &str,
-        target_count: usize,
-        confirmed: bool,
+        attribution: &super::linked_work::ActionAttribution<'_>,
         outcome: &Result<Value, String>,
     ) {
         use common::audit::{record_audit_event_with_metadata, Decision};
-        let email = super::adapters::tool_bridge::resolve_user_email(&self.pool, user_id).await;
-        let (decision, metadata) = match outcome {
-            Ok(_) => (
-                Decision::Permit,
-                serde_json::json!({
-                    "action_type": action_type,
-                    "target_count": target_count,
-                    "confirmed": confirmed,
-                }),
-            ),
-            Err(e) => (
-                Decision::Deny,
-                serde_json::json!({
-                    "action_type": action_type,
-                    "target_count": target_count,
-                    "confirmed": confirmed,
-                    "error": e,
-                }),
-            ),
+        let email =
+            super::adapters::tool_bridge::resolve_user_email(&self.pool, attribution.user_id).await;
+        let targets = super::linked_work::format_audit_targets(attribution.target_ids);
+        let mut metadata = serde_json::Map::new();
+        metadata.insert(
+            "action_type".to_string(),
+            serde_json::json!(attribution.action_type),
+        );
+        for (key, value) in super::linked_work::target_ids_metadata(&targets) {
+            metadata.insert(key, value);
+        }
+        metadata.insert(
+            "confirmed".to_string(),
+            serde_json::json!(attribution.confirmed),
+        );
+        if let Some(linked_work) = &attribution.linked_work {
+            metadata.insert(
+                super::linked_work::STRUCTURED_KEY.to_string(),
+                linked_work.clone(),
+            );
+        }
+        let decision = match outcome {
+            Ok(_) => Decision::Permit,
+            Err(e) => {
+                metadata.insert("error".to_string(), serde_json::json!(e));
+                Decision::Deny
+            }
         };
         if let Err(e) = record_audit_event_with_metadata(
             &self.pool,
-            user_id,
+            attribution.user_id,
             &email,
-            &format!("chat-sessions/{}/actions/{}", session_id, action_id),
+            &format!(
+                "chat-sessions/{}/actions/{}",
+                attribution.session_id, attribution.action_id
+            ),
             "chat_ai.action.execute",
             &decision,
-            metadata,
+            Value::Object(metadata),
         )
         .await
         {
@@ -1119,6 +934,21 @@ fn require_subject_id(
     })
 }
 
+/// 能力名的外部字符串形式：与 serde `snake_case` 可写形式同形
+/// （`agent-capability-string-contract`），MUST NOT 用 Rust Debug 名；
+/// 字符串映射复用 serde 派生，不维护第二份映射表。
+fn capability_display_names(capabilities: &[ai_agent::AgentCapability]) -> Vec<String> {
+    capabilities
+        .iter()
+        .map(|cap| {
+            serde_json::to_value(cap)
+                .ok()
+                .and_then(|v| v.as_str().map(str::to_string))
+                .unwrap_or_else(|| format!("{:?}", cap))
+        })
+        .collect()
+}
+
 /// 单轮文档附件上限（与图片同口径：4 份）。
 const MAX_DOCUMENT_ATTACHMENTS: usize = 4;
 
@@ -1150,7 +980,12 @@ async fn analyze_turn_documents(
     files: &crate::api::files::FilesState,
     user_id: i64,
     attachments: Option<&Value>,
+    llm: Option<&llm::LlmService>,
 ) -> Vec<DocumentParse> {
+    // 能力路由（change add-capability-routed-llm-providers）：调用方传入按 `ocr` 能力
+    // 解析出的服务（与当前聊天 provider 解耦）；None = 无 provider 声明该能力 ⇒ 既有本地链。
+    // OCR 失败（网络/格式/超时）回落本地链并 warn——不阻断该轮。
+    let deepseek_tools = llm.and_then(|l| l.deepseek_tools().ok());
     let documents: Vec<&Value> = attachments
         .and_then(|v| v.as_array())
         .map(|arr| {
@@ -1204,13 +1039,52 @@ async fn analyze_turn_documents(
             .filename
             .filter(|f| !f.trim().is_empty())
             .unwrap_or_else(|| download.filename.clone());
-        match super::attachment_parse::extract_text_async(filename, download.data).await {
-            Ok(text) => parsed.push(DocumentParse {
-                name,
-                text: Some(text),
-                reason: None,
-            }),
-            Err(e) => parsed.push(failed(e.to_string())),
+        match &deepseek_tools {
+            Some(tools) => {
+                // mime 由上游按内容嗅探；文档 purpose = text_recognition（仅文字，无版面图）
+                match tools
+                    .ocr(
+                        &filename,
+                        "application/octet-stream",
+                        &download.data,
+                        "text_recognition",
+                    )
+                    .await
+                {
+                    Ok(result) => parsed.push(DocumentParse {
+                        name,
+                        text: Some(result.text()),
+                        reason: None,
+                    }),
+                    Err(e) => {
+                        common::telemetry::warn!(
+                            "deepseek OCR 失败（{}），回落本地文档抽取: {}",
+                            filename,
+                            e
+                        );
+                        match super::attachment_parse::extract_text_async(filename, download.data)
+                            .await
+                        {
+                            Ok(text) => parsed.push(DocumentParse {
+                                name,
+                                text: Some(text),
+                                reason: None,
+                            }),
+                            Err(e) => parsed.push(failed(e.to_string())),
+                        }
+                    }
+                }
+            }
+            None => {
+                match super::attachment_parse::extract_text_async(filename, download.data).await {
+                    Ok(text) => parsed.push(DocumentParse {
+                        name,
+                        text: Some(text),
+                        reason: None,
+                    }),
+                    Err(e) => parsed.push(failed(e.to_string())),
+                }
+            }
         }
     }
     parsed
@@ -1243,7 +1117,7 @@ fn bg_retry_allowed(state: Option<&Value>, now_secs: i64) -> bool {
 
 /// R5：agent_state 任务状态补丁 {<key>: {status, last_attempt_at}}（动态键——
 /// serde_json json! 不支持表达式键，手动 Map 组装）。
-fn bg_task_state_patch(key: &str, status: &str, attempt_at: i64) -> Value {
+pub(crate) fn bg_task_state_patch(key: &str, status: &str, attempt_at: i64) -> Value {
     let mut obj = serde_json::Map::new();
     obj.insert(
         key.to_string(),
@@ -1271,7 +1145,11 @@ fn draft_context_due(state: Option<&Value>, turn_count: i64, now_secs: i64) -> b
 /// C4：成功 patch——重写式更新 draft_context{content,updated_at,source_turn_count}
 /// + 任务状态 ok（一次落库；改写非 append，防无界增长）。纯函数（单测覆盖
 ///   「重写式更新」形态）。
-fn draft_context_success_patch(content: &str, source_turn_count: i64, attempt_at: i64) -> Value {
+pub(crate) fn draft_context_success_patch(
+    content: &str,
+    source_turn_count: i64,
+    attempt_at: i64,
+) -> Value {
     let mut patch = bg_task_state_patch("draft_context_state", "ok", attempt_at);
     patch["draft_context"] = serde_json::json!({
         "content": content,
@@ -1283,7 +1161,7 @@ fn draft_context_success_patch(content: &str, source_turn_count: i64, attempt_at
 
 /// C4：flash 精炼 prompt 组装（D2.1 精炼指令原文）——输入 = 旧 draft.content
 /// （无则占位「（无）」）+ 最近对话。纯函数（单测覆盖「prompt 组装」）。
-fn draft_refine_prompt(old_draft: &str, recent_text: &str) -> String {
+pub(crate) fn draft_refine_prompt(old_draft: &str, recent_text: &str) -> String {
     let draft_slot = if old_draft.trim().is_empty() {
         "（无）".to_string()
     } else {
@@ -1357,7 +1235,11 @@ fn hits_l1_deny(key: &str, value: &Value) -> bool {
 
 /// 模型输出 → 双层归属。约定输出 `{subject, counterpart}`；缺键时容忍为
 /// 「整对象即主体层」（旧形态兼容）并保留旧对话方层，避免误清空。
-fn split_memory_layers(raw: Value, old_subject: &Value, old_counterpart: &Value) -> (Value, Value) {
+pub(crate) fn split_memory_layers(
+    raw: Value,
+    old_subject: &Value,
+    old_counterpart: &Value,
+) -> (Value, Value) {
     let has_layers = raw.get("subject").is_some() || raw.get("counterpart").is_some();
     if !has_layers {
         return (raw, old_counterpart.clone());
@@ -1377,7 +1259,7 @@ fn split_memory_layers(raw: Value, old_subject: &Value, old_counterpart: &Value)
 
 /// 归属兜底：把主体层中命中禁入类的条目移入对话方层（模型误判在此被改写）。
 /// 返回被改写的条目数（供单测断言）。对话方层已有同名键时保留其现值。
-fn enforce_l1_deny_rules(subject: &mut Value, counterpart: &mut Value) -> usize {
+pub(crate) fn enforce_l1_deny_rules(subject: &mut Value, counterpart: &mut Value) -> usize {
     let Some(subj_obj) = subject.as_object_mut() else {
         return 0;
     };
@@ -1474,6 +1356,18 @@ fn subject_persona_section(persona: Option<&str>) -> String {
         "\n\n## 主体人格\n以下是你作为该智能体主体的稳定人格设定，回答与判断须与其保持一致：\n{}",
         truncate_chars_with(persona, PERSONA_CAP, "…[truncated]")
     )
+}
+
+/// 本体指南段（change `add-empagent-ontology-guidance`）：只在 Agent 具备 `isahl` 读面时注入。
+///
+/// 段内容 = 编译期常量（`ai-agent` 构建期产物），会话内字节稳定 ⇒ 不破坏 provider 前缀缓存；
+/// 无 DB 面的 Agent（form_filling / system_config_admin / ngac_strategy_author）不注入，避免无谓 token。
+fn ontology_guidance_for(allowed_schemas: &[String]) -> &'static str {
+    if allowed_schemas.iter().any(|schema| schema == "isahl") {
+        crud::ontology_guidance::empagent_system_section()
+    } else {
+        ""
+    }
 }
 
 /// 运行身份段（纯函数）：拼在 system 前言（system_prompt + locale 指令）之后。
@@ -1737,6 +1631,46 @@ fn validate_structured(v: Value) -> Option<Value> {
             }
         }
     }
+    // M265：`surface` 可能来自 LLM 正文 JSON，MUST 按 A2UI v1 + Alioth Catalog
+    // 契约严格校验；不合法即剔除键（其余 structured 键不受影响）。
+    if let Some(surface) = obj.get("surface") {
+        if !validate_surface(surface) {
+            common::telemetry::warn!(
+                "structured 校验：surface 不满足 A2UI v1/Alioth Catalog 契约，剔除键"
+            );
+            obj.remove("surface");
+        }
+    }
+    // 多 surface：`surfaces` 为消息组数组，同样 MUST 逐组按 A2UI v1 + Alioth
+    // Catalog 契约校验（含禁用 `sendDataModel`）；非法组剔除，全灭则剔除键。
+    if let Some(surfaces) = obj.get("surfaces").cloned() {
+        match surfaces {
+            Value::Array(groups) => {
+                let kept: Vec<Value> = groups
+                    .into_iter()
+                    .filter(|group| {
+                        let ok = validate_surface(group);
+                        if !ok {
+                            common::telemetry::warn!(
+                                "structured 校验：surfaces 组不满足 A2UI v1/Alioth Catalog 契约（或含 sendDataModel），剔除该组"
+                            );
+                        }
+                        ok
+                    })
+                    .collect();
+                if kept.is_empty() {
+                    common::telemetry::warn!("structured 校验：surfaces 全剔，剔除键");
+                    obj.remove("surfaces");
+                } else {
+                    obj.insert("surfaces".to_string(), Value::Array(kept));
+                }
+            }
+            other => {
+                common::telemetry::warn!("structured 校验：surfaces 非 array（{}），剔除键", other);
+                obj.remove("surfaces");
+            }
+        }
+    }
     if obj.is_empty() {
         None
     } else {
@@ -1758,6 +1692,59 @@ fn compose_structured(proposal: Option<Value>, content: &str) -> Option<Value> {
         Some(p) => Some(serde_json::json!({ "actions": [p] })),
         None => extract_json_block(content).and_then(validate_structured),
     }
+}
+
+/// 收集本轮最终 structured 携带的 A2UI 消息组（单 surface + 多 surface 兼容）。
+///
+/// - 多 surface：`structured.surfaces` = 消息组数组（每组 = 一个 surface 的 3 条消息）；
+/// - 单 surface（既有形态）：`structured.surface` = 单个 surface 的 3 条消息。
+///
+/// 每组 MUST 通过 [`validate_surface`]（fail-closed 防御性再校验）：非法组
+/// （含 `sendDataModel` 等禁用字段）MUST NOT 下发为增量帧。
+fn collect_surface_groups(structured: Option<&Value>) -> Vec<Vec<Value>> {
+    let Some(obj) = structured.and_then(Value::as_object) else {
+        return Vec::new();
+    };
+    // 声明了 `surfaces`（无论内容/类型是否合法）：只认 surfaces，绝不回退 legacy
+    // `surface`——否则 dual-key 时会把未声明的旧 surface 意外下发（fail-closed）。
+    if let Some(list) = obj.get("surfaces") {
+        let Some(list) = list.as_array() else {
+            return Vec::new();
+        };
+        return list
+            .iter()
+            .filter(|group| validate_surface(group))
+            .filter_map(|group| group.as_array().cloned())
+            .collect();
+    }
+    // 单 surface 兼容：仅当 `surfaces` 键完全缺失时。
+    if let Some(single) = obj.get("surface") {
+        if validate_surface(single) {
+            if let Some(messages) = single.as_array() {
+                return vec![messages.clone()];
+            }
+        }
+    }
+    Vec::new()
+}
+
+/// final 之前的 A2UI 增量下发：把确定性 surface 的每条消息发为
+/// [`TurnStreamEvent::A2ui`]。返回发出的消息条数（测试可观察）。
+///
+/// 只读 `structured`，不改变 final 语义：final 仍携带完整 surface，前端据此
+/// 以权威回放替换增量累积（帧丢失/断线重连不产生分叉）。
+fn emit_surface_frames(
+    structured: Option<&Value>,
+    emit: &(dyn Fn(TurnStreamEvent) + Send + Sync),
+) -> usize {
+    let mut count = 0;
+    for group in collect_surface_groups(structured) {
+        for message in group {
+            emit(TurnStreamEvent::A2ui(message));
+            count += 1;
+        }
+    }
+    count
 }
 
 /// 自本轮工具调用记录中提升提案（取**最后一次**提案族产出）。
@@ -1790,7 +1777,16 @@ struct TurnInputsPhase {
     turn_attachments: Option<Value>,
     overflow: Option<super::ports::MessageRow>,
     history: Vec<(String, String)>,
+    /// 历史行原文 + meta.structured（富回传载荷载体；联网模式构建 `history_rich` 用）
+    history_meta: Vec<HistoryMeta>,
     old_summary: Option<String>,
+}
+
+/// 历史行（富回传所需）：role + 原始正文 + `chat_message_meta.structured`。
+struct HistoryMeta {
+    role: String,
+    content: String,
+    structured: Option<Value>,
 }
 
 impl DefaultSessionOrchestrator {
@@ -1891,6 +1887,18 @@ impl DefaultSessionOrchestrator {
                 (role, content)
             })
             .collect::<Vec<_>>();
+        // 富历史载体：原始正文 + meta.structured（联网模式据此回传协议块）
+        let history_meta = history_rows
+            .iter()
+            .map(|msg| {
+                let role = self.derive_role(msg.fk_sender_addr, &agent_contacts);
+                HistoryMeta {
+                    role,
+                    content: msg.content.clone().unwrap_or_default(),
+                    structured: msg.structured.clone(),
+                }
+            })
+            .collect::<Vec<_>>();
         // 旧滚动摘要（agent_state.conversation_summary；本次 prompt 注入旧值）
         let old_summary: Option<String> = agent_state
             .as_ref()
@@ -1908,6 +1916,7 @@ impl DefaultSessionOrchestrator {
             turn_attachments,
             overflow,
             history,
+            history_meta,
             old_summary,
         })
     }
@@ -1924,9 +1933,12 @@ impl DefaultSessionOrchestrator {
         // 5. 加载 LLM 服务
         let llm = self.llm_config.load_service().await?;
 
-        // 5b. 模型档位解析（chat 模型切换）：flash → flash_model，deep/缺省 → 主模型
-        let model_override =
-            resolve_model_override(input.model.as_deref(), &llm.config().flash_model)?;
+        // 5b. 模型档位解析（chat 模型切换）：缺省/flash → flash_model，deep → 旗舰 model
+        let model_override = resolve_model_override(
+            input.model.as_deref(),
+            &llm.config().model,
+            &llm.config().flash_model,
+        )?;
 
         // 6. 路由/解析 Agent
         let agent_code = self
@@ -2021,13 +2033,14 @@ impl DefaultSessionOrchestrator {
             attachments,
             history,
             user_content,
+            omit_dialog,
             user_id,
         } = inputs;
 
         // 8. 统一构建 prompt（上下文段组装为纯函数 assemble_context_sections）
         //    R6（D2.9）语言感知：先向 system_prompt 尾追加 UI locale 语言指令段。
-        //    批 ④/⑤：system 前言 = system_prompt + 语言指令 + 主体人格（静态）
-        //    + 运行身份（静态）；时刻段见 prompt 尾部。
+        //    批 ④/⑤：system 前言 = system_prompt + 本体指南（仅 isahl Agent）+ 语言指令
+        //    + 主体人格（静态）+ 运行身份（静态）；时刻段见 prompt 尾部。
         let runtime_ns = runtime_namespace();
         let runtime_app = runtime_app_code();
         let runtime_identity = RuntimeIdentity {
@@ -2037,8 +2050,9 @@ impl DefaultSessionOrchestrator {
             subject_id,
         };
         let system_prompt = format!(
-            "{}{}{}{}",
+            "{}{}{}{}{}",
             agent_config.system_prompt,
+            ontology_guidance_for(&agent_config.allowed_schemas),
             locale_instruction(locale_str),
             subject_persona_section(persona),
             runtime_identity_block(&runtime_identity)
@@ -2065,8 +2079,17 @@ impl DefaultSessionOrchestrator {
         // E4：文档附件经 `file_id` → 文件存储取字节 → 抽取文本拼「## 附件文档内容」段；
         // 无文档附件的轮次 MUST NOT 触碰文件存储（不构造 FilesState、不加 DB 往返）。
         if has_document_attachments(attachments) {
-            let document_parses =
-                analyze_turn_documents(self.files_state().await, user_id, attachments).await;
+            let ocr_llm = self
+                .llm_config
+                .load_for_capability(llm::Capability::Ocr)
+                .await;
+            let document_parses = analyze_turn_documents(
+                self.files_state().await,
+                user_id,
+                attachments,
+                ocr_llm.as_ref(),
+            )
+            .await;
             prompt.push_str("\n\n## 附件文档内容\n");
             for parse in &document_parses {
                 match &parse.text {
@@ -2080,12 +2103,14 @@ impl DefaultSessionOrchestrator {
             }
         }
 
-        prompt.push_str("\n\n## 对话历史\n");
-        for (role, content) in history {
-            prompt.push_str(&format!("{}: {}\n", role, content));
-        }
+        if !omit_dialog {
+            prompt.push_str("\n\n## 对话历史\n");
+            for (role, content) in history {
+                prompt.push_str(&format!("{}: {}\n", role, content));
+            }
 
-        prompt.push_str(&format!("\n\n## 用户最新消息\n{}\n", user_content));
+            prompt.push_str(&format!("\n\n## 用户最新消息\n{}\n", user_content));
+        }
 
         // 批 ④ T1（design D2/W4）：当前运行时刻段置 **prompt 尾部**——秒级动态事实
         // 不进 system 前言（否则每轮 system 变化、前缀缓存归零）。
@@ -2143,6 +2168,9 @@ impl DefaultSessionOrchestrator {
                 // 提案在 content 内（`build_chat_content` 的 ```json 块）⇒ 经正文路径解析，
                 // 不占用工具提案通道（C1）。
                 proposal: None,
+                title: None,
+                provider_blocks: None,
+                reasoning: None,
             })),
             Ok(None) => None,
             Err(e) => Some(Err(e)),
@@ -2174,10 +2202,17 @@ impl DefaultSessionOrchestrator {
             cancel,
             on_chunk,
             form_contract,
+            want_title,
+            web_mode,
+            rich_history,
+            user_content,
         } = inputs;
 
         //    turn_usage：本轮 token 用量（assistant meta/响应回显；流式路径无 usage）
         let mut turn_usage: Option<Value> = None;
+        // 联网回合的协议回传载荷（写 structured，下一轮原样回传）
+        let mut turn_provider_blocks: Option<Value> = None;
+        let mut turn_reasoning: Option<String> = None;
         // D2.9 取消检查点 1：整个生成段之前
         if Self::cancelled(cancel) {
             return Err("CANCELLED".to_string());
@@ -2197,13 +2232,89 @@ impl DefaultSessionOrchestrator {
         let mut turn_tool_calls: Option<Value> = None;
         // C1：本轮工具提案（服务端提升，非模型抄写）
         let mut turn_proposal: Option<Value> = None;
-        let content = if !allowed_names.is_empty() {
+        // 上游直出的会话标题（联网模式首轮；None ⇒ 仍由后台 AutoTitle 生成）
+        let mut turn_title: Option<String> = None;
+        let content = if web_mode {
+            // 服务端 web 工具路径：不挂函数工具（上游 400），thinking 显式关闭。
+            // 阶段 4 已装配的 prompt（system 面 + 上下文）作 system；历史按消息式回传
+            // （含上一轮协议块 ⇒ 已读页面可恢复）；正文单独作为本轮 user 消息。
+            let req = llm::RichRequest {
+                system: Some(prompt.clone()),
+                history: rich_history,
+                prompt: user_content.clone(),
+                tools: vec![],
+                web_tools: llm::WebTools {
+                    web_search: true,
+                    read_url: true,
+                    builtin_web_search: false,
+                },
+                title: want_title,
+                temperature: None,
+                max_tokens: None,
+                reasoning_effort: None,
+                thinking: Some("disabled".to_string()),
+                response_format: None,
+                response_schema: None,
+                // 内容安全归因 / KV 缓存隔离：内部用户号（不含隐私信息）
+                user_tag: Some(format!("user-{}", user_id)),
+                // 时间/语言已由 prompt 的运行时时间段承载，不重复发 latest_reminder
+                reminder: None,
+                strict_tools: false,
+                prefix_completion: false,
+                model_override: model_override.map(str::to_string),
+                images: vec![],
+            };
+            let mut full = String::new();
+            let (mut stream, slot) = llm.complete_rich_stream(req);
+            use futures::StreamExt;
+            while let Some(chunk) = stream.next().await {
+                match chunk {
+                    Ok(text) => {
+                        full.push_str(&text);
+                        if let Some(cb) = &on_chunk {
+                            cb(TurnStreamEvent::Chunk(text));
+                        }
+                    }
+                    Err(e) => return Err(e.to_string()),
+                }
+                if Self::cancelled(cancel) {
+                    return Err("CANCELLED".to_string());
+                }
+            }
+            if let Some(outcome) = slot.lock().ok().and_then(|guard| guard.clone()) {
+                if let Some(u) = outcome.usage {
+                    turn_usage = Some(serde_json::json!({
+                        "prompt_tokens": u.input_tokens,
+                        "completion_tokens": u.output_tokens,
+                        "total_tokens": u.input_tokens + u.output_tokens,
+                    }));
+                }
+                full = render_citations(full, &outcome.annotations);
+                turn_title = outcome.title.filter(|t| !t.trim().is_empty());
+                turn_provider_blocks = outcome.server_tool_calls.map(|blocks| {
+                    serde_json::json!({
+                        "protocol": llm.protocol().as_str(),
+                        "blocks": blocks,
+                    })
+                });
+                turn_reasoning = outcome.reasoning_content;
+            }
+            full
+        } else if !allowed_names.is_empty() {
             let llm_port = Box::new(
                 tool_orchestrator::LlmServiceAdapter::new(llm)
                     .with_model_override(model_override.map(str::to_string)),
             );
+            // 联网工具按 `web-tools` 能力解析（与聊天 provider 解耦）；无 provider 声明 ⇒ 不注入。
+            let web_tools_llm = self
+                .llm_config
+                .load_for_capability(llm::Capability::WebTools)
+                .await;
             let db_tools = tool_orchestrator::DbToolAdapter::new(self.pool.clone())
-                .with_allowed_tools(allowed_names.clone());
+                .with_allowed_tools(allowed_names.clone())
+                .with_web_tools(super::adapters::web_tools::from_service(
+                    web_tools_llm.as_ref(),
+                ));
             // C3/D2.2：一律经 GatewayToolPort 包装（execute_action 仅当白名单含
             // 该名才注入 handler 执行，其余委托 db_tools）——所有出向 ToolResult
             // 统一做 >4000 字符截断（含纯 DB 工具 agent，截断不依赖动作注入）。
@@ -2307,6 +2418,9 @@ impl DefaultSessionOrchestrator {
             usage: turn_usage,
             tool_calls: turn_tool_calls,
             proposal: turn_proposal,
+            title: turn_title,
+            provider_blocks: turn_provider_blocks,
+            reasoning: turn_reasoning,
         })
     }
 
@@ -2315,6 +2429,7 @@ impl DefaultSessionOrchestrator {
         content: String,
         agent_config: &ai_agent::agents::AgentConfig,
         proposal: Option<Value>,
+        locale: &str,
     ) -> Result<ai_agent::agents::AgentResult, String> {
         // 空回复守卫（fix-chat-ai-empty-reply）：thinking 模型思考耗尽预算或
         // 模型未输出时 content 为空，静默落库会沿 WS/HTTP 传播成前端空气泡。
@@ -2329,7 +2444,39 @@ impl DefaultSessionOrchestrator {
         // 10. 统一后处理：C1 工具提案优先；无提案时 C7/D2.3 服务端形态校验——
         // extract_json_block 结果经 validate_structured 剔除幻觉 filled_fields/actions；
         // 全剔 → None（降级纯文本，structured 不落 meta/响应）
-        let structured = compose_structured(proposal, &content);
+        let mut structured = compose_structured(proposal, &content);
+        // change add-form-filling-surface：声明 FormFilling 能力的 Agent 的已校验字段
+        // 生成确定性 surface（分派键 = capabilities，见 change
+        // refactor-agent-config-runtime-consumption，不再按 code 字面量特判）；
+        // 无有效字段/已有 surface 时函数内部 no-op（fail-closed）。
+        // M265 P1：走「生成后按 A2UI 契约再校验」入口——超长键/值等导致契约
+        // 不合法时移除 surface（回落前端 FillResultCard），不落库非法 surface。
+        if agent_config
+            .capabilities
+            .contains(&ai_agent::AgentCapability::FormFilling)
+        {
+            if let Some(value) = structured.as_mut() {
+                form_surface::attach_validated_form_fill_surface(value, locale);
+            }
+        }
+        // change add-data-analysis-surface：声明 DataAnalysis 能力的 Agent 的已校验
+        // 分析结果生成确定性只读 surface（StatCard/DataTable/Chart；分派键 =
+        // capabilities，见 change refactor-agent-config-runtime-consumption）；
+        // 无指标/洞察/图表/表格或已有 surface 时 no-op（fail-closed）。
+        if agent_config
+            .capabilities
+            .contains(&ai_agent::AgentCapability::DataAnalysis)
+        {
+            if let Some(value) = structured.as_mut() {
+                analysis_surface::attach_validated_analysis_surface(value, locale);
+            }
+        }
+        // change add-planning-a2ui-surface：任务规划表格（columns+rows）或
+        // flow_design（transitions/steps/states）机械生成 DataTable surface；
+        // 任意 agent 命中表格形态即挂载，无有效表格时 no-op（已存在 surface 也不覆盖）。
+        if let Some(value) = structured.as_mut() {
+            planning_surface::attach_validated_planning_surface(value, locale);
+        }
         let requires_input = agent_config.requires_input_default
             || structured
                 .as_ref()
@@ -2373,6 +2520,8 @@ impl DefaultSessionOrchestrator {
             knowledge_refs,
             agent_contacts,
             cancel,
+            provider_blocks,
+            reasoning,
         } = inputs;
 
         // 11. 保存 agent_state
@@ -2396,6 +2545,10 @@ impl DefaultSessionOrchestrator {
             return Err("CANCELLED".to_string());
         }
 
+        // 联网回合回传载荷并入 structured（零 DDL；保留 agent 结构化输出既有键）
+        let structured =
+            merge_provider_blocks(agent_result.structured.clone(), provider_blocks, reasoning);
+
         // 12. 保存 assistant 消息 + 消息级 meta（agent_code/structured/usage/
         //     knowledge_refs 落 isahl_auth.chat_message_meta——isahl 消息表冻结，
         //     衍生存储 019 表；knowledge_refs 回显本轮用户消息注入的命中块 D2.15）
@@ -2415,7 +2568,7 @@ impl DefaultSessionOrchestrator {
                 session_id,
                 MessageMetaFields {
                     agent_code,
-                    structured: agent_result.structured.as_ref(),
+                    structured: structured.as_ref(),
                     usage: usage.as_ref(),
                     knowledge_refs: knowledge_refs.as_ref(),
                     tool_calls: tool_calls.as_ref(),
@@ -2437,18 +2590,23 @@ impl DefaultSessionOrchestrator {
             .session_store
             .update_session_timestamp(session_id, user_id)
             .await;
-        Ok(ChatMessageResponse {
-            id: row.id,
-            role: self.derive_role(row.fk_sender_addr, agent_contacts),
-            content: row.content.unwrap_or_default(),
-            created_at: row.created_at,
-            agent_code: agent_code.to_string(),
-            structured: agent_result.structured,
-            requires_input: agent_result.requires_input,
-            suggested_actions: agent_result.suggested_actions,
-            usage,
-            knowledge_refs,
-        })
+        // 投影单源 = `render_message`（mod.rs；assistant 活值经 MessageMeta 供给）
+        Ok(super::render_message(
+            row.id,
+            row.fk_sender_addr,
+            row.content,
+            row.created_at,
+            agent_contacts,
+            super::MessageMeta {
+                agent_code: Some(agent_code.to_string()),
+                structured,
+                requires_input: agent_result.requires_input,
+                suggested_actions: agent_result.suggested_actions,
+                usage,
+                knowledge_refs,
+                tool_calls: tool_calls.clone(),
+            },
+        ))
     }
 
     /// 阶段 8 · 后台派发：turn_count/状态补丁 + 四个 job 经单一 seam 派发（D1/D2）。
@@ -2622,6 +2780,8 @@ struct AssembleInputs<'a> {
     attachments: Option<&'a Value>,
     history: &'a [(String, String)],
     user_content: &'a str,
+    /// 联网模式：正文/历史改走消息式 `history_rich`，prompt MUST NOT 再内联二者（防重复）。
+    omit_dialog: bool,
     user_id: i64,
 }
 
@@ -2634,6 +2794,13 @@ struct GeneratedPhase {
     /// `tool_calls` 提升，MUST NOT 依赖模型在正文里抄写。`None` = 本轮无提案
     /// （此时结构化产出回落正文 ```` ```json ```` 块，行为不变）。
     proposal: Option<Value>,
+    /// 上游直接给出的会话标题（DeepSeek `title` 扩展，仅联网模式首轮请求）。
+    /// `None` = 未请求/上游未返回 ⇒ 仍走后台 AutoTitle 生成。
+    title: Option<String>,
+    /// 联网回合的协议回传块（落 `structured.llm_provider_blocks`，下一轮原样回传）
+    provider_blocks: Option<Value>,
+    /// 联网回合的 CoT（落 `structured.llm_reasoning`）
+    reasoning: Option<String>,
 }
 
 /// 阶段 5 输入（一束）：生成所需上下文 + 流式回调（owned prompt 以免额外分配）。
@@ -2650,6 +2817,12 @@ struct GenerateInputs<'a> {
     /// 本轮页面登记的表单契约（change `add-form-contract-seam`）：原样透传给工具执行端口。
     /// `None` = 未登记/不可解析 ⇒ `validate_form` fail-closed（`CONTRACT_UNAVAILABLE`）。
     form_contract: Option<&'a Value>,
+    /// 会话标题仍为默认值（需生成）⇒ 联网模式首轮请求启用 DeepSeek `title` 扩展。
+    want_title: bool,
+    /// 联网模式（服务端 web 工具）：prompt 作为 system，历史走 `rich_history`，正文为 `user_content`。
+    web_mode: bool,
+    rich_history: Vec<llm::ChatMessage>,
+    user_content: String,
 }
 
 /// 阶段 7 输入（一束）：持久化所需的 agent 结果 + 写径字段（usage/knowledge_refs 入响应故 owned）。
@@ -2665,6 +2838,10 @@ struct PersistInputs<'a> {
     knowledge_refs: Option<Value>,
     agent_contacts: &'a std::collections::HashSet<i64>,
     cancel: Option<&'a tokio::sync::watch::Receiver<bool>>,
+    /// 联网回合的协议回传块（写 `structured.llm_provider_blocks`，供后续轮次原样回传）
+    provider_blocks: Option<&'a Value>,
+    /// 联网回合的 CoT（写 `structured.llm_reasoning`）
+    reasoning: Option<&'a str>,
 }
 
 /// 阶段 8 输入（一束）：后台派发所需的判定源 + 载荷（overflow/old_summary 为末次消费故 owned）。
@@ -2692,6 +2869,9 @@ impl SessionOrchestrator for DefaultSessionOrchestrator {
     ) -> Result<TurnResult, String> {
         let locale = i18n::Locale::new(&input.locale);
         let locale_str: &str = &input.locale;
+        // A2UI 增量帧需在 persist（final 装配）之后发出，而 generate 需要回调的
+        // 所有权 ⇒ 以 Arc 承接 Box，generate 侧再装箱一个克隆。
+        let on_chunk: Option<Arc<dyn Fn(TurnStreamEvent) + Send + Sync>> = on_chunk.map(Arc::from);
 
         // 阶段 1：会话验证 + 权限（fail-closed）+ 标题判定（D1）
         let session_phase = self
@@ -2710,10 +2890,14 @@ impl SessionOrchestrator for DefaultSessionOrchestrator {
             turn_attachments,
             overflow,
             history,
+            history_meta,
             old_summary,
         } = self
             .load_turn_inputs(input.session_id, input.user_id)
             .await?;
+
+        // 部署级联网检索开关：本回合模式（prompt 装配与生成分支共用同一判定）
+        let web_mode = chat_web_search_enabled();
 
         // 阶段 3：LLM + 模型档位 + 路由 + 主体/记忆作用域（D1）
         let RoutedPhase {
@@ -2730,6 +2914,28 @@ impl SessionOrchestrator for DefaultSessionOrchestrator {
         } = self
             .load_llm_and_route(&input, &envelope, &history, &user_content, locale_str)
             .await?;
+
+        // 联网模式：历史按消息式回传（含上一轮 assistant 的协议块，恢复已读页面）。
+        // 协议不匹配的旧载荷丢弃（跨协议切换不兼容），reasoning 与协议无关保留。
+        let rich_history: Vec<llm::ChatMessage> = if web_mode {
+            let protocol = llm.protocol().as_str().to_string();
+            history_meta
+                .iter()
+                .map(|m| {
+                    let (blocks, reasoning) =
+                        stored_provider_payload(m.structured.as_ref(), &protocol);
+                    llm::ChatMessage {
+                        role: m.role.clone(),
+                        content: m.content.clone(),
+                        reasoning_content: reasoning,
+                        server_tool_calls: blocks,
+                        ..Default::default()
+                    }
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
 
         // 阶段 4：prompt 装配（D1）
         let prompt = self
@@ -2748,6 +2954,7 @@ impl SessionOrchestrator for DefaultSessionOrchestrator {
                     attachments: turn_attachments.as_ref(),
                     history: &history,
                     user_content: &user_content,
+                    omit_dialog: web_mode,
                     user_id: input.user_id,
                 },
                 &llm,
@@ -2761,6 +2968,9 @@ impl SessionOrchestrator for DefaultSessionOrchestrator {
             usage: turn_usage,
             tool_calls: turn_tool_calls,
             proposal: turn_proposal,
+            title: turn_title,
+            provider_blocks: turn_provider_blocks,
+            reasoning: turn_reasoning,
         } = match self
             .specialized_generation(&input, &envelope, &user_content, &history)
             .await
@@ -2774,6 +2984,11 @@ impl SessionOrchestrator for DefaultSessionOrchestrator {
             }
             Some(Err(e)) => return Err(e),
             None => {
+                let sink = on_chunk.as_ref().map(|cb| {
+                    let cb = Arc::clone(cb);
+                    Box::new(move |ev: TurnStreamEvent| cb(ev))
+                        as Box<dyn Fn(TurnStreamEvent) + Send + Sync>
+                });
                 self.generate(GenerateInputs {
                     prompt,
                     llm: &llm,
@@ -2783,16 +2998,37 @@ impl SessionOrchestrator for DefaultSessionOrchestrator {
                     session_id: input.session_id,
                     user_id: input.user_id,
                     cancel: input.cancel.as_ref(),
-                    on_chunk,
+                    on_chunk: sink,
                     // 页面登记的表单契约（change add-form-contract-seam）原样透传
                     form_contract: envelope.form_contract.as_ref(),
+                    // 默认标题会话首轮：联网模式让上游一并产出标题（省一次 flash 调用）
+                    want_title: needs_auto_title,
+                    web_mode,
+                    rich_history,
+                    user_content: user_content.clone(),
                 })
                 .await?
             }
         };
 
         // 阶段 6：后处理（空回复守卫 + 形态校验 → AgentResult，D1）
-        let agent_result = Self::postprocess(content, &agent_config, turn_proposal)?;
+        let mut agent_result =
+            Self::postprocess(content, &agent_config, turn_proposal, locale_str)?;
+
+        // 阶段 6.1：A2UI surface 动作按当前用户可见性整面剔除（生成期；执行期
+        // execute-action + NGAC PEP 仍是唯一权威）。包含不可见 execute_action 的
+        // surface group 整组移除（Button.action 为契约必填，禁止只删 action 键）。
+        if let Some(structured) = agent_result.structured.as_mut() {
+            let permission = super::action_visibility::NgacActionPermission {
+                pool: self.pool.clone(),
+            };
+            super::action_visibility::filter_surface_visibility(
+                structured,
+                Some(input.user_id),
+                &permission,
+            )
+            .await;
+        }
 
         // 阶段 7：持久化（agent_state + assistant 消息/meta + 时间戳 → ChatMessageResponse，D1）
         let resp = self
@@ -2808,8 +3044,43 @@ impl SessionOrchestrator for DefaultSessionOrchestrator {
                 knowledge_refs: turn_knowledge_refs,
                 agent_contacts: &agent_contacts,
                 cancel: input.cancel.as_ref(),
+                provider_blocks: turn_provider_blocks.as_ref(),
+                reasoning: turn_reasoning.as_deref(),
             })
             .await?;
+
+        // 阶段 6.5：A2UI 增量帧——final 前把本轮确定性 surface 的每条消息下发
+        // （final 仍携带完整 `structured.surface`/`surfaces`，权威回放；此处只读，
+        // 不改变 final 语义）。无 surface/非法 surface ⇒ 零帧（fail-closed）。
+        if let Some(cb) = &on_chunk {
+            emit_surface_frames(resp.structured.as_ref(), cb.as_ref());
+        }
+
+        // 阶段 7.5：上游直出标题（联网首轮）——写会话标题并抑制后台 AutoTitle 重复生成
+        let title_written = match turn_title
+            .as_deref()
+            .map(str::trim)
+            .filter(|t| !t.is_empty())
+        {
+            Some(title) if needs_auto_title => {
+                let title: String = title.chars().take(16).collect();
+                if let Err(e) = self
+                    .session_store
+                    .update_session_title(input.session_id, input.user_id, &title)
+                    .await
+                {
+                    common::telemetry::warn!(
+                        "chat: update session {} title failed: {}",
+                        input.session_id,
+                        e
+                    );
+                    false
+                } else {
+                    true
+                }
+            }
+            _ => false,
+        };
 
         // 阶段 8：后台派发（D1/D2）
         self.dispatch_background(DispatchInputs {
@@ -2824,7 +3095,7 @@ impl SessionOrchestrator for DefaultSessionOrchestrator {
             memory_layers: &memory_layers,
             overflow,
             old_summary,
-            needs_auto_title,
+            needs_auto_title: needs_auto_title && !title_written,
         })
         .await;
 
@@ -2863,12 +3134,16 @@ impl SessionOrchestrator for DefaultSessionOrchestrator {
     async fn add_message(
         &self,
         session_id: i64,
-        content: &str,
-        context: Option<Value>,
-        attachments: Option<Value>,
-        knowledge_refs: Option<Value>,
+        message: NewMessage,
         user_id: i64,
     ) -> Result<ChatMessageResponse, String> {
+        let NewMessage {
+            content,
+            context,
+            attachments,
+            knowledge_refs,
+            linked_work,
+        } = message;
         let session = self.session_store.get_session(session_id, user_id).await?;
         if session.is_none() {
             return Err("SESSION_NOT_FOUND".to_string());
@@ -2903,12 +3178,25 @@ impl SessionOrchestrator for DefaultSessionOrchestrator {
 
         let row = self
             .message_store
-            .add_message(session_id, content, sender_addr, &recipients)
+            .add_message(session_id, &content, sender_addr, &recipients)
             .await?;
 
         // 附件/知识引用随用户消息落 meta（D2.6/D2.15；正文不污染）。
         // 失败仅 warn——消息已落库，不应让附件元数据问题阻断消息写入。
-        if attachments.is_some() || knowledge_refs.is_some() {
+        //
+        // 业务对象引用：归一实现单源在 `super::linked_work`（HTTP 与 WS 到此共用同一
+        // 函数）；非法形状 ⇒ 丢弃 + warn（不落半成品、不猜测补全），缺席是合法状态。
+        // 落既有 `structured` JSONB（零 DDL；`render_message` 对 user 消息不外露
+        // structured，故存储面不外泄业务字段）。
+        let linked_work = match super::linked_work::normalize_linked_work(linked_work.as_ref()) {
+            Ok(value) => value,
+            Err(reason) => {
+                common::telemetry::warn!("linked_work 丢弃（session {}）：{}", session_id, reason);
+                None
+            }
+        };
+        let structured = super::linked_work::merge_into_structured(None, linked_work);
+        if attachments.is_some() || knowledge_refs.is_some() || structured.is_some() {
             if let Err(e) = self
                 .message_store
                 .save_message_meta(
@@ -2917,6 +3205,7 @@ impl SessionOrchestrator for DefaultSessionOrchestrator {
                     MessageMetaFields {
                         attachments: attachments.as_ref(),
                         knowledge_refs: knowledge_refs.as_ref(),
+                        structured: structured.as_ref(),
                         ..Default::default()
                     },
                 )
@@ -2935,19 +3224,15 @@ impl SessionOrchestrator for DefaultSessionOrchestrator {
             .update_session_timestamp(session_id, user_id)
             .await;
 
-        Ok(ChatMessageResponse {
-            id: row.id,
-            role: self.derive_role(row.fk_sender_addr, &std::collections::HashSet::new()),
-            content: row.content.unwrap_or_default(),
-            created_at: row.created_at,
-            // leader-agent 绑定持久化已随 zc_id_threads_rr_entity 删除，普通消息无绑定 agent
-            agent_code: String::new(),
-            structured: None,
-            requires_input: false,
-            suggested_actions: vec![],
-            usage: None,
-            knowledge_refs: None,
-        })
+        // 投影单源 = `render_message`（mod.rs；用户消息 → 空联系人集 + 全缺省 meta）
+        Ok(super::render_message(
+            row.id,
+            row.fk_sender_addr,
+            row.content,
+            row.created_at,
+            &std::collections::HashSet::new(),
+            super::MessageMeta::default(),
+        ))
     }
 
     async fn switch_agent(
@@ -3016,22 +3301,16 @@ impl SessionOrchestrator for DefaultSessionOrchestrator {
         let (action_type, target_ids): (String, Vec<i64>) = if let Some(stripped) =
             action_id.strip_prefix("agent_action:")
         {
-            let ids = params
-                .get("target_ids")
-                .and_then(|v| v.as_array())
-                .map(|arr| {
-                    arr.iter()
-                        .filter_map(|v| {
-                            v.as_i64()
-                                .or_else(|| v.as_str().and_then(|s| s.parse().ok()))
-                        })
-                        .collect::<Vec<i64>>()
-                })
-                .unwrap_or_default();
+            let ids = parse_target_ids(params.get("target_ids"));
             if ids.is_empty() {
                 return Err("MISSING_TARGET_IDS: params.target_ids 必须提供动作目标".to_string());
             }
             (stripped.to_string(), ids)
+        } else if let Some(resolved) = resolve_catalogue_action(action_id, &params) {
+            // 动作目录直连（A2UI surface / 显式 catalog id）：不要求会话内存在
+            // 持久 `structured.actions` 记录；trigger_crud 空目标已在 helper 内
+            // fail-closed（MISSING_TARGET_IDS），local 动作可零目标。
+            resolved?
         } else {
             // ① 权威面：逐消息持久记录（失败不阻断——回落 mirror）
             let durable = self
@@ -3066,26 +3345,23 @@ impl SessionOrchestrator for DefaultSessionOrchestrator {
                 .or_else(|| params.get("action_type").and_then(|v| v.as_str()))
                 .ok_or("MISSING_ACTION_TYPE")?
                 .to_string();
-            let ids = params
-                .get("target_ids")
-                .and_then(|v| v.as_array())
-                .or_else(|| {
-                    action
-                        .get("params")
-                        .and_then(|p| p.get("target_ids"))
-                        .and_then(|v| v.as_array())
-                })
-                .map(|arr| {
-                    arr.iter()
-                        .filter_map(|v| {
-                            v.as_i64()
-                                .or_else(|| v.as_str().and_then(|s| s.parse().ok()))
-                        })
-                        .collect::<Vec<i64>>()
-                })
-                .unwrap_or_default();
+            let ids = parse_target_ids(
+                params
+                    .get("target_ids")
+                    .or_else(|| action.get("params").and_then(|p| p.get("target_ids"))),
+            );
             (action_type, ids)
         };
+
+        // 审计归属：会话内**最近一次 durable 对象引用**（有界回看，读径单源 =
+        // `linked_work::latest_declared_reference`）。读取失败 ⇒ None + warn——
+        // 归属是审计载荷，MUST NOT 阻断执行主链（与审计写入非阻塞同口径）。
+        let linked_work = super::linked_work::latest_declared_reference(&self.pool, session_id)
+            .await
+            .unwrap_or_else(|e| {
+                common::telemetry::warn!("linked_work 归属读取失败（审计不携引用）: {}", e);
+                None
+            });
 
         // agent 上下文（allowed_schemas 域门禁用）：pin 优先；无 pin 时取最后
         // 一条 assistant 消息 meta 记录的 agent_code；兜底 general。
@@ -3117,12 +3393,15 @@ impl SessionOrchestrator for DefaultSessionOrchestrator {
         if ai_agent::agents::tool_orchestrator::level_requires_confirmation(&level) && !confirmed {
             let err = format!("CONFIRMATION_REQUIRED: 动作 {} 需要显式确认", action_type);
             self.audit_action_execution(
-                session_id,
-                action_id,
-                user_id,
-                &action_type,
-                target_ids.len(),
-                confirmed,
+                &super::linked_work::ActionAttribution {
+                    session_id,
+                    action_id,
+                    user_id,
+                    action_type: &action_type,
+                    target_ids: &target_ids,
+                    confirmed,
+                    linked_work: linked_work.clone(),
+                },
                 &Err(err.clone()),
             )
             .await;
@@ -3138,6 +3417,8 @@ impl SessionOrchestrator for DefaultSessionOrchestrator {
             // 本路径执行的是**已确认的动作**（不经 validate_form）；表单契约不参与，
             // 故显式 None（contract 只服务于工具侧校验，见 change add-form-contract-seam）。
             form_contract: None,
+            // 动作执行不经联网工具（web_search/web_fetch 只在工具编排路径）
+            web_tools: None,
         };
         let outcome = handler
             .run_action(&action_type, &target_ids, &params, &ctx)
@@ -3145,12 +3426,15 @@ impl SessionOrchestrator for DefaultSessionOrchestrator {
         // C8/D2.4：真实执行审计——成功 Permit / 失败 Deny（await + 错误仅
         // telemetry，不阻断主链）
         self.audit_action_execution(
-            session_id,
-            action_id,
-            user_id,
-            &action_type,
-            target_ids.len(),
-            confirmed,
+            &super::linked_work::ActionAttribution {
+                session_id,
+                action_id,
+                user_id,
+                action_type: &action_type,
+                target_ids: &target_ids,
+                confirmed,
+                linked_work,
+            },
             &outcome,
         )
         .await;
@@ -3172,11 +3456,7 @@ impl SessionOrchestrator for DefaultSessionOrchestrator {
                 code: c.code.clone(),
                 name: c.name.clone(),
                 description: c.description.clone(),
-                capabilities: c
-                    .capabilities
-                    .iter()
-                    .map(|cap| format!("{:?}", cap))
-                    .collect(),
+                capabilities: capability_display_names(&c.capabilities),
                 user_selectable: c.user_selectable,
                 sort_order: c.sort_order,
                 icon: c.icon.clone(),
@@ -3229,6 +3509,46 @@ impl SessionOrchestrator for DefaultSessionOrchestrator {
             },
         ])
     }
+}
+
+/// 动作目录直连解析（A2UI surface / 显式 action catalogue id）：非 `agent_action:`
+/// 前缀且 id ∈ 目录 ⇒ 用目录 id 作 action_type，`params.target_ids` 同口径解析。
+///
+/// `requires_targets`（目录声明）为 true 的动作——空 target_ids 会静默
+/// `updated:0`/`processed:0`（假成功），故必须 fail-closed `MISSING_TARGET_IDS`；
+/// 目标无关动作（document/notification/ngac 等由 params 驱动）可合法零目标。
+/// 未知 id ⇒ None（保持 `ACTION_NOT_FOUND`，交由持久 `structured.actions` 回落）。
+fn resolve_catalogue_action(
+    action_id: &str,
+    params: &Value,
+) -> Option<Result<(String, Vec<i64>), String>> {
+    if action_id.starts_with("agent_action:") {
+        return None;
+    }
+    let spec = ai_agent::tools::action_catalogue::ActionCatalogue::get(action_id)?;
+    let ids = parse_target_ids(params.get("target_ids"));
+    if spec.requires_targets && ids.is_empty() {
+        return Some(Err(format!(
+            "MISSING_TARGET_IDS: 动作 {} 需要 params.target_ids",
+            spec.id
+        )));
+    }
+    Some(Ok((spec.id.clone(), ids)))
+}
+
+/// target_ids 数值解析（数字或数字字符串；非法项跳过）。
+fn parse_target_ids(value: Option<&Value>) -> Vec<i64> {
+    value
+        .and_then(Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|v| {
+                    v.as_i64()
+                        .or_else(|| v.as_str().and_then(|s| s.parse().ok()))
+                })
+                .collect::<Vec<i64>>()
+        })
+        .unwrap_or_default()
 }
 
 #[cfg(test)]
@@ -3454,6 +3774,20 @@ mod tests {
         }
     }
 
+    #[test]
+    fn capability_display_names_match_snake_case_writable_form() {
+        // agent-capability-string-contract：list_agents 投影与 settings.capabilities
+        // 可写形式逐字一致，运营照展示串写入不会产生静默解析失败。
+        let names = capability_display_names(&[
+            ai_agent::AgentCapability::FormFilling,
+            ai_agent::AgentCapability::DataAnalysis,
+        ]);
+        assert_eq!(
+            names,
+            vec!["form_filling".to_string(), "data_analysis".to_string()]
+        );
+    }
+
     fn fake_agent_config() -> AgentConfig {
         AgentConfig {
             code: "general".to_string(),
@@ -3462,6 +3796,351 @@ mod tests {
             subject_id: Some(341_543_906_011_526),
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn postprocess_attaches_form_fill_surface_for_form_filling() {
+        let mut cfg = fake_agent_config();
+        cfg.code = "form_filling".to_string();
+        cfg.capabilities = vec![ai_agent::AgentCapability::FormFilling];
+        let content =
+            "字段建议\n```json\n{\"filled_fields\":{\"customer\":{\"value\":\"华东电力\"}}}\n```";
+
+        let result =
+            DefaultSessionOrchestrator::postprocess(content.to_string(), &cfg, None, "zh-CN")
+                .expect("postprocess");
+
+        let surface = result
+            .structured
+            .as_ref()
+            .and_then(|s| s.get("surface"))
+            .and_then(Value::as_array);
+        assert!(surface.is_some_and(|msgs| !msgs.is_empty()));
+    }
+
+    #[test]
+    fn postprocess_attaches_form_fill_surface_by_capability_without_builtin_code() {
+        // 分派键 = capabilities：非内置 code 声明 FormFilling 即获得后处理，
+        // 新增领域 Agent 无需改 orchestrator。
+        let mut cfg = fake_agent_config();
+        cfg.code = "custom_domain_agent".to_string();
+        cfg.capabilities = vec![ai_agent::AgentCapability::FormFilling];
+        let content =
+            "字段建议\n```json\n{\"filled_fields\":{\"customer\":{\"value\":\"华东电力\"}}}\n```";
+
+        let result =
+            DefaultSessionOrchestrator::postprocess(content.to_string(), &cfg, None, "zh-CN")
+                .expect("postprocess");
+
+        assert!(result
+            .structured
+            .as_ref()
+            .and_then(|s| s.get("surface"))
+            .is_some());
+    }
+
+    #[test]
+    fn postprocess_does_not_attach_form_surface_without_capability() {
+        // code 字面量命中 form_filling 但未声明能力（如 overlay 置空）⇒ 不挂载。
+        let mut cfg = fake_agent_config();
+        cfg.code = "form_filling".to_string();
+        let content = "```json\n{\"filled_fields\":{\"customer\":\"华东电力\"}}\n```";
+
+        let result =
+            DefaultSessionOrchestrator::postprocess(content.to_string(), &cfg, None, "zh-CN")
+                .expect("postprocess");
+
+        assert!(result
+            .structured
+            .as_ref()
+            .and_then(|s| s.get("surface"))
+            .is_none());
+    }
+
+    #[test]
+    fn postprocess_attaches_analysis_surface_for_data_analysis() {
+        let mut cfg = fake_agent_config();
+        cfg.code = "data_analysis".to_string();
+        cfg.capabilities = vec![ai_agent::AgentCapability::DataAnalysis];
+        let content = "趋势分析\n```json\n{\"analysis_type\":\"趋势分析\",\"metrics\":[{\"name\":\"运单量\",\"value\":120,\"unit\":\"单\"}],\"insights\":[\"环比上升\"]}\n```";
+
+        let result =
+            DefaultSessionOrchestrator::postprocess(content.to_string(), &cfg, None, "zh-CN")
+                .expect("postprocess");
+
+        let surface = result
+            .structured
+            .as_ref()
+            .and_then(|s| s.get("surface"))
+            .expect("data_analysis surface");
+        assert!(validate_surface(surface));
+    }
+
+    #[test]
+    fn postprocess_attaches_analysis_surface_by_capability_without_builtin_code() {
+        let mut cfg = fake_agent_config();
+        cfg.code = "custom_domain_agent".to_string();
+        cfg.capabilities = vec![ai_agent::AgentCapability::DataAnalysis];
+        let content = "```json\n{\"analysis_type\":\"趋势分析\",\"metrics\":[{\"name\":\"运单量\",\"value\":120}],\"insights\":[\"环比上升\"]}\n```";
+
+        let result =
+            DefaultSessionOrchestrator::postprocess(content.to_string(), &cfg, None, "zh-CN")
+                .expect("postprocess");
+
+        let surface = result
+            .structured
+            .as_ref()
+            .and_then(|s| s.get("surface"))
+            .expect("capability-driven analysis surface");
+        assert!(validate_surface(surface));
+    }
+
+    #[test]
+    fn postprocess_does_not_attach_analysis_surface_without_capability() {
+        // code 字面量命中 data_analysis 但未声明 DataAnalysis ⇒ 不挂载。
+        let mut cfg = fake_agent_config();
+        cfg.code = "data_analysis".to_string();
+        let content = "```json\n{\"analysis_type\":\"趋势分析\",\"metrics\":[{\"name\":\"运单量\",\"value\":120}]}\n```";
+
+        let result =
+            DefaultSessionOrchestrator::postprocess(content.to_string(), &cfg, None, "zh-CN")
+                .expect("postprocess");
+
+        assert!(result
+            .structured
+            .as_ref()
+            .and_then(|s| s.get("surface"))
+            .is_none());
+    }
+
+    #[test]
+    fn postprocess_simulation_shaped_payload_stays_text() {
+        // D2：simulation 保留 DataAnalysis 声明，但其输出形状（scenarios/outcomes）
+        // 不满足分析契约 ⇒ 挂载函数 no-op，行为与分派键替换前一致。
+        let mut cfg = fake_agent_config();
+        cfg.code = "simulation".to_string();
+        cfg.capabilities = vec![
+            ai_agent::AgentCapability::Simulation,
+            ai_agent::AgentCapability::DataAnalysis,
+        ];
+        let content = "```json\n{\"simulation_type\":\"what-if\",\"scenarios\":[{\"name\":\"基准\",\"outcomes\":[{\"metric\":\"交付周期\",\"value\":12,\"unit\":\"天\"}]}],\"recommendation\":\"保持现状\"}\n```";
+
+        let result =
+            DefaultSessionOrchestrator::postprocess(content.to_string(), &cfg, None, "zh-CN")
+                .expect("postprocess");
+
+        assert!(result
+            .structured
+            .as_ref()
+            .and_then(|s| s.get("surface"))
+            .is_none());
+    }
+
+    #[test]
+    fn postprocess_data_analysis_without_visual_payload_stays_text() {
+        let mut cfg = fake_agent_config();
+        cfg.code = "data_analysis".to_string();
+        cfg.capabilities = vec![ai_agent::AgentCapability::DataAnalysis];
+        let content =
+            "```json\n{\"analysis_type\":\"趋势分析\",\"metrics\":[],\"insights\":[]}\n```";
+
+        let result =
+            DefaultSessionOrchestrator::postprocess(content.to_string(), &cfg, None, "zh-CN")
+                .expect("postprocess");
+
+        assert!(result
+            .structured
+            .as_ref()
+            .and_then(|s| s.get("surface"))
+            .is_none());
+    }
+
+    #[test]
+    fn postprocess_drops_invalid_surface_and_rebuilds_for_data_analysis() {
+        let mut cfg = fake_agent_config();
+        cfg.code = "data_analysis".to_string();
+        cfg.capabilities = vec![ai_agent::AgentCapability::DataAnalysis];
+        let content = "```json\n{\"analysis_type\":\"趋势分析\",\"metrics\":[{\"name\":\"运单量\",\"value\":120}],\"surface\":\"not-a-surface\"}\n```";
+
+        let result =
+            DefaultSessionOrchestrator::postprocess(content.to_string(), &cfg, None, "zh-CN")
+                .expect("postprocess");
+
+        let surface = result
+            .structured
+            .as_ref()
+            .and_then(|s| s.get("surface"))
+            .expect("rebuilt surface");
+        assert!(validate_surface(surface));
+    }
+
+    /// 构造一个已通过契约校验的 surface（复用 form_filling 确定性挂载）。
+    fn valid_surface_fixture() -> Value {
+        let mut cfg = fake_agent_config();
+        cfg.code = "form_filling".to_string();
+        cfg.capabilities = vec![ai_agent::AgentCapability::FormFilling];
+        let content =
+            "字段建议\n```json\n{\"filled_fields\":{\"customer\":{\"value\":\"华东电力\"}}}\n```";
+        let result =
+            DefaultSessionOrchestrator::postprocess(content.to_string(), &cfg, None, "zh-CN")
+                .expect("postprocess");
+        result
+            .structured
+            .and_then(|s| s.get("surface").cloned())
+            .expect("form_filling surface")
+    }
+
+    fn collect_events(structured: Option<&Value>) -> (usize, Vec<TurnStreamEvent>) {
+        let events = Arc::new(std::sync::Mutex::new(Vec::<TurnStreamEvent>::new()));
+        let sink = {
+            let events = Arc::clone(&events);
+            move |ev: TurnStreamEvent| events.lock().unwrap().push(ev)
+        };
+        let n = emit_surface_frames(structured, &sink);
+        let drained = std::mem::take(&mut *events.lock().unwrap());
+        (n, drained)
+    }
+
+    fn a2ui_messages(events: &[TurnStreamEvent]) -> Vec<Value> {
+        events
+            .iter()
+            .map(|ev| match ev {
+                TurnStreamEvent::A2ui(v) => v.clone(),
+                other => panic!("非 A2ui 事件: {other:?}"),
+            })
+            .collect()
+    }
+
+    /// 单 surface：每条消息逐一发为 A2ui 帧，且序列与 final.surface 完全相同
+    /// （final 回放相等，无丢失）。
+    #[test]
+    fn emit_surface_frames_replays_final_surface_exactly() {
+        let surface = valid_surface_fixture();
+        let structured = serde_json::json!({ "surface": surface.clone() });
+
+        let (n, events) = collect_events(Some(&structured));
+
+        assert_eq!(n, 3);
+        assert_eq!(Value::Array(a2ui_messages(&events)), surface);
+    }
+
+    /// 多 surface：两条 surface 的消息组全部下发（6 帧），surfaceId 各归其组。
+    #[test]
+    fn emit_surface_frames_supports_multiple_surfaces() {
+        let first = valid_surface_fixture();
+        let mut second = first.clone();
+        for msg in second.as_array_mut().expect("surface array") {
+            for key in ["createSurface", "updateDataModel", "updateComponents"] {
+                if let Some(payload) = msg.get_mut(key) {
+                    payload["surfaceId"] = serde_json::json!("second-surface");
+                }
+            }
+        }
+        assert!(validate_surface(&second));
+
+        let structured = serde_json::json!({ "surfaces": [first, second] });
+        let (n, events) = collect_events(Some(&structured));
+
+        assert_eq!(n, 6);
+        let messages = a2ui_messages(&events);
+        let surface_ids: Vec<&str> = messages
+            .iter()
+            .filter_map(|m| {
+                m.get("createSurface")
+                    .or_else(|| m.get("updateDataModel"))
+                    .or_else(|| m.get("updateComponents"))
+                    .and_then(|p| p.get("surfaceId"))
+                    .and_then(Value::as_str)
+            })
+            .collect();
+        assert_eq!(
+            surface_ids,
+            vec![
+                "form-fill",
+                "form-fill",
+                "form-fill",
+                "second-surface",
+                "second-surface",
+                "second-surface"
+            ]
+        );
+    }
+
+    /// 负向：`sendDataModel` 等禁用/非法载荷 MUST NOT 下发为增量帧（fail-closed）。
+    #[test]
+    fn emit_surface_frames_skips_invalid_surfaces() {
+        let mut bad = valid_surface_fixture();
+        bad[0]["createSurface"]["sendDataModel"] = serde_json::json!(true);
+
+        let structured = serde_json::json!({ "surface": bad });
+        let (n, events) = collect_events(Some(&structured));
+
+        assert_eq!(n, 0);
+        assert!(events.is_empty());
+
+        // 无 structured / 无 surface 键同样零帧。
+        assert_eq!(collect_events(None).0, 0);
+        assert_eq!(
+            collect_events(Some(&serde_json::json!({ "actions": [] }))).0,
+            0
+        );
+    }
+
+    fn invalid_surface_fixture() -> Value {
+        let mut bad = valid_surface_fixture();
+        bad[0]["createSurface"]["sendDataModel"] = serde_json::json!(true);
+        assert!(!validate_surface(&bad));
+        bad
+    }
+
+    /// 持久化负向：`structured.surfaces` 逐组校验——非法组剔除，合法组保留。
+    #[test]
+    fn validate_structured_filters_invalid_surfaces_groups() {
+        let valid = valid_surface_fixture();
+        let structured = serde_json::json!({
+            "surfaces": [valid.clone(), invalid_surface_fixture()]
+        });
+
+        let kept = validate_structured(structured).expect("structured kept");
+        let groups = kept
+            .get("surfaces")
+            .and_then(Value::as_array)
+            .expect("surfaces kept");
+        assert_eq!(groups.len(), 1);
+        assert_eq!(groups[0], valid);
+    }
+
+    /// 持久化负向：`surfaces` 全为非法组（含 sendDataModel）⇒ 剔除键，不落库。
+    #[test]
+    fn validate_structured_drops_surfaces_when_all_invalid() {
+        let structured = serde_json::json!({
+            "surfaces": [invalid_surface_fixture()]
+        });
+        assert!(validate_structured(structured).is_none());
+
+        // 非 array 的 surfaces 同样剔除。
+        let structured = serde_json::json!({ "surfaces": "not-a-list" });
+        assert!(validate_structured(structured).is_none());
+    }
+
+    /// 双键 fail-closed：`surfaces` 已声明（即使全非法/为空）时 MUST NOT 回退
+    /// legacy `surface` 下发——否则 dual-key 会意外 stream 未声明的旧 surface。
+    #[test]
+    fn emit_surface_frames_does_not_fallback_when_surfaces_declared() {
+        let valid = valid_surface_fixture();
+        let structured = serde_json::json!({
+            "surface": valid.clone(),
+            "surfaces": [invalid_surface_fixture()]
+        });
+        let (n, events) = collect_events(Some(&structured));
+        assert_eq!(n, 0);
+        assert!(events.is_empty());
+
+        // 空 groups 数组同理：零帧（不回退 legacy）。
+        let structured = serde_json::json!({ "surface": valid, "surfaces": [] });
+        let (n, events) = collect_events(Some(&structured));
+        assert_eq!(n, 0);
+        assert!(events.is_empty());
     }
 
     struct FakeAgentDispatch;
@@ -3505,6 +4184,8 @@ mod tests {
             max_retries: 0,
             generation_params: Default::default(),
             roles: Default::default(),
+            protocol: Default::default(),
+            provider_params: serde_json::Value::Null,
         })
         .expect("dummy llm")
     }
@@ -3550,6 +4231,11 @@ mod tests {
                 usage: None,
                 finish_reason: Some("stop".to_string()),
                 raw: serde_json::json!({}),
+                reasoning_content: None,
+                server_tool_calls: None,
+                annotations: Vec::new(),
+                title: None,
+                usage_details: Default::default(),
             })
         }
     }
@@ -3569,6 +4255,8 @@ mod tests {
                 max_retries: 0,
                 generation_params: Default::default(),
                 roles: Default::default(),
+                protocol: Default::default(),
+                provider_params: serde_json::Value::Null,
             },
             None,
         )
@@ -3796,6 +4484,24 @@ mod tests {
         assert!(section.contains("## 当前运行时刻"));
         assert!(section.contains("2026-09-13 18:20:00 (UTC+08:00)"));
         assert!(section.contains("zh-CN"));
+    }
+
+    #[test]
+    fn test_ontology_guidance_only_for_isahl_agents() {
+        assert!(
+            ontology_guidance_for(&["isahl".to_string()]).contains("## Alioth 交换本体使用指南"),
+            "isahl Agent MUST 获得本体指南"
+        );
+        assert_eq!(
+            ontology_guidance_for(&[]),
+            "",
+            "无 DB 面的 Agent MUST NOT 注入指南（避免无谓 token）"
+        );
+        assert_eq!(
+            ontology_guidance_for(&["isahl_auth".to_string()]),
+            "",
+            "仅认证 schema 的 Agent 不注入本体指南"
+        );
     }
 
     #[test]
@@ -4247,20 +4953,25 @@ mod tests {
 
     #[test]
     fn test_resolve_model_override_tiers() {
-        assert_eq!(resolve_model_override(None, "flash-m").unwrap(), None);
         assert_eq!(
-            resolve_model_override(Some("deep"), "flash-m").unwrap(),
-            None
+            resolve_model_override(None, "pro-m", "flash-m").unwrap(),
+            Some("flash-m".to_string()),
+            "缺省档 MUST 走 Flash 模型"
         );
         assert_eq!(
-            resolve_model_override(Some("flash"), "flash-m").unwrap(),
+            resolve_model_override(Some("deep"), "pro-m", "flash-m").unwrap(),
+            Some("pro-m".to_string()),
+            "deep 档（复杂任务）MUST 走旗舰模型"
+        );
+        assert_eq!(
+            resolve_model_override(Some("flash"), "pro-m", "flash-m").unwrap(),
             Some("flash-m".to_string())
         );
     }
 
     #[test]
     fn test_resolve_model_override_unknown_rejected() {
-        let err = resolve_model_override(Some("gpt-9"), "flash-m").unwrap_err();
+        let err = resolve_model_override(Some("gpt-9"), "pro-m", "flash-m").unwrap_err();
         assert!(err.contains("gpt-9"));
     }
 
@@ -4307,6 +5018,22 @@ mod tests {
         let bytes = vec![0u8; 4 * 1024 * 1024 + 1];
         let img = json!({ "type": "image", "data_base64": b64(&bytes) });
         assert!(valid_image_bytes(&img).is_none());
+    }
+
+    #[tokio::test]
+    async fn test_analyze_turn_images_returns_vision_analysis() {
+        // 处理逻辑：image 附件 → data_base64 解码 → llm.inspect_image → 分析文本列表。
+        // 用 stub backend，实际断言「附件被消费并进入视觉分析结果」，不依赖网络/API key。
+        let svc = stub_llm("图中有一张运单");
+        let attachments = json!([{
+            "type": "image",
+            "mime": "image/png",
+            "data_base64": b64(b"\x89PNG\r\n\x1a\n")
+        }]);
+        let analyses = DefaultSessionOrchestrator::analyze_turn_images(&svc, Some(&attachments))
+            .await
+            .expect("图片附件应进入视觉分析");
+        assert_eq!(analyses, vec!["图中有一张运单".to_string()]);
     }
 
     #[test]
@@ -4626,5 +5353,213 @@ mod tests {
         assert_eq!(kept["kind"], "chat");
         assert!(kept.get("filled_fields").is_none());
         assert!(kept.get("actions").is_none());
+    }
+
+    /// M265：最小合法 surface（root Column 叶子）。
+    fn valid_surface_json() -> Value {
+        json!([
+            {"version": "1.0", "createSurface": {"surfaceId": "s", "catalogId": crate::api::chat_sessions::surface_validation::ALIOTH_CATALOG_ID}},
+            {"version": "1.0", "updateDataModel": {"surfaceId": "s", "path": "/", "value": {"fields": {"a": "b"}}}},
+            {"version": "1.0", "updateComponents": {"surfaceId": "s", "components": [{"id": "root", "component": "Column", "children": []}]}}
+        ])
+    }
+
+    #[test]
+    fn test_validate_structured_keeps_valid_surface() {
+        let got = validate_structured(json!({ "kind": "chat", "surface": valid_surface_json() }))
+            .expect("合法 surface + 保留键 → Some");
+        assert_eq!(got["kind"], "chat");
+        assert_eq!(got["surface"].as_array().map(Vec::len), Some(3));
+    }
+
+    #[test]
+    fn test_validate_structured_drops_unknown_component_surface() {
+        let mut surface = valid_surface_json();
+        surface[2]["updateComponents"]["components"][0] =
+            json!({"id": "root", "component": "Evil"});
+        let got = validate_structured(json!({ "kind": "chat", "surface": surface }))
+            .expect("其余键保留 → Some");
+        assert_eq!(got["kind"], "chat");
+        assert!(got.get("surface").is_none());
+    }
+
+    #[test]
+    fn test_validate_structured_drops_invalid_surface_keeps_other_keys() {
+        let got = validate_structured(json!({
+            "kind": "form_fill",
+            "surface": "not-a-surface",
+            "actions": [{ "id": "a1", "label": "发送", "kind": "message" }]
+        }))
+        .expect("其余键保留 → Some");
+        assert_eq!(got["kind"], "form_fill");
+        assert!(got.get("surface").is_none());
+        assert_eq!(got["actions"].as_array().map(Vec::len), Some(1));
+        // 只有非法 surface → 全剔降级 None
+        assert!(validate_structured(json!({ "surface": [{ "version": "1.0" }] })).is_none());
+    }
+
+    #[test]
+    fn test_render_citations_inserts_markers_by_codepoint() {
+        // 引用位置按 Unicode 码点：中文与 emoji 均按 1 个码点计
+        let citations = vec![
+            llm::UrlCitation {
+                url: "https://a".into(),
+                title: "A".into(),
+                start_index: 0,
+                end_index: 2,
+            },
+            llm::UrlCitation {
+                url: "https://b".into(),
+                title: "B".into(),
+                start_index: 2,
+                end_index: 4,
+            },
+        ];
+        let out = render_citations("你好世界呀".to_string(), &citations);
+        assert!(out.starts_with("你好[1]世界[2]呀"), "{out}");
+        assert!(out.contains("1. [A](https://a)"), "{out}");
+        assert!(out.contains("2. [B](https://b)"), "{out}");
+    }
+
+    #[test]
+    fn test_render_citations_empty_is_identity() {
+        assert_eq!(render_citations("abc".to_string(), &[]), "abc");
+    }
+
+    #[test]
+    fn test_render_citations_out_of_range_end_appends_marker() {
+        let citations = vec![llm::UrlCitation {
+            url: "https://a".into(),
+            title: "A".into(),
+            start_index: 0,
+            end_index: 99,
+        }];
+        let out = render_citations("abc".to_string(), &citations);
+        assert!(out.starts_with("abc[1]"), "{out}");
+    }
+
+    #[test]
+    fn test_provider_blocks_roundtrip_and_protocol_filter() {
+        let wrapped =
+            json!({"protocol": "chat_completions", "blocks": [{"index": 0, "calls": []}]});
+        let merged = merge_provider_blocks(
+            Some(json!({"filled_fields": {"a": 1}})),
+            Some(&wrapped),
+            Some("cot"),
+        )
+        .expect("有载荷 ⇒ Some");
+        // 保留 agent 既有键
+        assert_eq!(merged["filled_fields"]["a"], 1);
+        assert_eq!(merged["llm_provider_blocks"], wrapped);
+        assert_eq!(merged["llm_reasoning"], "cot");
+
+        let (blocks, reasoning) = stored_provider_payload(Some(&merged), "chat_completions");
+        assert_eq!(blocks.expect("协议匹配 ⇒ 取回块"), wrapped["blocks"]);
+        assert_eq!(reasoning.as_deref(), Some("cot"));
+
+        // 协议不匹配 ⇒ 块丢弃（跨协议不兼容），reasoning 保留
+        let (blocks, reasoning) = stored_provider_payload(Some(&merged), "anthropic_messages");
+        assert!(blocks.is_none());
+        assert_eq!(reasoning.as_deref(), Some("cot"));
+    }
+
+    #[test]
+    fn test_provider_blocks_merge_edge_cases() {
+        // 无载荷 ⇒ 原样返回（不创建空对象）
+        assert_eq!(
+            merge_provider_blocks(Some(json!({"a": 1})), None, None),
+            Some(json!({"a": 1}))
+        );
+        assert!(merge_provider_blocks(None, None, None).is_none());
+
+        // 非对象既有值 ⇒ 保留到 `agent_structured`（不丢数据）
+        let wrapped = json!({"protocol": "responses", "blocks": []});
+        let merged =
+            merge_provider_blocks(Some(json!("legacy")), Some(&wrapped), None).expect("Some");
+        assert_eq!(merged["agent_structured"], "legacy");
+        assert_eq!(merged["llm_provider_blocks"], wrapped);
+    }
+
+    #[test]
+    fn test_web_search_env_flag() {
+        // 默认关闭（未设为真值）；真值集合固定
+        let prev = std::env::var("CHAT_WEB_SEARCH").ok();
+        std::env::set_var("CHAT_WEB_SEARCH", "yes");
+        assert!(chat_web_search_enabled());
+        std::env::set_var("CHAT_WEB_SEARCH", "0");
+        assert!(!chat_web_search_enabled());
+        match prev {
+            Some(v) => std::env::set_var("CHAT_WEB_SEARCH", v),
+            None => std::env::remove_var("CHAT_WEB_SEARCH"),
+        }
+    }
+
+    #[test]
+    fn test_catalogue_resolution_requires_targets_when_declared() {
+        // requires_targets=true：空 target_ids 必须 fail-closed，杜绝
+        // updated:0 / processed:0 假成功。
+        for action in ["status_transition", "batch_approve"] {
+            let err = resolve_catalogue_action(action, &json!({}))
+                .expect("目录 id 命中")
+                .expect_err("空 target_ids MUST 拒绝");
+            assert!(
+                err.starts_with("MISSING_TARGET_IDS:"),
+                "{action} 实际错误：{err}"
+            );
+        }
+
+        // batch_approve（local 执行体）带目标 → 正常解析（不再按执行体 kind 推断）。
+        let (action_type, ids) =
+            resolve_catalogue_action("batch_approve", &json!({ "target_ids": ["7", 8] }))
+                .expect("目录 id 命中")
+                .expect("target_ids 合法");
+        assert_eq!(action_type, "batch_approve");
+        assert_eq!(ids, vec![7, 8]);
+
+        // status_transition 带目标 → 目录 id + 目标列表。
+        let (action_type, ids) =
+            resolve_catalogue_action("status_transition", &json!({ "target_ids": ["1", 2] }))
+                .expect("目录 id 命中")
+                .expect("target_ids 合法");
+        assert_eq!(action_type, "status_transition");
+        assert_eq!(ids, vec![1, 2]);
+    }
+
+    #[test]
+    fn test_catalogue_resolution_allows_zero_targets_for_targetless_actions() {
+        // requires_targets 缺省 false：generate_document 等由 params 驱动，零目标合法。
+        let (action_type, ids) = resolve_catalogue_action("generate_document", &json!({}))
+            .expect("目录 id 命中")
+            .expect("目标无关动作零目标合法");
+        assert_eq!(action_type, "generate_document");
+        assert!(ids.is_empty());
+    }
+
+    #[test]
+    fn test_catalogue_resolution_unknown_and_prefixed_ids() {
+        // 未知 id → None（上层 ACTION_NOT_FOUND），agent_action: 归显式通道。
+        assert!(resolve_catalogue_action("no_such_action", &json!({})).is_none());
+        assert!(resolve_catalogue_action("agent_action:status_transition", &json!({})).is_none());
+        assert!(resolve_catalogue_action("agent_action:no_such_action", &json!({})).is_none());
+    }
+
+    #[test]
+    fn test_parse_target_ids_missing_and_numeric() {
+        assert!(parse_target_ids(None).is_empty());
+        assert!(parse_target_ids(Some(&json!(null))).is_empty());
+        assert!(parse_target_ids(Some(&json!({}))).is_empty());
+        assert_eq!(
+            parse_target_ids(Some(&json!([1, "2", "x", 3.5]))),
+            vec![1, 2]
+        );
+    }
+
+    #[test]
+    fn test_catalogue_ids_keep_confirmation_semantics() {
+        // 目录直连不改确认语义：Explicit 动作仍需 confirmed。
+        let level = ai_agent::tools::action_catalogue::ActionCatalogue::confirmation_level(
+            "status_transition",
+        );
+        assert!(ai_agent::agents::tool_orchestrator::level_requires_confirmation(&level));
     }
 }

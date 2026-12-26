@@ -25,7 +25,7 @@ fn tag() -> String {
 /// 受审主体夹具（带 dk 派生源——叶表铁律）。
 async fn seed_subject(pool: &PgPool, code: &str) -> i64 {
     sqlx::query_scalar(
-        r#"INSERT INTO isahl.zc_id_subjects (id, notice, code, dk_scene, dk_factor, dk_function)
+        r#"INSERT INTO isahl."zc_id_orga-non-banking-legal" (id, notice, code, dk_scene, dk_factor, dk_function)
            VALUES (isahl.gen_next_zuid(), $1, $2,
                    (SELECT id FROM isahl.zc_id_scene WHERE code = 'TX' AND deleted_at IS NULL LIMIT 1),
                    (SELECT id FROM isahl.zc_id_factor WHERE code = 'FJA' AND deleted_at IS NULL LIMIT 1),
@@ -45,15 +45,17 @@ async fn audit_coords(pool: &PgPool) -> (i64, i64, i64) {
     (s.unwrap(), f.unwrap(), c.unwrap())
 }
 
+const CLEANUP_SQL: &[&str] = &[
+    r#"DELETE FROM isahl."zc_id_audit_rr_auditee" WHERE code LIKE $1 OR ref_left IN (SELECT id FROM isahl."zc_id_audit" WHERE code LIKE $1)"#,
+    r#"DELETE FROM isahl."zc_id_audit_rr_conclusion" WHERE ref_left IN (SELECT id FROM isahl."zc_id_audit" WHERE code LIKE $1)"#,
+    r#"DELETE FROM isahl."zc_id_audit" WHERE code LIKE $1"#,
+    r#"DELETE FROM isahl.zc_id_subjects WHERE code LIKE $1"#,
+];
+
 async fn cleanup(pool: &PgPool, t: &str) {
-    for sql in [
-        r#"DELETE FROM isahl."zc_id_audit_rr_auditee" WHERE code LIKE 'AAB-' || $1 || '%' OR ref_left IN (SELECT id FROM isahl."zc_id_audit" WHERE code LIKE $1 || '%')"#,
-        r#"DELETE FROM isahl."zc_id_audit_rr_conclusion" WHERE ref_left IN (SELECT id FROM isahl."zc_id_audit" WHERE code LIKE $1 || '%')"#,
-        r#"DELETE FROM isahl."zc_id_audit" WHERE code LIKE $1 || '%'"#,
-        r#"DELETE FROM isahl.zc_id_subjects WHERE code LIKE 'SUBJ-' || $1 || '%'"#,
-    ] {
-        let _ = sqlx::query(sql).bind(t).execute(pool).await;
-    }
+    common::testing::cleanup_run_plan(pool, t, CLEANUP_SQL, &[], &[])
+        .await
+        .expect("cleanup audit fixtures");
 }
 
 #[tokio::test]

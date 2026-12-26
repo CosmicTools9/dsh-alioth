@@ -208,8 +208,17 @@ async fn enrich_qk_path_ak_nodes(pool: &PgPool, items: &mut [TrafficLine]) -> Re
             continue;
         };
         if let Some(refs) = item._refs.as_mut() {
-            if let Some(qk) = refs.get_mut("qk_path") {
-                qk["ak_nodes"] = coords;
+            // RawValue 零树透传（refs-rawvalue-passthrough）：本读径需注入 ak_nodes ⇒
+            // 按需 解析→改→回编码（仅 qk_path 命中的行）
+            if let Ok(mut v) = serde_json::from_str::<serde_json::Value>(refs.0.get()) {
+                if let Some(qk) = v.get_mut("qk_path") {
+                    qk["ak_nodes"] = coords;
+                    if let Ok(rv) = serde_json::value::RawValue::from_string(
+                        serde_json::to_string(&v).unwrap_or_default(),
+                    ) {
+                        *refs = sqlx::types::Json(rv);
+                    }
+                }
             }
         }
     }

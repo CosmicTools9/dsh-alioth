@@ -12,18 +12,10 @@ use measurement::biz::repositories::unit::MeasurementUnitRepository;
 
 #[tokio::test]
 async fn unit_dimension_is_bare_key_under_public_search_path() {
-    let url = std::env::var("DATABASE_URL")
-        .unwrap_or_else(|_| "postgres://isahl@localhost:5432/aliothstudio_test".to_string());
-    let pool = sqlx::postgres::PgPoolOptions::new()
-        .max_connections(1)
-        .connect(&url)
-        .await
-        .expect("connect test db");
-    let db: String = sqlx::query_scalar("SELECT current_database()")
-        .fetch_one(&pool)
-        .await
-        .expect("current_database");
-    assert!(db.contains("_test"), "REFUSED: non-test db {db}");
+    let pool = common::testing::connect_test_db_with_options(
+        sqlx::postgres::PgPoolOptions::new().max_connections(1),
+    )
+    .await;
     sqlx::query("SET search_path = public")
         .execute(&pool)
         .await

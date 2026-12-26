@@ -227,7 +227,7 @@ async fn end_rejected_outcome_skips_conclusion_materialization() {
     let pool = connect_test_db().await;
     setup_test_schema(&pool).await.unwrap();
     seed_user_and_role(&pool).await;
-    grant_user_access(&pool, USER_ID, "approval-instances", &["approve"])
+    grant_user_access(&pool, USER_ID, "approval_instances", &["approve"])
         .await
         .unwrap();
     let bus: Arc<dyn DomainEventBus> = Arc::new(InMemoryEventBus::new());

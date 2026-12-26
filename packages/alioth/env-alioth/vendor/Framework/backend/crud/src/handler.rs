@@ -11,15 +11,58 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use crate::entity::AliothDbEntity;
+
+/// 写面「集合级回落」白名单（NGAC 资源类型注册名）。
+///
+/// 背景：行级 OA 存在时 NGAC 不再回落集合 OA（NGAC_SPEC 全局属性回落语义）。种子/引擎
+/// 创建的行其行级 OA 只关联创建者 ⇒ 持集合级 pm/approver 权的角色被遮蔽成 403。
+/// 审批流程与其节点属**配置类**数据（非个人数据），由集合级角色维护是预期语义
+///（make-seed-flows-editable：预置流程可直接编辑）。白名单外的实体保持「行级即权威」，
+/// 不做全局放宽。
+const COLLECTION_FALLBACK_WRITE_RESOURCES: &[&str] = &["approval_flows", "flow-node"];
+
+/// 写面（update/delete）权限判定：白名单资源先按行级、未命中再按集合级判定。
+async fn ensure_write_allowed(
+    pool: &sqlx::PgPool,
+    user_id: i64,
+    resource_type: &str,
+    id: i64,
+    action: &str,
+) -> Result<(), common::error::AliothError> {
+    if COLLECTION_FALLBACK_WRITE_RESOURCES.contains(&resource_type) {
+        common::permissions::require_row_or_collection_access(
+            pool,
+            user_id,
+            resource_type,
+            id,
+            action,
+        )
+        .await
+    } else {
+        common::permissions::require_resource_access(pool, user_id, resource_type, id, action).await
+    }
+}
+
 use crate::pagination::ListQuery;
 use crate::reference;
 use crate::repository::AliothRepository;
+use common::sql_dispatch::{DynamicSql, SqlPart, StaticSql};
 use common::{AliothError, ApiResponse};
 use runtime_engine::{AppContext, AppExtensionRegistry, ExtensionResult, ExtensionRuntimeError};
 
-/// Derive NGAC resource type from entity name (replace - with _, append s)
+/// 派生 NGAC 资源类型名。
+///
+/// 未声明 override（`NGAC_RESOURCE_TYPE` 为空串，缺省值）：历史派生 = `ENTITY_NAME` 把 `-`
+/// 换 `_` 后追加 `s`（零回归）。显式声明（非空）时**采用声明的资源名**（`-` → `_` 归一为
+/// 注册面下划线形），**不追加 `s`**——用于无法由「实体名 + s」表达的资源（如
+/// `archive_batches` / 集合名词 `causal_evidence`）。哨兵是空串而非「与 ENTITY_NAME 相等」，
+/// 故 override 值可与 ENTITY_NAME 相同。
 fn ngac_resource_name<E: AliothDbEntity>() -> String {
-    E::ENTITY_NAME.replace('-', "_") + "s"
+    if E::NGAC_RESOURCE_TYPE.is_empty() {
+        E::ENTITY_NAME.replace('-', "_") + "s"
+    } else {
+        E::NGAC_RESOURCE_TYPE.replace('-', "_")
+    }
 }
 
 /// NGAC：为 API 创建的资源注册**锚点单行**（derive-creator-grants-from-lifecycle：创建者授权
@@ -32,12 +75,14 @@ pub async fn register_created_resource_ngac<E: AliothDbEntity>(
 ) {
     // 查询业务可读标识（notice → code，best-effort；列缺失/行不存在则回退编号）
     // NGAC_SPEC §2.2 resource_identifier 语义，见 add-ngac-oa-readable-identifier
-    // 表名来自 E::table_name() 编译期常量（非用户输入），故用 AssertSqlSafe 包裹动态 SQL
-    let sql = format!(
+    // 表名来自 E::table_name() 编译期常量（非用户输入），经设施 `StaticSql` 槽位装配
+    let Ok(sql) = DynamicSql::build(
         "SELECT COALESCE(NULLIF(notice, ''), NULLIF(code, '')) FROM {} WHERE id = $1",
-        E::table_name()
-    );
-    let readable: Option<String> = sqlx::query_scalar(sqlx::AssertSqlSafe(sql.as_str()))
+        &[SqlPart::Static(StaticSql::new(E::table_name()))],
+    ) else {
+        return;
+    };
+    let readable: Option<String> = sqlx::query_scalar(sql.sql_safe())
         .bind(item_id)
         .fetch_optional(pool)
         .await
@@ -66,6 +111,34 @@ pub async fn register_created_resource_ngac<E: AliothDbEntity>(
     }
 }
 
+/// NGAC：软删 API 删除的资源的**行级锚点 OA**（与 [`register_created_resource_ngac`] 对称）。
+///
+/// change `fix-crud-row-oa-soft-delete`：此前语句写 `deleted_by_id`——该表无此列，语句恒以
+/// `42602` 失败且结果被丢弃 ⇒ 已删实体的 OA 永久残留活动态。现只写该表真实存在的列，审计
+/// 口径对齐 SSO 管理端删除 OA 的写法（`deleted_at / updated_at / updated_by_id`）。
+///
+/// 返回受影响行数（0 = 该资源本无活动 OA，如未注册或已软删）。SQL 失败返回 `Err`，由调用点
+/// 决定留痕方式（删除主路径为 best-effort：失败 warn，不阻断）。平台内对实体行级 OA 的软删
+/// MUST 经本函数，MUST NOT 复制该语句（capability `entity-row-ngac-revocation`）。
+pub async fn soft_delete_resource_ngac(
+    pool: &sqlx::PgPool,
+    user_id: i64,
+    resource_type: &str,
+    resource_id: i64,
+) -> Result<u64, sqlx::Error> {
+    let result = sqlx::query(
+        "UPDATE isahl_auth.ngac_object_attribute \
+         SET deleted_at = NOW(), updated_at = NOW(), updated_by_id = $1 \
+         WHERE resource_type = $2 AND fk_resource = $3 AND deleted_at IS NULL",
+    )
+    .bind(user_id)
+    .bind(resource_type)
+    .bind(resource_id)
+    .execute(pool)
+    .await?;
+    Ok(result.rows_affected())
+}
+
 /// 从请求中提取用户 ID
 ///
 /// 优先从 `RequestContext` 读取，其次尝试直接取 `i64` extension。
@@ -73,41 +146,65 @@ pub fn extract_user_id(req: &HttpRequest) -> Option<i64> {
     common::context::extract_user_id(req).or_else(|| req.extensions().get::<i64>().copied())
 }
 
-/// 解析本体坐标上下文（REQ-DATA-002 回退链）。
-///
-/// ① header 优先：`X-Alioth-Coord` 存在且合法 → 直接采用（历史路径，零回归）；
-/// ② 实体声明回退：header 缺失/非法时按 `E::DK_SCENE/DK_FACTOR/DK_FUNCTION`
-///    声明的坐标 **code**（BACKEND_FRAMEWORK §7.3.3）经 ontology-binding 解析 ZUID，
-///    使前端 DTO 不再暴露 dk_* 的实体仍能注入三维坐标；
-/// ③ 无声明 → `None`（`dk_*` 保持 NULL，不 fail-closed，兼容无坐标实体）+ warn 日志。
+/// 坐标解析（写径唯一通道；change forbid-empty-coordinates）：
+/// - 实体表无 dk 列（DB 实况，进程级缓存）→ `Ok(None)`：不涉坐标，行为同旧
+/// - 实体表有 dk 列：`DK_*` 声明齐全 → 经 `ontology_binding::resolve` 以 code 解析 ZUID
+///   → `Ok(Some(ctx))`；**声明缺失/残缺、code 解析失败、解析值非法 → `Err` 拒绝写入**
+///   （空坐标禁止；旧 warn+NULL 行为与旧请求头坐标旁路已整体移除——
+///   coordinates 不是前端请求数据，2026-08-12 裁定 + forbid-empty-coordinates D2）
 pub async fn resolve_dk_ctx<E: AliothDbEntity>(
     pool: &sqlx::PgPool,
-    req: &HttpRequest,
-) -> Option<common::dk_context::DkContext> {
-    if let Ok(ctx) = common::dk_context::DkContext::from_request(req) {
-        return Some(ctx);
+    _req: &HttpRequest,
+) -> Result<Option<common::dk_context::DkContext>, AliothError> {
+    let bare_table = E::trigger_table_name();
+    if !table_has_dk_columns(pool, bare_table).await? {
+        return Ok(None);
     }
-    let (Some(scene), Some(factor), Some(function)) = (E::DK_SCENE, E::DK_FACTOR, E::DK_FUNCTION)
-    else {
-        log::warn!(
-            "X-Alioth-Coord header missing or invalid and entity {} declares no dk_* coordinates; dk_* columns will stay NULL",
-            E::ENTITY_NAME
-        );
-        return None;
-    };
+    let (scene, factor, function) =
+        common::dk_context::require_full_declaration(E::DK_SCENE, E::DK_FACTOR, E::DK_FUNCTION)?;
     let (dk_scene, dk_factor, dk_function) =
-        match ontology_binding::resolve(pool, (scene, factor, function)).await {
-            Ok(v) => v,
-            Err(e) => {
-                log::warn!(
-                    "dk code resolution failed for entity {}: {}",
-                    E::ENTITY_NAME,
-                    e
-                );
-                return None;
-            }
-        };
-    common::dk_context::DkContext::from_declared(dk_scene, dk_factor, dk_function)
+        ontology_binding::resolve(pool, (scene, factor, function))
+            .await
+            .map_err(|e| {
+                AliothError::BadRequest(format!(
+                    "坐标解析失败：实体 {} 的 DK_* code（{scene}/{factor}/{function}）无法解析：{e}——写径拒绝（空坐标禁止）",
+                    E::ENTITY_NAME
+                ))
+            })?;
+    let ctx = common::dk_context::DkContext::from_declared(dk_scene, dk_factor, dk_function)
+        .ok_or_else(|| {
+            AliothError::BadRequest(format!(
+                "坐标非法（解析出非正 id）：实体 {}——写径拒绝（空坐标禁止）",
+                E::ENTITY_NAME
+            ))
+        })?;
+    Ok(Some(ctx))
+}
+
+/// dk 列存在性（DB 实况 = 唯一真相源；进程级 per-table 缓存）。
+/// 判定 = information_schema 中该表同时具备 dk_scene/dk_factor/dk_function 三列。
+async fn table_has_dk_columns(pool: &sqlx::PgPool, bare_table: &str) -> Result<bool, AliothError> {
+    use std::collections::HashMap;
+    use std::sync::{Mutex, OnceLock};
+    static CACHE: OnceLock<Mutex<HashMap<String, bool>>> = OnceLock::new();
+    let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    if let Some(hit) = cache.lock().ok().and_then(|m| m.get(bare_table).copied()) {
+        return Ok(hit);
+    }
+    let n: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM information_schema.columns \
+         WHERE table_schema IN ('isahl','isahl_auth') AND table_name = $1 \
+           AND column_name IN ('dk_scene','dk_factor','dk_function')",
+    )
+    .bind(bare_table)
+    .fetch_one(pool)
+    .await
+    .map_err(|e| AliothError::Database(e.to_string()))?;
+    let has = n == 3;
+    if let Ok(mut m) = cache.lock() {
+        m.insert(bare_table.to_string(), has);
+    }
+    Ok(has)
 }
 
 // ===================================================================
@@ -259,7 +356,7 @@ where
     ext_before_create(ext_reg(&registry), &keys, scope, &mut payload)?;
     let dto: C = deserialize_payload(payload)?;
     let repo = R::from(pool.get_ref().clone());
-    let dk_ctx = resolve_dk_ctx::<E>(pool.get_ref(), &req).await;
+    let dk_ctx = resolve_dk_ctx::<E>(pool.get_ref(), &req).await?;
     let item = repo.create_with_rls(dto, user_id, dk_ctx.as_ref()).await?;
     let item_id = item.id();
     // NGAC: create Object Attribute for this resource (best-effort)
@@ -326,14 +423,8 @@ where
     let repo = R::from(pool.get_ref().clone());
     let id = path.into_inner();
     // NGAC defense-in-depth
-    common::permissions::require_resource_access(
-        pool.get_ref(),
-        user_id,
-        &ngac_resource_name::<E>(),
-        id,
-        "update",
-    )
-    .await?;
+    let resource = ngac_resource_name::<E>();
+    ensure_write_allowed(pool.get_ref(), user_id, &resource, id, "update").await?;
     // 行级可见性预检（NGAC_SPEC visible_ids 语义）：目标行不可见 → NotFound，禁止越权写
     if let Some(visible_ids) = parse_visible_ids(&req) {
         let existing = repo.get_with_rls(id, Some(&visible_ids), None).await?;
@@ -362,7 +453,7 @@ where
         &current_variables,
     )?;
     let dto: U = deserialize_payload(payload)?;
-    let dk_ctx = resolve_dk_ctx::<E>(pool.get_ref(), &req).await;
+    let dk_ctx = resolve_dk_ctx::<E>(pool.get_ref(), &req).await?;
     match repo
         .update_with_rls(id, dto, user_id, dk_ctx.as_ref())
         .await?
@@ -400,14 +491,8 @@ where
     let user_id = extract_user_id(&req)
         .ok_or_else(|| AliothError::Unauthorized("Authentication required".to_string()))?;
     let id = path.into_inner();
-    common::permissions::require_resource_access(
-        pool.get_ref(),
-        user_id,
-        &ngac_resource_name::<E>(),
-        id,
-        "delete",
-    )
-    .await?;
+    let resource = ngac_resource_name::<E>();
+    ensure_write_allowed(pool.get_ref(), user_id, &resource, id, "delete").await?;
     let keys = entity_keys::<E>();
     let scope = ext_scope(&app_ctx);
     let repo = R::from(pool.get_ref().clone());
@@ -433,17 +518,12 @@ where
         let mut variables = delete_variables(Some(row), id);
         ext_before_delete(ext_reg(&registry), &keys, scope, &mut variables)?;
     }
-    // NGAC: clean up Object Attribute (best-effort)
-    let _ = sqlx::query(
-        "UPDATE isahl_auth.ngac_object_attribute SET deleted_at = NOW(), deleted_by_id = $1 \
-         WHERE resource_type = $2 AND fk_resource = $3 AND deleted_at IS NULL",
-    )
-    .bind(user_id)
-    .bind(ngac_resource_name::<E>())
-    .bind(id)
-    .execute(pool.get_ref())
-    .await;
-    let dk_ctx = resolve_dk_ctx::<E>(pool.get_ref(), &req).await;
+    // NGAC: 软删行级锚点 OA（best-effort；失败留痕——此前语句引用不存在的列且结果被静默丢弃，
+    // 见 fix-crud-row-oa-soft-delete）
+    if let Err(e) = soft_delete_resource_ngac(pool.get_ref(), user_id, &resource, id).await {
+        common::telemetry::warn!("crud NGAC 锚点软删失败（{resource} {id}）: {e}");
+    }
+    let dk_ctx = resolve_dk_ctx::<E>(pool.get_ref(), &req).await?;
     repo.delete_with_rls(id, user_id, dk_ctx.as_ref()).await?;
     // 扩展 after_delete（`afterDelete`/`always` 规则 + 工作流触发标记；best-effort，留痕）
     ext_after_delete(ext_reg(&registry), &keys, scope, id);
@@ -951,7 +1031,7 @@ where
     ext_before_create(ext_reg(&registry), &keys, scope, &mut payload_in)?;
     let dto: C = deserialize_payload(payload_in)?;
     let repo = R::from(pool.get_ref().clone());
-    let dk_ctx = resolve_dk_ctx::<E>(pool.get_ref(), &req).await;
+    let dk_ctx = resolve_dk_ctx::<E>(pool.get_ref(), &req).await?;
     let item = repo.create_with_rls(dto, user_id, dk_ctx.as_ref()).await?;
     let item_id = item.id();
     register_created_resource_ngac::<E>(pool.get_ref(), item_id, user_id).await;
@@ -995,14 +1075,8 @@ where
         .ok_or_else(|| AliothError::Unauthorized("Authentication required".to_string()))?;
     let repo = R::from(pool.get_ref().clone());
     let id = path.into_inner();
-    common::permissions::require_resource_access(
-        pool.get_ref(),
-        user_id,
-        &ngac_resource_name::<E>(),
-        id,
-        "update",
-    )
-    .await?;
+    let resource = ngac_resource_name::<E>();
+    ensure_write_allowed(pool.get_ref(), user_id, &resource, id, "update").await?;
     if let Some(visible_ids) = parse_visible_ids(&req) {
         let existing = repo.get_with_rls(id, Some(&visible_ids), None).await?;
         if existing.is_none() {
@@ -1029,7 +1103,7 @@ where
         &current_variables,
     )?;
     let dto: U = deserialize_payload(payload)?;
-    let dk_ctx = resolve_dk_ctx::<E>(pool.get_ref(), &req).await;
+    let dk_ctx = resolve_dk_ctx::<E>(pool.get_ref(), &req).await?;
     match repo
         .update_with_rls(id, dto, user_id, dk_ctx.as_ref())
         .await?
@@ -1234,5 +1308,109 @@ mod tests {
             .to_http_request();
         let ids = parse_visible_ids(&req);
         assert_eq!(ids, Some(vec![]));
+    }
+
+    // ---- NGAC 资源名派生（测试实体模式同 reference.rs sensitive_suffix_tests）----
+
+    #[derive(Debug, Serialize, sqlx::FromRow)]
+    struct DefaultNamedEntity {
+        id: i64,
+    }
+    impl crate::entity::Identifiable for DefaultNamedEntity {
+        fn id(&self) -> i64 {
+            self.id
+        }
+    }
+    impl AliothDbEntity for DefaultNamedEntity {
+        fn table_name() -> &'static str {
+            "isahl.fake-item"
+        }
+        const SELECT_FIELDS: &'static str = "id";
+        const ENTITY_NAME: &'static str = "fake-item";
+    }
+
+    #[derive(Debug, Serialize, sqlx::FromRow)]
+    struct OverrideNamedEntity {
+        id: i64,
+    }
+    impl crate::entity::Identifiable for OverrideNamedEntity {
+        fn id(&self) -> i64 {
+            self.id
+        }
+    }
+    impl AliothDbEntity for OverrideNamedEntity {
+        fn table_name() -> &'static str {
+            "isahl.fake-item"
+        }
+        const SELECT_FIELDS: &'static str = "id";
+        const ENTITY_NAME: &'static str = "fake-item";
+        const NGAC_RESOURCE_TYPE: &'static str = "fake_resource";
+    }
+
+    #[derive(Debug, Serialize, sqlx::FromRow)]
+    struct HyphenOverrideEntity {
+        id: i64,
+    }
+    impl crate::entity::Identifiable for HyphenOverrideEntity {
+        fn id(&self) -> i64 {
+            self.id
+        }
+    }
+    impl AliothDbEntity for HyphenOverrideEntity {
+        fn table_name() -> &'static str {
+            "isahl.fake-item"
+        }
+        const SELECT_FIELDS: &'static str = "id";
+        const ENTITY_NAME: &'static str = "fake-item";
+        const NGAC_RESOURCE_TYPE: &'static str = "fake-resource";
+    }
+
+    #[derive(Debug, Serialize, sqlx::FromRow)]
+    struct EqualValueOverrideEntity {
+        id: i64,
+    }
+    impl crate::entity::Identifiable for EqualValueOverrideEntity {
+        fn id(&self) -> i64 {
+            self.id
+        }
+    }
+    impl AliothDbEntity for EqualValueOverrideEntity {
+        fn table_name() -> &'static str {
+            "isahl.fake-item"
+        }
+        const SELECT_FIELDS: &'static str = "id";
+        const ENTITY_NAME: &'static str = "causal_evidence";
+        const NGAC_RESOURCE_TYPE: &'static str = "causal_evidence";
+    }
+
+    #[test]
+    fn test_ngac_resource_name_default_derivation() {
+        // 未声明 override（常量缺省 = ""）→ 历史派生零回归：`-` 换 `_` 后追加 `s`
+        assert_eq!(ngac_resource_name::<DefaultNamedEntity>(), "fake_items");
+    }
+
+    #[test]
+    fn test_ngac_resource_name_explicit_override() {
+        // 显式声明的资源类型直接使用，不追加 `s`
+        assert_eq!(ngac_resource_name::<OverrideNamedEntity>(), "fake_resource");
+    }
+
+    #[test]
+    fn test_ngac_resource_name_override_equal_to_entity_name() {
+        // override 值与 ENTITY_NAME **相同**仍是显式声明（哨兵是空串，不是相等性）：
+        // 集合名词形态 `causal_evidence` 原样使用，不派生 `causal_evidences`
+        assert_eq!(
+            ngac_resource_name::<EqualValueOverrideEntity>(),
+            "causal_evidence"
+        );
+    }
+
+    #[test]
+    fn test_ngac_resource_name_explicit_override_normalizes_hyphen() {
+        // override 值仍按注册面下划线形归一（`-` → `_`），同样不追加 `s`
+        assert_eq!(
+            ngac_resource_name::<HyphenOverrideEntity>(),
+            "fake_resource"
+        );
     }
 }

@@ -30,25 +30,14 @@ pub struct LeafItemPath {
     pub id: i64,
 }
 
+/// schema 列表查询（分页/过滤/排序公共面 = 框架 `ListQuery` 单源）
 #[derive(Debug, Deserialize)]
 pub struct SchemaListQuery {
-    #[serde(default = "default_page")]
-    #[serde(with = "common::serde_zuid")]
-    pub page: i64,
-    #[serde(default = "default_page_size")]
-    #[serde(with = "common::serde_zuid")]
-    pub page_size: i64,
+    #[serde(flatten)]
+    pub base: common::ListQuery,
     /// 是否包含 `_refs` 解析（默认 false 提升性能）
     #[serde(default)]
     pub with_refs: bool,
-}
-
-fn default_page() -> i64 {
-    1
-}
-
-fn default_page_size() -> i64 {
-    20
 }
 
 /// 挂载 schema 路由到指定 scope。
@@ -74,18 +63,18 @@ async fn schema_list(
 ) -> Result<HttpResponse, AliothError> {
     let table = path.into_inner();
     let repo = SchemaRepository::new(pool.get_ref().clone());
+    let (page, page_size) = (query.base.page, query.base.page_size);
     let data = if query.with_refs {
-        repo.list_with_refs(&table, query.page, query.page_size)
-            .await?
+        repo.list_with_refs(&table, page, page_size).await?
     } else {
-        repo.list(&table, query.page, query.page_size).await?
+        repo.list(&table, page, page_size).await?
     };
     Ok(
         HttpResponse::Ok().json(ApiResponse::success(serde_json::json!({
             "data": data,
             "table": table,
-            "page": query.page,
-            "page_size": query.page_size,
+            "page": page,
+            "page_size": page_size,
         }))),
     )
 }

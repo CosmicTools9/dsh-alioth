@@ -120,6 +120,7 @@ pub struct ListQuery {
     pub page: i64,
     #[serde(default = "default_page_size")]
     #[serde(with = "crate::serde_zuid")]
+    #[serde(alias = "pageSize")]
     pub page_size: i64,
     #[serde(rename = "filter_field", default)]
     pub filter_field: Option<String>,

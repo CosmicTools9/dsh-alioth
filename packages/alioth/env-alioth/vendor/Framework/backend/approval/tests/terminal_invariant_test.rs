@@ -110,7 +110,7 @@ async fn insert_instance(pool: &sqlx::PgPool, notice: &str, event_id: i64, subje
     .unwrap();
     sqlx::query(
         r#"INSERT INTO isahl.zc_id_operation_rr_event (id, ref_left, ref_right, created_by_id)
-           VALUES (isahl.gen_next_uid(267), $1, $2, 1)"#,
+           VALUES (isahl.gen_next_uid(329), $1, $2, 1)"#,
     )
     .bind(instance_id)
     .bind(event_id)
@@ -134,7 +134,7 @@ async fn status_id(pool: &sqlx::PgPool, code: &str, notice: &str) -> i64 {
         Some(id) => id,
         None => sqlx::query_scalar::<_, i64>(
             r#"INSERT INTO isahl."zc_id_stus-approve" (id, code, notice, flag)
-               VALUES (isahl.gen_next_uid(73), $1, $2, 'end') RETURNING id"#,
+               VALUES (isahl.gen_next_uid(101), $1, $2, 'end') RETURNING id"#,
         )
         .bind(code)
         .bind(notice)
@@ -149,7 +149,7 @@ async fn set_bridge(pool: &sqlx::PgPool, instance_id: i64, code: &str, notice: &
     let sid = status_id(pool, code, notice).await;
     sqlx::query(
         r#"INSERT INTO isahl."zc_id_lifecycle_r_primary-status" (id, ref_left, ref_right)
-           VALUES (isahl.gen_next_uid(260), $1, $2)"#,
+           VALUES (isahl.gen_next_uid(317), $1, $2)"#,
     )
     .bind(instance_id)
     .bind(sid)
@@ -188,7 +188,7 @@ async fn approve_cancelled_instance_blocked_by_terminal_guard() {
     let pool = connect_test_db().await;
     setup_test_schema(&pool).await.unwrap();
     let eng_id = test_user(&pool).await;
-    grant_user_access(&pool, USER_ID, "approval-instances", &["approve", "reject"])
+    grant_user_access(&pool, USER_ID, "approval_instances", &["approve", "reject"])
         .await
         .expect("grant approval access");
     let event_id = insert_approve_event(&pool, "终态守卫测试事件").await;
@@ -287,7 +287,7 @@ async fn sla_check_skips_withdrawn_instance() {
     .unwrap();
     sqlx::query(
         r#"INSERT INTO isahl.zc_id_operation_rr_event (id, ref_left, ref_right, created_by_id)
-           VALUES (isahl.gen_next_uid(267), $1, $2, 1)"#,
+           VALUES (isahl.gen_next_uid(329), $1, $2, 1)"#,
     )
     .bind(instance_id)
     .bind(event_id)

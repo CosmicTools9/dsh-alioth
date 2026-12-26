@@ -57,6 +57,23 @@ pub(super) async fn revoke_refresh_token(pool: &PgPool, token: &str) -> Result<(
     Ok(())
 }
 
+/// 吊销指定用户全部未吊销 refresh token（密码重置 / 管理员重置 / 改密共用唯一实现）。
+///
+/// 返回受影响行数。注意 `isahl_auth.refresh_tokens` 没有 `updated_at` 列，MUST NOT 写它。
+pub(crate) async fn revoke_all_user_refresh_tokens(
+    pool: &PgPool,
+    user_id: i64,
+) -> Result<u64, sqlx::Error> {
+    let result = sqlx::query(
+        "UPDATE isahl_auth.refresh_tokens SET revoked = TRUE \
+         WHERE user_id = $1 AND revoked = FALSE",
+    )
+    .bind(user_id)
+    .execute(pool)
+    .await?;
+    Ok(result.rows_affected())
+}
+
 /// Validate refresh token against database
 ///
 /// 供本模块 refresh 流程与 `auth::zchat` refresh grant 复用（经 `auth/mod.rs` 导出），

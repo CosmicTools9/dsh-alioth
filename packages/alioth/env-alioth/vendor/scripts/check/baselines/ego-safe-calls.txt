@@ -1,0 +1,10 @@
+# ego 调用形态门禁基线（scripts/check/check-ego-safe-calls.ts；只拦新增）
+#
+# 格式：`relpath`（豁免两条规则）或 `relpath#<preamble|bare-call>`（仅豁免该规则）
+#
+# 2026-09-29 清零：原唯一条目（`scripts/e2e/avic-caasec-pipeline.js#preamble`）已由
+# **结构性判据**取代 —— 该文件是 `ego-browser nodejs` 的 **stdin 体**（heredoc 主体，文件内
+# 物理上无法 import），其前置块由宿主 `scripts/e2e/avic-caasec-pipeline.sh` 运行期经
+# `bun scripts/ego-safe-eval.ts --emit-preamble` 拼接注入。门禁现按**宿主事实**判定
+# （`hostProvidesPreamble`：同名 `.sh` 同时含 `--emit-preamble` 与本文件名 ⇒ preamble 规则不适用），
+# 故无需登记豁免；`bare-call` 规则对该文件照常生效（实测裸调 0 处）。

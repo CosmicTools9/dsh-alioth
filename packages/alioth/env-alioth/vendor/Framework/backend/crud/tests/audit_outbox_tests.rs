@@ -4,11 +4,12 @@
 //! 每个用例结束清理自身产生的 outbox / data_change_logs 行。
 
 use chrono::Utc;
+use common::sql_dispatch::{DynamicSql, Ident, SqlLiteral, SqlPart};
 use common::testing::connect_test_db;
 use crud::audit_outbox::{
     enqueue, lag_stats, replay, AuditAction, AuditScope, OutboxEvent, OutboxWorker, ReplayFilter,
 };
-use sqlx::{AssertSqlSafe, PgPool};
+use sqlx::PgPool;
 
 fn test_table() -> String {
     format!(
@@ -18,16 +19,18 @@ fn test_table() -> String {
 }
 
 async fn cleanup(pool: &PgPool, table: &str) {
-    sqlx::query("DELETE FROM isahl_audit.audit_outbox WHERE table_name = $1")
-        .bind(table)
-        .execute(pool)
-        .await
-        .expect("cleanup outbox");
-    sqlx::query("DELETE FROM isahl_audit.data_change_logs WHERE table_name = $1")
-        .bind(table)
-        .execute(pool)
-        .await
-        .expect("cleanup change logs");
+    ::common::testing::cleanup_exec!(
+        pool,
+        "DELETE FROM isahl_audit.audit_outbox WHERE table_name = $1",
+        table
+    )
+    .expect("cleanup outbox");
+    ::common::testing::cleanup_exec!(
+        pool,
+        "DELETE FROM isahl_audit.data_change_logs WHERE table_name = $1",
+        table
+    )
+    .expect("cleanup change logs");
 }
 
 /// 等待 outbox→data_change_logs 转写落库（有界轮询）。
@@ -288,10 +291,17 @@ async fn worker_degrades_and_marks_poison_dead() {
     let constraint = format!("tmp_reject_poison_{}", suffix);
 
     // 临时约束：relay 写 poison_table 必失败（NOT VALID 仅约束新写入）
-    sqlx::query(AssertSqlSafe(format!(
-        "ALTER TABLE isahl_audit.data_change_logs ADD CONSTRAINT {} CHECK (table_name != '{}') NOT VALID",
-        constraint, poison_table
-    ).as_str()))
+    sqlx::query(
+        DynamicSql::build(
+            "ALTER TABLE isahl_audit.data_change_logs ADD CONSTRAINT {} CHECK (table_name != {}) NOT VALID",
+            &[
+                SqlPart::Ident(Ident::parse(&constraint).expect("约束名合法")),
+                SqlPart::Literal(SqlLiteral::parse(&poison_table).expect("表名字面量合法")),
+            ],
+        )
+        .expect("装配 DDL")
+        .sql_safe(),
+    )
     .execute(&pool)
     .await
     .expect("add reject constraint");
@@ -388,16 +398,17 @@ async fn worker_degrades_and_marks_poison_dead() {
     }
     .await;
 
-    sqlx::query(AssertSqlSafe(
-        format!(
-            "ALTER TABLE isahl_audit.data_change_logs DROP CONSTRAINT IF EXISTS {}",
-            constraint
-        )
-        .as_str(),
-    ))
-    .execute(&pool)
-    .await
-    .expect("drop reject constraint");
+    let drop_sql = DynamicSql::build(
+        "ALTER TABLE isahl_audit.data_change_logs DROP CONSTRAINT IF EXISTS {}",
+        &[SqlPart::Ident(
+            Ident::parse(&constraint).expect("constraint name"),
+        )],
+    )
+    .expect("assemble drop constraint sql");
+    sqlx::query(drop_sql.sql_safe())
+        .execute(&pool)
+        .await
+        .expect("drop reject constraint");
 
     result
 }

@@ -113,7 +113,7 @@ async fn cleanup(pool: &PgPool) {
         "DELETE FROM isahl_auth.auth_user_emails WHERE email LIKE 'anx-%@test.local'",
         "DELETE FROM isahl_auth.auth_users WHERE username LIKE 'anx_%'",
     ] {
-        let _ = sqlx::query(sql).execute(pool).await;
+        let _ = ::common::testing::cleanup_exec!(pool, sql);
     }
 }
 

@@ -11,15 +11,20 @@ license.workspace = true
 serde = { workspace = true }
 serde_json = { workspace = true }
 chrono = { workspace = true }
-thiserror = { workspace = true }
 log = { workspace = true }
 tokio = { workspace = true }
 futures-util = { workspace = true }
 sqlx = { workspace = true }
 async-trait = { workspace = true }
 regex = { workspace = true }
-sqlparser = "0.63"
+sqlparser = { workspace = true }
 
 approval = { path = "../approval" }
 llm = { path = "../llm" }
 common = { path = "../common" }
+crud = { path = "../crud" }
+exchange-ontology = { path = "../exchange-ontology", features = ["embedded"] }
+
+# 继承平台根 [workspace.lints.cargo]（cargo 1.100 目录 manifest 裁决，见根 Cargo.toml）。
+[lints]
+workspace = true

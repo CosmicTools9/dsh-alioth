@@ -16,15 +16,7 @@ use framework_schedule::ScheduleRepository;
 use sqlx::PgPool;
 
 async fn test_pool() -> PgPool {
-    let url = std::env::var("DATABASE_URL")
-        .unwrap_or_else(|_| "postgres://isahl@localhost:5432/aliothstudio_test".to_string());
-    let pool = PgPool::connect(&url).await.expect("connect test db");
-    let db: String = sqlx::query_scalar("SELECT current_database()")
-        .fetch_one(&pool)
-        .await
-        .expect("current_database");
-    assert!(db.contains("_test"), "REFUSED: non-test db {db}");
-    pool
+    common::testing::connect_test_db().await
 }
 
 fn test_code(prefix: &str) -> String {
@@ -42,17 +34,19 @@ async fn cleanup_plan(pool: &PgPool, plan_id: i64) {
             .fetch_optional(pool)
             .await
             .expect("segm id");
-    sqlx::query(r#"DELETE FROM isahl."zc_id_plan-personal" WHERE id = $1"#)
-        .bind(plan_id)
-        .execute(pool)
-        .await
-        .expect("cleanup plan");
+    ::common::testing::cleanup_exec!(
+        pool,
+        r#"DELETE FROM isahl."zc_id_plan-personal" WHERE id = $1"#,
+        plan_id
+    )
+    .expect("cleanup plan");
     if let Some(Some(segm_id)) = segm {
-        sqlx::query(r#"DELETE FROM isahl."zc_id_segm-date" WHERE id = $1"#)
-            .bind(segm_id)
-            .execute(pool)
-            .await
-            .ok();
+        ::common::testing::cleanup_exec!(
+            pool,
+            r#"DELETE FROM isahl."zc_id_segm-date" WHERE id = $1"#,
+            segm_id
+        )
+        .ok();
     }
 }
 

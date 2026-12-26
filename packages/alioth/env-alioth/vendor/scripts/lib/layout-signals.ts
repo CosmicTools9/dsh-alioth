@@ -67,9 +67,33 @@ export const VSTACK_DELTA_THRESHOLD = 3;
 /** 真实重叠的窄屏劣化阈值（实测：干净页 Δ=0，异常页 Δ≥3） */
 export const OVERLAP_DELTA_THRESHOLD = 1;
 
-/** 评分参数（与 visual-verify.ts 的三信号模型对齐） */
-export const SCORE_BASE = 90;
+/**
+ * 评分参数（与 visual-verify.ts 的 v2 模型对齐）。
+ *
+ * 100 制：**无机械瑕疵 = 100**，全部扣项都是「可点名的缺陷」。——基数 90 + 只扣项的历史形态
+ * 使分数上界不可达（2026-10-27 实测 615 份报告中 607 份恒为 90），任何高于 90 的门禁线都会
+ * 变成结构性假红，故 v2 一并改基数与门禁线（change raise-visual-pass-line-to-98）。
+ */
+export const SCORE_BASE = 100;
 export const SCORE_MIN = 60;
+
+/**
+ * 评分模型版本：**基数/扣项/权重**任何一项变更时 MUST 递增。
+ *
+ * 低于当前版本的报告，其 `overall_score` 与本门禁线不可比 ⇒ 判据侧用报告内既有机械测量
+ * （`viewport_metrics` + `scoring_inputs`）按当前模型**重算**后再判定（`effectiveScore`）。
+ * 与 `LAYOUT_PROBE_VERSION` 的区别：探针版本管「测量灵敏度变了」，本常量管「聚合公式变了」；
+ * 前者不符必须重跑采集，后者只需重算。
+ */
+export const SCORING_VERSION = 2;
+
+/**
+ * 视觉评分门禁线（**单一来源**：生成器 verdict、判据门禁、文档同引此常量）。
+ *
+ * 98 = 至多 2 分机械瑕疵、且无窄屏劣化、无运行期硬错误（例：2 例竖排 = 98 通过；
+ * 3 例 = 97 不通过；1 档窄屏劣化 = 97 不通过）。
+ */
+export const VISUAL_PASS_SCORE = 98;
 
 /** 布局判据/探针版本。**探针语义变更（阈值、裁剪感知、字段集）时 MUST 递增**：
  * 报告记录的版本与该值不一致 ⇒ `check-visual-verify` 判 FAIL（提示重跑并重算基线），
@@ -78,9 +102,25 @@ export const SCORE_MIN = 60;
 export const LAYOUT_PROBE_VERSION = 1;
 export const HARD_ERROR_DEDUCTION = 5;
 export const HARD_ERROR_CAP = 6;
-/** 每个命中窄屏劣化的视口扣分与封顶 */
-export const NARROW_DEDUCTION = 5;
+/** 每个命中窄屏劣化的视口扣分与封顶（v2：5 → 3，使 98 线的边界由「2 例轻微瑕疵」而非单档劣化决定） */
+export const NARROW_DEDUCTION = 3;
 export const NARROW_CAP = 4;
+
+/**
+ * 绝对布局信号扣项（v2 新增）。
+ *
+ * 历史形态只把这些信号写进**维度分**（Typography 按 vstack、Layout 按 overlap）⇒ 总分 90 PASS
+ * 而维度被扣，两套判据口径不一致。v2 把它们同时计入总分：98 线因此能区分 99（1 例竖排）
+ * 与 97（3 例竖排）。
+ */
+export const VSTACK_DEDUCTION = 1;
+export const VSTACK_CAP = 6;
+export const OVERLAP_DEDUCTION = 2;
+export const OVERLAP_CAP = 6;
+export const CLIPPED_DEDUCTION = 1;
+export const CLIPPED_CAP = 6;
+export const H_OVERFLOW_DEDUCTION = 2;
+export const H_OVERFLOW_CAP = 6;
 
 /**
  * 页面内布局探针：一次求值返回 `ViewportSignals`。
@@ -250,20 +290,58 @@ export function narrowViolations(
   return out;
 }
 
-/** 总分：三信号模型 + 窄屏劣化扣项 */
+/** 绝对布局信号极值（无就绪档 ⇒ 全 0） */
+export interface LayoutSignalMax {
+  vstack: number;
+  realOverlap: number;
+  clipped: number;
+  hOverflow: number;
+}
+
+/** 从三档度量取各信号的极值（总分与维度分共用同一取法） */
+export function maxSignals(metrics: ViewportMetrics[]): LayoutSignalMax {
+  const ready = metrics.filter((m) => m.ready);
+  const max = (
+    k: "vstack" | "realOverlap" | "clipped" | "hOverflow",
+  ): number =>
+    ready.length === 0 ? 0 : Math.max(...ready.map((m) => m.signals[k] ?? 0));
+  return {
+    vstack: max("vstack"),
+    realOverlap: max("realOverlap"),
+    clipped: max("clipped"),
+    hOverflow: max("hOverflow"),
+  };
+}
+
+/**
+ * 总分（模型 v2）：`100 − 硬错误 − 窄屏劣化 − 绝对布局信号`，下限 60。
+ *
+ * 四项都是「可点名的机械缺陷」，故无瑕页恒为 100；门禁线 `VISUAL_PASS_SCORE`（98）因此
+ * 表达「至多 2 分轻微瑕疵」而不依赖基数 90 的不可达上界。
+ */
 export function scoreFrom(input: {
   hardErrors: number;
   violations: number;
+  /** 绝对布局信号极值；缺省（人工/旧调用方）按 0 计，等价于「未测到瑕疵」 */
+  signals?: LayoutSignalMax | null;
 }): number {
   const hard =
     HARD_ERROR_DEDUCTION * Math.min(input.hardErrors, HARD_ERROR_CAP);
   const narrow = NARROW_DEDUCTION * Math.min(input.violations, NARROW_CAP);
-  return Math.max(SCORE_MIN, SCORE_BASE - hard - narrow);
+  const s = input.signals ?? null;
+  const layout = s
+    ? VSTACK_DEDUCTION * Math.min(s.vstack, VSTACK_CAP) +
+      OVERLAP_DEDUCTION * Math.min(s.realOverlap, OVERLAP_CAP) +
+      CLIPPED_DEDUCTION * Math.min(s.clipped, CLIPPED_CAP) +
+      H_OVERFLOW_DEDUCTION * Math.min(s.hOverflow, H_OVERFLOW_CAP)
+    : 0;
+  return Math.max(SCORE_MIN, SCORE_BASE - hard - narrow - layout);
 }
 
 /**
  * 六维分：仅保留有机械信号支撑的维度；无信号者置 `null`（"未测量"），
- * 不再用固定 `Math.min(score, 85)` 编造。
+ * 不再用固定 `Math.min(score, 85)` 编造。扣项与 `scoreFrom` 同源（v2），
+ * 避免「总分 PASS 而维度被扣」的口径分裂。
  */
 export function dimensionsFrom(
   metrics: ViewportMetrics[],
@@ -281,20 +359,95 @@ export function dimensionsFrom(
       "Content",
     ].map((name) => ({ name, score: null }));
   }
-  const maxOverlap = Math.max(...ready.map((m) => m.signals.realOverlap));
-  const maxVstack = Math.max(...ready.map((m) => m.signals.vstack));
+  const sig = maxSignals(metrics);
   const dim = (name: string, penalty: number): DimensionScore => ({
     name,
     score: Math.max(SCORE_MIN, SCORE_BASE - penalty),
   });
   return [
-    dim("Layout", 5 * Math.min(maxOverlap, 4)),
-    dim("Typography", 5 * Math.min(maxVstack, 4)),
+    dim(
+      "Layout",
+      OVERLAP_DEDUCTION * Math.min(sig.realOverlap, OVERLAP_CAP) +
+        CLIPPED_DEDUCTION * Math.min(sig.clipped, CLIPPED_CAP) +
+        H_OVERFLOW_DEDUCTION * Math.min(sig.hOverflow, H_OVERFLOW_CAP),
+    ),
+    dim("Typography", VSTACK_DEDUCTION * Math.min(sig.vstack, VSTACK_CAP)),
     { name: "Color", score: null },
-    dim("Responsive", 10 * Math.min(violations.length, 4)),
+    dim(
+      "Responsive",
+      NARROW_DEDUCTION * Math.min(violations.length, NARROW_CAP),
+    ),
     { name: "Interactive", score: null },
     { name: "Content", score: null },
   ];
+}
+
+/** 报告面评分结论（判据用） */
+export interface EffectiveScore {
+  /** 判定用分数（当前模型）；无可判定分数时为 null */
+  score: number | null;
+  /** 报告自记的 `overall_score`（可能来自旧模型） */
+  stored: number | null;
+  /** 是否为跨模型重算 */
+  rederived: boolean;
+  /** 口径标签（门禁输出用；如 `v2` / `重算 v2` / `legacy`） */
+  basis: string;
+  /** 重算的维度分（旧模型报告）；null = 用报告自记的维度 */
+  dimensions: DimensionScore[] | null;
+}
+
+const numOf = (v: unknown): number =>
+  typeof v === "number" && Number.isFinite(v) ? v : 0;
+
+/**
+ * 判定用分数：**机械口径**（`evaluation_method === 'smoke-test'`）报告在模型落后时按当前模型
+ * 从其已有测量重算；人工（`manual`）/降级（`code-level`）口径一律用自记分。
+ *
+ * 为什么必须按口径分流：`manual` 报告的分数是人给的判断（`visual-verify report --score N`），
+ * 其数值（如 92 / 95）落在旧机械模型产不出的格点上——机械重算会把「人工判定不完美」洗成
+ * 满分 100，并让该页从存量基线里消失（假通过 + 假清零）。
+ *
+ * 为什么（机械口径）重算而不是判红：换聚合公式不改变测量本身，判红会让数百份存量报告全量假红，
+ * 而重跑浏览器采集（600+ × ~85s）既不产生新证据也会与在途产物竞争。生成器与判据共用
+ * `scoreFrom`/`dimensionsFrom`/`narrowViolations` 同一实现。
+ */
+export function effectiveScore(
+  report: Record<string, unknown>,
+): EffectiveScore {
+  const stored =
+    typeof report.overall_score === "number" ? report.overall_score : null;
+  const version = numOf(report.scoring_version);
+  const method =
+    typeof report.evaluation_method === "string"
+      ? report.evaluation_method
+      : "unknown";
+  const metrics = Array.isArray(report.viewport_metrics)
+    ? (report.viewport_metrics as ViewportMetrics[])
+    : null;
+  const basis = version > 0 ? `v${version}` : "legacy";
+  const rederivable =
+    version < SCORING_VERSION &&
+    method === "smoke-test" &&
+    metrics !== null &&
+    metrics.length > 0;
+  if (!rederivable) {
+    return { score: stored, stored, rederived: false, basis, dimensions: null };
+  }
+  const si = (report.scoring_inputs ?? {}) as Record<string, unknown>;
+  const violations = narrowViolations(metrics);
+  const score = scoreFrom({
+    hardErrors: numOf(si.hard_errors) + numOf(si.babel_errors),
+    violations: violations.length,
+    signals: maxSignals(metrics),
+  });
+  return {
+    score,
+    stored,
+    rederived: true,
+    basis: `重算 v${SCORING_VERSION}`,
+    // 维度分也随模型变（扣项权重与基数都变了）⇒ 一并重算，避免「总分重算、维度留旧口径」
+    dimensions: dimensionsFrom(metrics, violations),
+  };
 }
 
 /** 维度最低分：跳过 `null`（未测量）——与 check-visual-verify.ts 既有语义一致 */

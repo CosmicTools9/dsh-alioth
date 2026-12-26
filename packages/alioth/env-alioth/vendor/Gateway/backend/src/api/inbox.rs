@@ -53,25 +53,31 @@ pub async fn reply_message(
         None => return HttpResponse::Unauthorized().json(InboxActionResponse::fail("未认证用户")),
     };
 
-    // 读取原消息的 title 和发件人作为 recipients
-    let row: Option<(String, i64)> = sqlx::query_as(
-        "SELECT notice, created_by_id FROM isahl.zc_id_message WHERE id = $1 AND deleted_at IS NULL",
+    // 读取原消息的 title 与发送方联系方式（fk_sender-addr = 消息层身份空间）
+    let row: Option<(String, Option<i64>)> = sqlx::query_as(
+        r#"SELECT notice, "fk_sender-addr" FROM isahl.zc_id_message WHERE id = $1 AND deleted_at IS NULL"#,
     )
     .bind(parent_id)
     .fetch_optional(pool.get_ref())
     .await
     .unwrap_or(None);
 
-    let (title, original_sender_id) = match row {
-        Some((t, s)) => (t, s),
+    let (title, original_sender_info_id) = match row {
+        Some((t, Some(sender_info_id))) => (t, sender_info_id),
+        // 迁移前消息无发送方联系方式：MUST NOT 用 created_by_id 冒充（身份空间不同）
+        Some((_, None)) => {
+            return HttpResponse::BadRequest().json(InboxActionResponse::fail(
+                "原消息缺少发送方联系方式（fk_sender-addr），无法确定回复收件人",
+            ))
+        }
         None => return HttpResponse::BadRequest().json(InboxActionResponse::fail("原消息不存在")),
     };
 
-    // reply 使用原消息的发件人作为唯一收件人
+    // 收件人 = 联系方式 id（与 `fk_sender-addr` 同一身份空间）；原消息直接提供
     let send_req = SendMessageRequest {
         title,
         content: body.content.clone(),
-        recipient_ids: vec![original_sender_id],
+        recipient_ids: vec![original_sender_info_id],
         previous_id: Some(parent_id),
     };
 
@@ -131,10 +137,37 @@ pub async fn delete_message(
     }
 }
 
+/// GET /api/messages/outbox?limit=50 — 我发出的消息
+///
+/// 发送方身份 = 当前账号首选联系方式（`fk_sender-addr`），未绑定时返回空列表。
+pub async fn list_outbox(
+    req: HttpRequest,
+    pool: web::Data<sqlx::PgPool>,
+    query: web::Query<OutboxQuery>,
+) -> HttpResponse {
+    let user_id = match req
+        .extensions()
+        .get::<common::context::RequestContext>()
+        .map(|ctx| ctx.user_id)
+    {
+        Some(id) => id,
+        None => return HttpResponse::Unauthorized().json(InboxActionResponse::fail("未认证用户")),
+    };
+
+    let limit = query.limit.unwrap_or(50);
+    HttpResponse::Ok().json(InboxService::list_outbox(pool.get_ref(), user_id, limit).await)
+}
+
+#[derive(Deserialize)]
+pub struct OutboxQuery {
+    limit: Option<i64>,
+}
+
 pub fn configure_routes(cfg: &mut web::ServiceConfig) {
     cfg.service(
         web::scope("/messages")
             .route("", web::post().to(send_message))
+            .route("/outbox", web::get().to(list_outbox))
             .route("/{id}/reply", web::post().to(reply_message))
             .route("/{id}/read", web::patch().to(mark_message_read))
             .route("/{id}", web::delete().to(delete_message)),

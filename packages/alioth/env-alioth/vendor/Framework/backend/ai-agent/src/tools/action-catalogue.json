@@ -1,0 +1,185 @@
+{
+  "version": 1,
+  "note": "业务动作目录唯一真相源（change externalize-action-dispatch）。Rust 侧 action_catalogue.rs 经 include_str! 编译期消费本文件并运行期解析——不存在第二份目录面（无生成物、无手工常量表，漂移结构性不可能）。只读分析（NGAC dry-run / explain-paths）MUST NOT 入目录：它们经 ActionHandler::analyze 独立可达，以免与可执行动作共用 execute_action 枚举/确认级面。executor.kind: local=平台本地执行体（fn 键冻结面）；trigger_crud=通用实体推进执行体（目标实体驱动，ns 复用零 Rust）。ngac.derives_from: 动作 NGAC 判定面的派生源（内层 PEP，非注册行）。A2UI surface 动作（catalog v1 execute_action 的 action_id）直接复用本目录既有 id，不是新命名空间；surface 侧仅做形状/上限校验，授权仍由本目录 + execute-action 端点判定。visibility: surface execute_action 的生成期按用户过滤判据（authenticated / admin / target_rows），只决定「发给当前用户」而非授权——执行期 PEP 仍是唯一权威。",
+  "actions": [
+    {
+      "id": "status_transition",
+      "description": "推进实体状态（通用 UPDATE + 触发器 NGAC 域门禁）",
+      "target": "entity_record",
+      "requires_targets": true,
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "table": {
+            "type": "string",
+            "description": "目标表名（须落在 agent allowed_schemas 内）"
+          },
+          "status": { "type": "string", "description": "目标状态值" },
+          "column": {
+            "type": "string",
+            "description": "状态列名（默认 status）"
+          }
+        },
+        "required": ["table", "status"]
+      },
+      "visibility": { "kind": "target_rows", "resource_type_param": "table", "action": "update" },
+      "confirmation": "Explicit",
+      "expose_to_llm": true,
+      "executor": { "kind": "trigger_crud" },
+      "ngac": {
+        "derives_from": "target_entity",
+        "note": "trigger_crud UPDATE 经触发器 NGAC 域门禁按目标实体表判定"
+      }
+    },
+    {
+      "id": "batch_approve",
+      "description": "批量审批 / 驳回（approvals 服务层）",
+      "target": "approval",
+      "requires_targets": true,
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "action": {
+            "type": "string",
+            "enum": ["approve", "reject"],
+            "description": "审批动作（默认 approve）"
+          },
+          "opinion": { "type": "string", "description": "可选审批意见" }
+        }
+      },
+      "visibility": { "kind": "target_rows", "resource_type": "approval_instances", "action": "approve", "action_param": "action", "allowed_actions": ["approve", "reject"] },
+      "confirmation": "Explicit",
+      "expose_to_llm": true,
+      "executor": { "kind": "local", "fn": "batch_approve" },
+      "ngac": {
+        "derives_from": "target_entity",
+        "note": "审批目标行（zc_id_deta-opinion 域）经 approvals 服务层内层判定"
+      }
+    },
+    {
+      "id": "generate_document",
+      "description": "生成单据草稿（assistant 消息落库）",
+      "target": "document",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "draft_text": {
+            "type": "string",
+            "description": "草稿正文（或 content）"
+          },
+          "content": {
+            "type": "string",
+            "description": "草稿正文（draft_text 的别名）"
+          },
+          "doc_type": {
+            "type": "string",
+            "description": "单据类型标签（默认 document）"
+          }
+        },
+        "required": ["draft_text"]
+      },
+      "visibility": { "kind": "authenticated" },
+      "confirmation": "None",
+      "expose_to_llm": true,
+      "executor": { "kind": "local", "fn": "generate_document" },
+      "ngac": {
+        "derives_from": "executor_module",
+        "note": "assistant 消息落库（会话自有面，无资源行判定）"
+      }
+    },
+    {
+      "id": "send_notification",
+      "description": "发送系统通知（system_push 落库服务）",
+      "target": "notification",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "title": { "type": "string", "description": "通知标题" },
+          "content": { "type": "string", "description": "通知正文" },
+          "user_id": {
+            "type": "integer",
+            "description": "接收人（缺省用 target_ids[0] 或当前用户）"
+          }
+        },
+        "required": ["title", "content"]
+      },
+      "visibility": { "kind": "authenticated" },
+      "confirmation": "Preview",
+      "expose_to_llm": true,
+      "executor": { "kind": "local", "fn": "send_notification" },
+      "ngac": {
+        "derives_from": "executor_module",
+        "note": "system_push 落库服务自有面"
+      }
+    },
+    {
+      "id": "ngac_org_policy_apply",
+      "description": "NGAC 权限规范写入（SSO org-policy 服务层，admin 门控）",
+      "target": "ngac_policy",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "operations": {
+            "type": "array",
+            "description": "规范操作清单（upsert_class/patch_class/create_rule/…）"
+          }
+        },
+        "required": ["operations"]
+      },
+      "visibility": { "kind": "admin" },
+      "confirmation": "Explicit",
+      "expose_to_llm": false,
+      "executor": { "kind": "local", "fn": "ngac_org_policy_apply" },
+      "ngac": {
+        "derives_from": "executor_module",
+        "note": "org_policy_action 模块内 admin 门控 + SSO 服务层判定"
+      }
+    },
+    {
+      "id": "ngac_strategy_apply",
+      "description": "NGAC 策略操作（association/prohibition/UA 指派，admin 门控）",
+      "target": "ngac_strategy",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "operations": {
+            "type": "array",
+            "description": "策略操作清单（association/prohibition/UA 指派）"
+          }
+        },
+        "required": ["operations"]
+      },
+      "visibility": { "kind": "admin" },
+      "confirmation": "Explicit",
+      "expose_to_llm": false,
+      "executor": { "kind": "local", "fn": "ngac_strategy_apply" },
+      "ngac": {
+        "derives_from": "executor_module",
+        "note": "strategy_action 模块内 admin 门控 + SSO PIP/管理面判定"
+      }
+    },
+    {
+      "id": "system_config_apply",
+      "description": "系统设置变更（凭证加密 + system_config.* 审计，admin 门控）",
+      "target": "system_config",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "operations": {
+            "type": "array",
+            "description": "逐项配置变更（每项 op ∈ create_config/update_config/delete_config）"
+          }
+        },
+        "required": ["operations"]
+      },
+      "visibility": { "kind": "admin" },
+      "confirmation": "Explicit",
+      "expose_to_llm": false,
+      "executor": { "kind": "local", "fn": "system_config_apply" },
+      "ngac": {
+        "derives_from": "executor_module",
+        "note": "system_config_action 模块内 admin 门控 + system_config.* 审计"
+      }
+    }
+  ]
+}

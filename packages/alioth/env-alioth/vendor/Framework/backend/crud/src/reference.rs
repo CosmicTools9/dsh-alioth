@@ -22,6 +22,7 @@
 //! - Forward 关系也使用子查询（而非 LEFT JOIN），保持统一代码路径
 
 use crate::entity::{AliothDbEntity, SensitiveColumn};
+use common::sql_dispatch::{DynamicSql, SqlFragment, SqlPart, StaticSql};
 
 // ═══════════════════════════════════════════════════════════════════════════════
 // 类型定义
@@ -132,6 +133,12 @@ pub struct RenderedRef {
 fn quote_ident(s: &str) -> String {
     format!(r#""{}""#, s)
 }
+
+/// `_refs` 字段的规范承载形态（refs-rawvalue-passthrough）：零树透传——
+/// 解码持有 PG jsonb 文本字节（不建 `serde_json::Value` 中间树），序列化原样回发。
+/// 应用侧内存依据：refs_bench 2026-10-26——树占解码分配 93.6%（1726→106 allocs/页）。
+/// 仅适用于 FromRow 实体的 SQL 解码面；进程内组装的 `_refs` DTO 用 `Value`。
+pub type RefsJson = sqlx::types::Json<Box<serde_json::value::RawValue>>;
 
 /// 「桥接行与目标行均未软删」谓词——Junction / OrderedJunction 聚合专用。
 ///
@@ -435,7 +442,15 @@ impl ReferenceJoin {
 /// , jsonb_strip_nulls(jsonb_build_object('left', (subq), 'right', (subq))) AS _refs
 /// ```
 pub fn build_refs_select_suffix<E: HasReferenceJoins>() -> String {
-    let joins = E::reference_joins();
+    build_refs_select_suffix_for(&E::reference_joins())
+}
+
+/// **非实体行**（聚合 / 单据 / 自定义查询）复用引用设施：由声明渲染 `_refs` SELECT 列。
+///
+/// 与实体路径（`build_refs_select_suffix::<E>`）**同源**——包装（`jsonb_strip_nulls(jsonb_build_object(…))`）
+/// 与子查询渲染均只有这一处实现，故自定义行的 `_refs` 形态与列表读径 / `/refs` 完全一致。
+/// 主行 MUST 以 `e` 为别名（`ReferenceJoin::render` 的 `local_fk` / `source_key` 按该别名解析）。
+pub fn build_refs_select_suffix_for(joins: &[ReferenceJoin]) -> String {
     if joins.is_empty() {
         // 无引用声明的实体也输出空 `_refs` JSONB 列，保证实体 `_refs` 字段可解码、
         // /refs 路由行为与有引用实体一致。
@@ -462,12 +477,16 @@ pub async fn fetch_refs_json<E: HasReferenceJoins>(
 ) -> Result<Option<serde_json::Value>, sqlx::Error> {
     let suffix = build_refs_select_suffix::<E>();
     let expr = suffix.strip_prefix(", ").unwrap_or(&suffix);
-    let sql = format!(
+    // 运行期来源：`build_refs_select_suffix` 设施产物（引用元数据派生，非用户输入）；SELECT 列位不可绑定
+    let sql = DynamicSql::build(
         "SELECT {} FROM {} e WHERE e.id = $1 AND e.deleted_at IS NULL",
-        expr,
-        E::table_name()
-    );
-    let row: Option<(serde_json::Value,)> = sqlx::query_as(sqlx::AssertSqlSafe(sql.as_str()))
+        &[
+            SqlPart::Fragment(SqlFragment::runtime(expr)),
+            SqlPart::Static(StaticSql::new(E::table_name())),
+        ],
+    )
+    .map_err(|e| sqlx::Error::Protocol(e.to_string()))?;
+    let row: Option<(serde_json::Value,)> = sqlx::query_as(sql.sql_safe())
         .bind(id)
         .fetch_optional(pool)
         .await?;
@@ -483,8 +502,10 @@ pub async fn fetch_refs_json<E: HasReferenceJoins>(
 /// - 授权 `None`（未启用列控/无 PDP）→ 全量 SENSITIVE_COLUMNS（与历史行为一致）
 ///
 /// 值形态（对齐 DTO 标量契约，见 common::scalar）：
-/// - `scalar_table` 非空（如 `zc_id_scal-price`）→ `(SELECT jsonb_build_object('value', p.mark::text::numeric, 'unit', u.notice)
+/// - `scalar_table` 非空（如 `zc_id_scal-price`）→ `(SELECT jsonb_build_object('value', p.mark::text, 'unit', u.notice)
 ///   FROM <scalar_table> p LEFT JOIN zc_id_unit u ON u.id = p.sk_unit WHERE p.id = e.<column>)`
+///   `value` 取 `mark::text` 精确文本（JSON string），避免 jsonb numeric 经 serde_json f64
+///   解码产生 ULP 尾差（大额/高精度金额失真）
 /// - `scalar_table` 为 None → 物理列裸值
 ///
 /// `column_prefix`：SELECT 查询传 `"e."`（配合 `FROM ... AS e`）；
@@ -515,7 +536,7 @@ pub fn build_sensitive_suffix<E: AliothDbEntity>(
             let key = format!("'{}'", sc.dto);
             match sc.scalar_table {
                 Some(table) => format!(
-                    "{}, (SELECT jsonb_build_object('value', p.mark::text::numeric, 'unit', u.notice) \
+                    "{}, (SELECT jsonb_build_object('value', p.mark::text, 'unit', u.notice) \
                      FROM isahl.\"{}\" p LEFT JOIN isahl.zc_id_unit u ON u.id = p.sk_unit \
                      WHERE p.id = {}{})",
                     key, table, column_prefix, sc.column
@@ -629,11 +650,50 @@ mod sensitive_suffix_tests {
 
     #[test]
     fn scalar_value_shape_matches_dto() {
-        // 标量解析产物是 { value: numeric, unit: text }——对齐 DTO ScalarPriceValue 语义
+        // 标量解析产物是 { value: string, unit: text }——对齐 DTO ScalarPriceValue 语义；
+        // value 用 mark::text 精确文本，避免 numeric→f64 解码尾差
         let suffix =
             build_sensitive_suffix::<FakeSensitiveEntity>(Some(&["price".to_string()]), "e.");
+        assert!(suffix.contains("jsonb_build_object('value', p.mark::text, 'unit', u.notice)"));
         assert!(
-            suffix.contains("jsonb_build_object('value', p.mark::text::numeric, 'unit', u.notice)")
+            !suffix.contains("::numeric"),
+            "value 不应经 numeric 转换（会引入 f64 尾差）"
         );
+    }
+}
+
+#[cfg(test)]
+mod refs_suffix_for_tests {
+    use super::*;
+
+    /// 非实体行（聚合/单据/自定义查询）复用引用设施：声明 → `_refs` 表达式，
+    /// 与实体路径同源包装（`jsonb_strip_nulls(jsonb_build_object(…)) AS _refs`）。
+    #[test]
+    fn ad_hoc_forward_join_renders_framework_wrapper() {
+        const JOINS: &[ReferenceJoin] = &[ReferenceJoin {
+            name: "product",
+            card: Card::ToOne,
+            kind: JoinKind::Forward {
+                local_fk: "ref_left",
+                target_key: "id",
+            },
+            target_table: r#"isahl."zc_id_prod-traffic""#,
+            display_fields: &["notice", "code"],
+        }];
+        let suffix = build_refs_select_suffix_for(JOINS);
+        assert!(
+            suffix.starts_with(", jsonb_strip_nulls(jsonb_build_object("),
+            "{suffix}"
+        );
+        assert!(suffix.ends_with(") AS _refs"), "{suffix}");
+        assert!(suffix.contains("'product', (SELECT jsonb_build_object('notice', t0.\"notice\", 'code', t0.\"code\")"), "{suffix}");
+        // 主行别名 `e` + 声明的 local_fk（自定义行 MUST 以 e 为主行别名）
+        assert!(suffix.contains(r#"t0."id" = e."ref_left""#), "{suffix}");
+    }
+
+    /// 空声明 ⇒ 与实体路径同形的空 `_refs` 列（可解码，非 NULL）。
+    #[test]
+    fn empty_declaration_yields_empty_refs_object() {
+        assert_eq!(build_refs_select_suffix_for(&[]), ", '{}'::jsonb AS _refs");
     }
 }

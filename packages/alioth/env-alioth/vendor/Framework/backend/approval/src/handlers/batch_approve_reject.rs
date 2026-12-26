@@ -76,9 +76,9 @@ async fn process_batch(
         }
 
         let outcome = if approve {
-            approve_inner(pool, bus, instance_id, user_id, opinion).await
+            approve_inner(pool, bus, instance_id, user_id, opinion, &[]).await
         } else {
-            reject_inner(pool, bus, instance_id, user_id, opinion).await
+            reject_inner(pool, bus, instance_id, user_id, opinion, &[]).await
         };
         match outcome {
             Ok(_) => result.processed += 1,

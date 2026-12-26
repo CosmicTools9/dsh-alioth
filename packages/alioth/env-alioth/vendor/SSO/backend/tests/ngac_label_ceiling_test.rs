@@ -47,9 +47,7 @@ async fn cleanup(pool: &PgPool) {
         "DELETE FROM isahl_auth.org_policy_label WHERE code LIKE 'zzlcsso%'",
         "DELETE FROM isahl_auth.auth_users WHERE username LIKE 'zzlcsso%'",
     ] {
-        sqlx::query(sql)
-            .execute(pool)
-            .await
+        ::common::testing::cleanup_exec!(pool, sql)
             .unwrap_or_else(|e| panic!("cleanup {sql}: {e}"));
     }
 }
@@ -151,17 +149,30 @@ async fn grant_read(pool: &PgPool, pc: i64, ua: i64, oa: i64) {
 /// 一次关联携带多个动作（`ngac_association` 对 `(fk_user_attribute, fk_object_attribute,
 /// fk_policy_class)` 唯一 ⇒ 同一 UA/OA 只能有一行，动作 MUST 走 `ak_access_rights` 数组）。
 async fn grant_rights(pool: &PgPool, pc: i64, ua: i64, oa: i64, rights: &[&str]) {
-    let ids: Vec<i64> =
-        sqlx::query_scalar("SELECT id FROM isahl_auth.ngac_access_right WHERE o_name = ANY($1)")
-            .bind(rights)
-            .fetch_all(pool)
+    // 列级权（`read:{col}`）为动态语义、不进静态种子——缺失时幂等自建（与 common 版测试同源
+    // `INSERT ... ngac_access_right ... RETURNING id`）。逐 right 保序解析（关联数组与 rights 同序），
+    // 取代旧「AR 必须已播种」断言（种子只含基础动作，`read:price` 这类列权此前靠运气存在）。
+    let mut ids: Vec<i64> = Vec::with_capacity(rights.len());
+    for right in rights {
+        let id: i64 = match sqlx::query_scalar::<_, i64>(
+            "SELECT id FROM isahl_auth.ngac_access_right WHERE o_name = $1 LIMIT 1",
+        )
+        .bind(*right)
+        .fetch_optional(pool)
+        .await
+        .expect("AR lookup")
+        {
+            Some(id) => id,
+            None => sqlx::query_scalar(
+                "INSERT INTO isahl_auth.ngac_access_right (o_name) VALUES ($1) RETURNING id",
+            )
+            .bind(*right)
+            .fetch_one(pool)
             .await
-            .expect("AR lookup");
-    assert_eq!(
-        ids.len(),
-        rights.len(),
-        "all ARs must be seeded: {rights:?}"
-    );
+            .expect("insert AR"),
+        };
+        ids.push(id);
+    }
     sqlx::query(
         "INSERT INTO isahl_auth.ngac_association \
             (fk_user_attribute, fk_object_attribute, ak_access_rights, fk_policy_class, created_at, updated_at) \
@@ -474,9 +485,7 @@ async fn cleanup_e2e(pool: &PgPool) {
         "DELETE FROM isahl_auth.org_policy_label WHERE code LIKE 'zzlc2_%'",
         "DELETE FROM isahl_auth.auth_users WHERE username LIKE 'zzlc2_%'",
     ] {
-        sqlx::query(sql)
-            .execute(pool)
-            .await
+        ::common::testing::cleanup_exec!(pool, sql)
             .unwrap_or_else(|e| panic!("cleanup_e2e {sql}: {e}"));
     }
 }

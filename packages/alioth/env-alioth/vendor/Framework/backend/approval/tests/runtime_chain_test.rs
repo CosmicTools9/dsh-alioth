@@ -443,7 +443,7 @@ async fn reaching_end_materializes_conclusion_statement() {
     setup_test_schema(&pool).await.unwrap();
     test_user(&pool).await;
     ensure_role_member(&pool, "default", USER_ID).await.unwrap();
-    common::grant_user_access(&pool, USER_ID, "approval-instances", &["approve"])
+    common::grant_user_access(&pool, USER_ID, "approval_instances", &["approve"])
         .await
         .unwrap();
     let (scope_id, entity_id) = seed_task_commission(&pool).await;

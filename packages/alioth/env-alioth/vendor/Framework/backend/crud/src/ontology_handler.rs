@@ -21,9 +21,10 @@
 
 use actix_web::{web, HttpRequest, HttpResponse};
 use common::context::extract_user_id;
+use common::sql_dispatch::{DynamicSql, Ident, SqlPart};
 use common::{AliothError, ApiResponse};
 use serde::{Deserialize, Serialize};
-use sqlx::{AssertSqlSafe, PgPool};
+use sqlx::PgPool;
 
 use crate::schema_repository::{AliothLeaf, SchemaRepository};
 
@@ -54,15 +55,13 @@ where
     F: Fn(&str) -> (Option<i64>, Option<i64>, Option<i64>) + Send + Sync + 'static + Clone,
 {
     let lookup = web::Data::new(binding_lookup);
-    cfg.app_data(lookup)
-        .app_data(web::Data::new(PaginationParams::default()))
-        .service(
-            web::scope(base)
-                .route("/leaf/{table}", web::get().to(list_leaf))
-                .route("/leaf/{table}/{id}", web::get().to(get_leaf))
-                .route("/leaf/{table}", web::post().to(create_leaf::<F>))
-                .route("/leaf/{table}/{id}", web::delete().to(delete_leaf)),
-        );
+    cfg.app_data(lookup).service(
+        web::scope(base)
+            .route("/leaf/{table}", web::get().to(list_leaf))
+            .route("/leaf/{table}/{id}", web::get().to(get_leaf))
+            .route("/leaf/{table}", web::post().to(create_leaf::<F>))
+            .route("/leaf/{table}/{id}", web::delete().to(delete_leaf)),
+    );
 }
 
 /// 只读引用路由变体：`ontology_routes` 的全部路由 + `GET /reference/{table}` /
@@ -91,7 +90,6 @@ pub fn ontology_routes_with_reference<F>(
 {
     let lookup = web::Data::new(binding_lookup);
     cfg.app_data(lookup)
-        .app_data(web::Data::new(PaginationParams::default()))
         .app_data(web::Data::new(reference_allowlist))
         .service(
             web::scope(base)
@@ -177,23 +175,8 @@ async fn get_reference(
     }
 }
 
-#[derive(Debug, Deserialize, Default, Clone)]
-pub struct PaginationParams {
-    #[serde(default = "default_page")]
-    #[serde(with = "common::serde_zuid")]
-    pub page: i64,
-    #[serde(default = "default_page_size")]
-    #[serde(with = "common::serde_zuid")]
-    pub page_size: i64,
-}
-
-fn default_page() -> i64 {
-    1
-}
-
-fn default_page_size() -> i64 {
-    20
-}
+/// 列表查询参数 = 框架 [`common::ListQuery`] 单源（分页/过滤/排序统一形状）
+pub type PaginationParams = common::ListQuery;
 
 async fn list_leaf(
     path: web::Path<String>,
@@ -274,11 +257,15 @@ async fn delete_leaf(
     if !dispatcher.is_leaf_table(&table).await? {
         return Err(AliothError::BadRequest(format!("{} is not a leaf", table)));
     }
-    let sql = format!(
-        r#"UPDATE isahl."{}" SET deleted_at = NOW(), deleted_by_id = 1 WHERE id = $1 AND deleted_at IS NULL"#,
-        table
-    );
-    let rows = sqlx::query(AssertSqlSafe(sql.as_str()))
+    // 运行期表名（leaf 表标识符，经 `Ident` 校验 + PG 引号化唯一实现）——非用户输入。
+    let sql = DynamicSql::build(
+        r#"UPDATE isahl.{} SET deleted_at = NOW(), deleted_by_id = 1 WHERE id = $1 AND deleted_at IS NULL"#,
+        &[SqlPart::Ident(
+            Ident::parse(&table).map_err(|e| AliothError::BadRequest(e.to_string()))?,
+        )],
+    )
+    .map_err(|e| AliothError::Internal(e.to_string()))?;
+    let rows = sqlx::query(sql.sql_safe())
         .bind(id)
         .execute(pool.get_ref())
         .await

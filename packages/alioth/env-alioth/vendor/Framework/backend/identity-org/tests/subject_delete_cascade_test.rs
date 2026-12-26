@@ -166,81 +166,91 @@ struct Fixture {
 impl Fixture {
     /// 尾部硬删自清理（顺序：标签 → 关联行 → 自动岗位 → 桥 → 链 → 储元 → 主体）
     async fn cleanup(&self, pool: &PgPool) {
-        sqlx::query(
+        ::common::testing::cleanup_exec!(
+            pool,
             r#"DELETE FROM isahl."zc_id_relation-post_view_r_tags" WHERE ref_left = ANY($1)"#,
+            &self.pair_ids
         )
-        .bind(&self.pair_ids)
-        .execute(pool)
-        .await
         .expect("cleanup tags");
-        sqlx::query(r#"DELETE FROM isahl."zc_id_subj-post_rr_view" WHERE ref_right = $1"#)
-            .bind(self.subject_id)
-            .execute(pool)
-            .await
-            .expect("cleanup view pairs");
-        sqlx::query(
-            r#"DELETE FROM isahl."zc_id_subj-position" WHERE code = 'POST-AUTO-' || $1::text"#,
+        ::common::testing::cleanup_exec!(
+            pool,
+            r#"DELETE FROM isahl."zc_id_subj-post_rr_view" WHERE ref_right = $1"#,
+            self.subject_id
         )
-        .bind(self.subject_id)
-        .execute(pool)
-        .await
+        .expect("cleanup view pairs");
+        ::common::testing::cleanup_exec!(
+            pool,
+            r#"DELETE FROM isahl."zc_id_subj-position" WHERE code = 'POST-AUTO-' || $1::text"#,
+            self.subject_id
+        )
         .expect("cleanup auto position");
-        sqlx::query(r#"DELETE FROM isahl."zc_id_entity_rr_identity" WHERE ref_left = $1"#)
-            .bind(self.subject_id)
-            .execute(pool)
-            .await
-            .expect("cleanup identity bridges");
-        sqlx::query(r#"DELETE FROM isahl.zc_id_identity WHERE id = $1"#)
-            .bind(self.identity_id)
-            .execute(pool)
-            .await
-            .expect("cleanup identity");
-        sqlx::query(r#"DELETE FROM isahl."zc_id_entity_rr_contacts" WHERE ref_left = $1"#)
-            .bind(self.subject_id)
-            .execute(pool)
-            .await
-            .expect("cleanup contact bridges");
+        ::common::testing::cleanup_exec!(
+            pool,
+            r#"DELETE FROM isahl."zc_id_entity_rr_identity" WHERE ref_left = $1"#,
+            self.subject_id
+        )
+        .expect("cleanup identity bridges");
+        ::common::testing::cleanup_exec!(
+            pool,
+            r#"DELETE FROM isahl.zc_id_identity WHERE id = $1"#,
+            self.identity_id
+        )
+        .expect("cleanup identity");
+        ::common::testing::cleanup_exec!(
+            pool,
+            r#"DELETE FROM isahl."zc_id_entity_rr_contacts" WHERE ref_left = $1"#,
+            self.subject_id
+        )
+        .expect("cleanup contact bridges");
         // 值叶表随父表 DELETE 一并清理（PG 继承）
-        sqlx::query(r#"DELETE FROM isahl."zc_id_contact_infos" WHERE id = ANY($1)"#)
-            .bind(&self.info_ids)
-            .execute(pool)
-            .await
-            .expect("cleanup contact infos");
-        sqlx::query(r#"DELETE FROM isahl.zc_id_contacts_rr_infos WHERE ref_left = $1"#)
-            .bind(self.contact_id)
-            .execute(pool)
-            .await
-            .expect("cleanup rr_infos");
-        sqlx::query(r#"DELETE FROM isahl.zc_id_contacts WHERE id = $1"#)
-            .bind(self.contact_id)
-            .execute(pool)
-            .await
-            .expect("cleanup contacts");
-        sqlx::query(r#"DELETE FROM isahl.zc_id_subjects_rr_account WHERE ref_left = $1"#)
-            .bind(self.subject_id)
-            .execute(pool)
-            .await
-            .expect("cleanup rr_account");
-        sqlx::query(r#"DELETE FROM isahl."zc_id_stor-acc-cash" WHERE id = $1"#)
-            .bind(self.cash_id)
-            .execute(pool)
-            .await
-            .expect("cleanup cash account");
-        sqlx::query(r#"DELETE FROM isahl.zc_id_subjects_rr_place WHERE ref_left = $1"#)
-            .bind(self.subject_id)
-            .execute(pool)
-            .await
-            .expect("cleanup rr_place");
-        sqlx::query(r#"DELETE FROM isahl."zc_id_stor-plc-asset" WHERE id = $1"#)
-            .bind(self.place_id)
-            .execute(pool)
-            .await
-            .expect("cleanup asset place");
-        sqlx::query(r#"DELETE FROM isahl."zc_id_orga-non-banking-legal" WHERE id = $1"#)
-            .bind(self.subject_id)
-            .execute(pool)
-            .await
-            .expect("cleanup subject");
+        ::common::testing::cleanup_exec!(
+            pool,
+            r#"DELETE FROM isahl."zc_id_contact_infos" WHERE id = ANY($1)"#,
+            &self.info_ids
+        )
+        .expect("cleanup contact infos");
+        ::common::testing::cleanup_exec!(
+            pool,
+            r#"DELETE FROM isahl.zc_id_contacts_rr_infos WHERE ref_left = $1"#,
+            self.contact_id
+        )
+        .expect("cleanup rr_infos");
+        ::common::testing::cleanup_exec!(
+            pool,
+            r#"DELETE FROM isahl.zc_id_contacts WHERE id = $1"#,
+            self.contact_id
+        )
+        .expect("cleanup contacts");
+        ::common::testing::cleanup_exec!(
+            pool,
+            r#"DELETE FROM isahl.zc_id_subjects_rr_account WHERE ref_left = $1"#,
+            self.subject_id
+        )
+        .expect("cleanup rr_account");
+        ::common::testing::cleanup_exec!(
+            pool,
+            r#"DELETE FROM isahl."zc_id_stor-acc-cash" WHERE id = $1"#,
+            self.cash_id
+        )
+        .expect("cleanup cash account");
+        ::common::testing::cleanup_exec!(
+            pool,
+            r#"DELETE FROM isahl.zc_id_subjects_rr_place WHERE ref_left = $1"#,
+            self.subject_id
+        )
+        .expect("cleanup rr_place");
+        ::common::testing::cleanup_exec!(
+            pool,
+            r#"DELETE FROM isahl."zc_id_stor-plc-asset" WHERE id = $1"#,
+            self.place_id
+        )
+        .expect("cleanup asset place");
+        ::common::testing::cleanup_exec!(
+            pool,
+            r#"DELETE FROM isahl."zc_id_orga-non-banking-legal" WHERE id = $1"#,
+            self.subject_id
+        )
+        .expect("cleanup subject");
     }
 }
 
@@ -518,7 +528,7 @@ async fn delete_subject_keeps_shared_contact_chain() {
     sqlx::query(
         r#"INSERT INTO isahl."zc_id_entity_rr_contacts"
            (id, code, notice, ref_left, ref_right, created_by_id)
-           VALUES (isahl.gen_next_uid(251), $1, $2, $3, $4, 1)"#,
+           VALUES (isahl.gen_next_uid(307), $1, $2, $3, $4, 1)"#,
     )
     .bind(format!("REL-CT-{other_id}"))
     .bind(format!("{other_notice} 联系方式"))
@@ -571,21 +581,24 @@ async fn delete_subject_keeps_shared_contact_chain() {
 impl Fixture {
     /// 共享场景自清理（联系人链未被级联，须显式清理）
     async fn cleanup_shared(&self, pool: &PgPool) {
-        sqlx::query(r#"DELETE FROM isahl."zc_id_contact_infos" WHERE id = ANY($1)"#)
-            .bind(&self.info_ids)
-            .execute(pool)
-            .await
-            .expect("cleanup shared infos");
-        sqlx::query(r#"DELETE FROM isahl.zc_id_contacts_rr_infos WHERE ref_left = $1"#)
-            .bind(self.contact_id)
-            .execute(pool)
-            .await
-            .expect("cleanup shared rr_infos");
-        sqlx::query(r#"DELETE FROM isahl.zc_id_contacts WHERE id = $1"#)
-            .bind(self.contact_id)
-            .execute(pool)
-            .await
-            .expect("cleanup shared contacts");
+        ::common::testing::cleanup_exec!(
+            pool,
+            r#"DELETE FROM isahl."zc_id_contact_infos" WHERE id = ANY($1)"#,
+            &self.info_ids
+        )
+        .expect("cleanup shared infos");
+        ::common::testing::cleanup_exec!(
+            pool,
+            r#"DELETE FROM isahl.zc_id_contacts_rr_infos WHERE ref_left = $1"#,
+            self.contact_id
+        )
+        .expect("cleanup shared rr_infos");
+        ::common::testing::cleanup_exec!(
+            pool,
+            r#"DELETE FROM isahl.zc_id_contacts WHERE id = $1"#,
+            self.contact_id
+        )
+        .expect("cleanup shared contacts");
         self.cleanup(pool).await;
     }
 }

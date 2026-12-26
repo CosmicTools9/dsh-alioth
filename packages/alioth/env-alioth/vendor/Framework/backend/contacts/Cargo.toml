@@ -13,3 +13,7 @@ ontology-binding = { path = "../ontology-binding" }
 
 [dev-dependencies]
 tokio = { workspace = true, features = ["rt", "macros"] }
+
+# 继承平台根 [workspace.lints.cargo]（cargo 1.100 目录 manifest 裁决，见根 Cargo.toml）。
+[lints]
+workspace = true

@@ -1,0 +1,51 @@
+{
+  "$schema": "assembly-template",
+  "id": "approval-tracking",
+  "name": "审批流跟踪组",
+  "description": "待办队列 + 审批流转 + 轨迹审计的三块组合（审批域通用模式）：首屏为可过滤队列，第二块为选中单据的审批动作与意见，第三块为只读流转轨迹；队列选中态经 shared 上下文驱动后两块。",
+  "blockAssembly": {
+    "mode": "multi-block",
+    "shell": "ModuleLayout",
+    "blocks": [
+      {
+        "id": "<capability:queue-list>",
+        "label": "待办队列",
+        "group": "work",
+        "order": 0,
+        "brief": "按状态/类型/期限过滤的队列列表，行选中驱动审批与轨迹（槽位能力：实体列表 + 筛选 + 选中联动）"
+      },
+      {
+        "id": "<capability:approval-flow>",
+        "label": "审批流转",
+        "group": "work",
+        "order": 1,
+        "brief": "对选中单据执行通过/驳回/转办并落意见（槽位能力：动作面板 + 表单 + Service 写径）"
+      },
+      {
+        "id": "<capability:audit-trail>",
+        "label": "流转轨迹",
+        "group": "trace",
+        "order": 2,
+        "brief": "只读时间线：每步审批人/动作/意见/时间戳（槽位能力：时间线 + 只读明细）"
+      }
+    ],
+    "navigation": {
+      "collapseBehavior": "width",
+      "defaultBlock": "<capability:queue-list>",
+      "groups": [
+        { "id": "work", "label": "作业", "icon": "listChecks" },
+        { "id": "trace", "label": "追溯", "icon": "history" }
+      ]
+    },
+    "serviceBindings": {
+      "<capability:queue-list>": { "services": ["<队列/单据服务>"] },
+      "<capability:approval-flow>": { "services": ["<审批动作服务>"] },
+      "<capability:audit-trail>": { "services": ["<轨迹/审计服务>"] }
+    },
+    "stateContract": {
+      "shared": ["globalQuery", "userContext", "selectedTicketId"],
+      "isolated": ["search", "filter", "page"]
+    }
+  },
+  "presetHints": "queue-list 常见 presets：compact（仅关键列）/ full（含期限与风险标记）；引用时在 blocks[].preset 选择并钉 blockVersion，审批面升级时 consumerStatus 即显示待跟进消费者。"
+}

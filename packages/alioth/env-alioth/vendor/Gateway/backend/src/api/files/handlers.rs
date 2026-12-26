@@ -60,14 +60,8 @@ fn extract_namespace(req: &HttpRequest) -> Result<String, AliothError> {
                 .find_map(|kv| kv.strip_prefix("namespace=").map(String::from))
         })
         .ok_or_else(|| AliothError::BadRequest("缺少 X-Namespace header".into()))?;
-    let valid = !raw.is_empty()
-        && raw
-            .chars()
-            .next()
-            .map(|c| c.is_ascii_uppercase())
-            .unwrap_or(false)
-        && raw.chars().all(|c| c.is_ascii_alphanumeric() || c == '-');
-    if !valid {
+    // ns 名判据唯一实现 = common::ns_name（2026-10-11 双线收敛；空串同样非法）
+    if !common::ns_name::is_valid_ns_name(&raw) {
         return Err(AliothError::BadRequest(format!(
             "X-Namespace 格式非法（须 ^[A-Z][a-zA-Z0-9-]*$）: {raw}"
         )));

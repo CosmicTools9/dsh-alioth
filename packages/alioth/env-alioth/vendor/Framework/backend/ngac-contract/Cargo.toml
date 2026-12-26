@@ -16,3 +16,9 @@ reqwest = { workspace = true }
 thiserror = { workspace = true }
 tokio = { workspace = true }
 common = { path = "../common" }
+# 判决执行参数语义单源（add-ngac-decision-params）：纯函数 crate（无 IO 依赖，无环）
+ngac-decision = { path = "../ngac-decision" }
+
+# 继承平台根 [workspace.lints.cargo]（cargo 1.100 目录 manifest 裁决，见根 Cargo.toml）。
+[lints]
+workspace = true

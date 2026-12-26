@@ -19,30 +19,44 @@ async fn open_test_pool() -> Option<PgPool> {
         eprintln!("skipped: DATABASE_URL 未设置");
         return None;
     }
-    Some(connect_test_db().await)
+    let pool = connect_test_db().await;
+    common::ngac_org::register_ownership_tables([(
+        RT.to_string(),
+        "zc_id_subj-position".to_string(),
+    )]);
+    Some(pool)
 }
 
 async fn cleanup(pool: &PgPool) {
-    let _ = sqlx::query(
+    // 先删引用 auth_users 的 position/OA，再删 UA/用户（否则 FK 拦截被 `let _` 吞掉，
+    // 残留夹具导致重跑唯一键冲突）。
+    let _ = ::common::testing::cleanup_exec!(
+        pool,
+        "DELETE FROM isahl_auth.ngac_association WHERE fk_object_attribute IN \
+         (SELECT id FROM isahl_auth.ngac_object_attribute WHERE o_name LIKE 'zz-cg-pdp%')"
+    );
+    let _ = ::common::testing::cleanup_exec!(
+        pool,
+        "DELETE FROM isahl_auth.ngac_object_attribute WHERE o_name LIKE 'zz-cg-pdp%'"
+    );
+    let _ = ::common::testing::cleanup_exec!(
+        pool,
+        "DELETE FROM isahl.\"zc_id_subj-position\" WHERE notice LIKE 'zz-cg-pdp%'"
+    );
+    let _ = ::common::testing::cleanup_exec!(
+        pool,
         "DELETE FROM isahl_auth.ngac_user_rr_attribute WHERE fk_user_attribute IN \
-         (SELECT id FROM isahl_auth.ngac_user_attribute WHERE o_name LIKE 'zz-cg-pdp%')",
-    )
-    .execute(pool)
-    .await;
-    let _ =
-        sqlx::query("DELETE FROM isahl_auth.ngac_object_attribute WHERE o_name LIKE 'zz-cg-pdp%'")
-            .execute(pool)
-            .await;
-    let _ =
-        sqlx::query("DELETE FROM isahl_auth.ngac_user_attribute WHERE o_name LIKE 'zz-cg-pdp%'")
-            .execute(pool)
-            .await;
-    let _ = sqlx::query("DELETE FROM isahl_auth.auth_users WHERE username LIKE 'zz-cg-pdp%'")
-        .execute(pool)
-        .await;
-    let _ = sqlx::query("DELETE FROM isahl.\"zc_id_subj-position\" WHERE notice LIKE 'zz-cg-pdp%'")
-        .execute(pool)
-        .await;
+         (SELECT id FROM isahl_auth.ngac_user_attribute WHERE o_name LIKE 'zz-cg-pdp%')"
+    );
+    let _ = ::common::testing::cleanup_exec!(
+        pool,
+        "DELETE FROM isahl_auth.ngac_user_attribute WHERE o_name LIKE 'zz-cg-pdp%'"
+    );
+    let _ = ::common::testing::cleanup_exec!(pool, "DELETE FROM isahl_audit.audit_logs WHERE user_id IN (SELECT id FROM isahl_auth.auth_users WHERE username LIKE 'zz-cg-pdp%')");
+    let _ = ::common::testing::cleanup_exec!(
+        pool,
+        "DELETE FROM isahl_auth.auth_users WHERE username LIKE 'zz-cg-pdp%'"
+    );
 }
 
 async fn make_user(pool: &PgPool, name: &str) -> i64 {
@@ -195,22 +209,49 @@ async fn creator_derived_grant_visible_in_pdp_list_paths() {
     .await
     .expect("revive creator rr");
     assert!(
-        ngac_host::creator_derived_permits(&pool, judge, row_id, "read")
+        ngac_host::creator_derived_permits(&pool, judge, RT, row_id, "read", None)
             .await
             .expect("scalar read"),
-        "共享谓词 read 命中"
+        "共享谓词经注册表解析 read 命中"
     );
     assert!(
-        !ngac_host::creator_derived_permits(&pool, judge, row_id, "approve")
+        !ngac_host::creator_derived_permits(&pool, judge, RT, row_id, "approve", None)
             .await
             .expect("scalar approve"),
         "approve 不在创建者集（审核权与创建权分离）"
     );
     assert!(
-        !ngac_host::creator_derived_permits(&pool, other, row_id, "read")
+        !ngac_host::creator_derived_permits(&pool, other, RT, row_id, "read", None)
             .await
             .expect("scalar other"),
         "无共享 UA ⇒ 谓词不命中"
+    );
+    // 表收窄同判（narrow-ngac-ownership-hot-path）：显式所属物理表同命中；错误表名 fail-closed。
+    assert!(
+        ngac_host::creator_derived_permits(
+            &pool,
+            judge,
+            RT,
+            row_id,
+            "read",
+            Some("zc_id_subj-position")
+        )
+        .await
+        .expect("scalar read scoped"),
+        "表收窄形态命中"
+    );
+    assert!(
+        !ngac_host::creator_derived_permits(
+            &pool,
+            judge,
+            RT,
+            row_id,
+            "read",
+            Some("zc_id_process")
+        )
+        .await
+        .expect("scalar read wrong table"),
+        "错误表名 ⇒ 不命中（fail-closed）"
     );
 
     cleanup(&pool).await;

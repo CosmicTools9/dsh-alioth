@@ -78,13 +78,17 @@ cases:
 
   # Alioth 命名空间回归（openspec: add-appagent-ns-alioth-e2e-verification）——
   # 证据来源 = mock LLM 驱动的全链产物（脚本 scripts/e2e/appagent-ns-alioth-dialog.ts，
-  # 产物落 Pre-Proc/Alioth/Apps/alioth-envcfg/）。mock 链路不含 extension-verify.json 与
+  # 产物落 Pre-Proc/Alioth/Apps/e2e-sandbox-env-config/）。目标 App = **专用沙箱**
+  # （改绑见 openspec change `rebind-ns-alioth-e2e-sandbox-app`），不得与已注册/已退役 App 重名。
+  # mock 链路不含 extension-verify.json 与
   # e2e-report.json（需 Gateway 部署链 / e2e 脚本，不在本 case 范围）→ 该两维不声明，
   # 维度按**实际可得证据**配置（closure_audit / eval_report_rules / artifacts）。
-  - id: alioth-envcfg
+  # 基线：沙箱尚未有一次可用产物 ⇒ `baseline.json` 无本 case 键（gate 记「未纳入基线」warning，
+  # 下次真实运行后再 `--write-baseline` 建立，不得凭推断填值）。
+  - id: alioth-e2e-sandbox
     namespace: Alioth
-    app: alioth-envcfg
-    goal: 以 mock LLM 驱动的 AppAgent 全链构建：环境变量配置管理应用（本体分析 → 区块/模块骨架 → 本体转移 → 组装 → 校验 → 闭环审计）
+    app: e2e-sandbox-env-config
+    goal: 以 mock LLM 驱动的 AppAgent 全链构建：E2E 沙箱（环境变量配置管理）应用（本体分析 → 区块/模块骨架 → 本体转移 → 组装 → 校验 → 闭环审计）
     weight: 0.05
     rubric_weight: 0.0
     dimensions: { closure_audit: 0.35, eval_report_rules: 0.3, artifacts: 0.2, runtime: 0.1, visual: 0.05 }

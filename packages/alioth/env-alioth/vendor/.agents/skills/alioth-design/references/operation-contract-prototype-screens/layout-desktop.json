@@ -1,0 +1,15 @@
+{
+  "viewport": "desktop",
+  "w": 1440,
+  "h": 900,
+  "ready": true,
+  "vw": 1440,
+  "vstack": 0,
+  "realOverlap": 0,
+  "hOverflow": 0,
+  "clipped": 0,
+  "samples": {
+    "vstack": [],
+    "overlap": []
+  }
+}

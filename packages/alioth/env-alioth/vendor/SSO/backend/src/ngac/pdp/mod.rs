@@ -6,6 +6,7 @@ use crate::ngac::pip::PostgresPip;
 
 mod audit;
 mod decide;
+mod evaluate;
 mod impact;
 mod list;
 mod matrix;
@@ -13,6 +14,7 @@ mod review;
 
 pub(crate) use audit::audit_decision;
 pub(crate) use decide::decide_access;
+pub(crate) use decide::resolve_table;
 pub use decide::{
     check_access, check_access_batch, ngac_decide, ngac_decide_explain, ngac_decide_explain_self,
     ExplainNode, ExplainResponse, ExplainStep, SelfExplainRequest,
@@ -198,7 +200,7 @@ impl Default for Pdp {
 /// （tighten-pdp-decision-surface：HTTP 探针端点零消费者后删除）。
 pub fn configure_routes(cfg: &mut web::ServiceConfig) {
     // tighten-pdp-decision-surface B：服务决策端点统一收编 /pdp 子 scope
-    // （check/batch/list/columns/decide——全部 Bearer-only + 主体一致性）；
+    // （check/batch/list/columns/decide/evaluate——全部 Bearer-only + 主体一致性）；
     // /decide/explain（admin 面）与本人族留在 scope 根。
     cfg.service(
         web::scope("/pdp")
@@ -206,7 +208,8 @@ pub fn configure_routes(cfg: &mut web::ServiceConfig) {
             .route("/check/batch", web::post().to(check_access_batch))
             .route("/list", web::post().to(list_resource_access))
             .route("/columns", web::post().to(list_column_access))
-            .route("/decide", web::post().to(ngac_decide)),
+            .route("/decide", web::post().to(ngac_decide))
+            .route("/evaluate", web::post().to(evaluate::evaluate)),
     )
     .route("/decide/explain", web::post().to(ngac_decide_explain))
     // 本人作用域（add-ngac-self-access-review D1）：SSO handler 内强制 JWT，
@@ -370,15 +373,7 @@ mod tests {
     // ========================================================================
 
     async fn test_pool() -> sqlx::PgPool {
-        let url = std::env::var("DATABASE_URL")
-            .or_else(|_| std::env::var("SSO_TEST_DATABASE_URL"))
-            .unwrap_or_else(|_| {
-                let user = std::env::var("USER").unwrap_or_else(|_| "postgres".to_string());
-                format!("postgres://{}@localhost:5432/aliothstudio_test", user)
-            });
-        sqlx::PgPool::connect(&url)
-            .await
-            .expect("无法连接测试库，请先运行 `bash scripts/db/reset-db.sh --test`")
+        common::testing::connect_test_db().await
     }
 
     async fn cleanup_version_cache_test_data(pool: &sqlx::PgPool) {

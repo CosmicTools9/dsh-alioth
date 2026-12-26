@@ -3,12 +3,16 @@ import { describe, expect, test } from 'bun:test';
 import {
   DESKTOP_VIEWPORT,
   dimensionsFrom,
+  effectiveScore,
   isBaselined,
   LAYOUT_PROBE,
+  maxSignals,
   minDimensionScore,
   narrowViolations,
   parseBaseline,
   scoreFrom,
+  SCORING_VERSION,
+  VISUAL_PASS_SCORE,
   type ViewportMetrics,
 } from './layout-signals';
 
@@ -78,28 +82,102 @@ describe('narrowViolations（窄档劣化判据）', () => {
   });
 });
 
-describe('scoreFrom（三信号 + 窄屏劣化扣项）', () => {
-  test('零硬错误零违规 = 基准分（不再是无条件的 90 天花板）', () => {
-    expect(scoreFrom({ hardErrors: 0, violations: 0 })).toBe(90);
+describe('scoreFrom（模型 v2：100 制，绝对信号进总分）', () => {
+  test('零硬错误零违规零绝对信号 = 满分 100（98 线可达）', () => {
+    expect(scoreFrom({ hardErrors: 0, violations: 0 })).toBe(100);
+    expect(scoreFrom({ hardErrors: 0, violations: 0, signals: maxSignals(GIT_REPO) })).toBe(100);
   });
 
-  test('每违规扣 5，封顶 4 档', () => {
-    expect(scoreFrom({ hardErrors: 0, violations: 1 })).toBe(85);
-    expect(scoreFrom({ hardErrors: 0, violations: 2 })).toBe(80);
-    expect(scoreFrom({ hardErrors: 0, violations: 4 })).toBe(70);
-    expect(scoreFrom({ hardErrors: 0, violations: 9 })).toBe(70);
+  test('98 线边界：2 例竖排 = 98 通过，3 例 = 97 不通过', () => {
+    expect(scoreFrom({ hardErrors: 0, violations: 0, signals: { vstack: 2, realOverlap: 0, clipped: 0, hOverflow: 0 } })).toBe(98);
+    expect(scoreFrom({ hardErrors: 0, violations: 0, signals: { vstack: 3, realOverlap: 0, clipped: 0, hOverflow: 0 } })).toBe(97);
   });
 
-  test('三项叠加且有下限 60', () => {
-    expect(scoreFrom({ hardErrors: 2, violations: 1 })).toBe(75);
-    expect(scoreFrom({ hardErrors: 6, violations: 4 })).toBe(60);
+  test('窄屏劣化每档扣 3（封顶 4 档）；硬错误每项扣 5（封顶 6 项）；下限 60', () => {
+    expect(scoreFrom({ hardErrors: 0, violations: 1 })).toBe(97);
+    expect(scoreFrom({ hardErrors: 0, violations: 4 })).toBe(88);
+    expect(scoreFrom({ hardErrors: 0, violations: 9 })).toBe(88);
+    expect(scoreFrom({ hardErrors: 1, violations: 0 })).toBe(95);
     expect(scoreFrom({ hardErrors: 99, violations: 99 })).toBe(60);
   });
 
-  test('实测两页将跌破 90（即门禁应为 FAIL），干净页保持 90', () => {
-    expect(scoreFrom({ hardErrors: 0, violations: narrowViolations(ISSUES).length })).toBeLessThan(90);
-    expect(scoreFrom({ hardErrors: 0, violations: narrowViolations(TRANSPORT_WZ).length })).toBe(80);
-    expect(scoreFrom({ hardErrors: 0, violations: narrowViolations(GIT_REPO).length })).toBe(90);
+  test('绝对信号：overlap 与 h_overflow 各 2 分/例、clipped 1 分/例，均封顶 6 例', () => {
+    expect(scoreFrom({ hardErrors: 0, violations: 0, signals: { vstack: 0, realOverlap: 1, clipped: 0, hOverflow: 0 } })).toBe(98);
+    expect(scoreFrom({ hardErrors: 0, violations: 0, signals: { vstack: 0, realOverlap: 0, clipped: 0, hOverflow: 1 } })).toBe(98);
+    expect(scoreFrom({ hardErrors: 0, violations: 0, signals: { vstack: 0, realOverlap: 0, clipped: 1, hOverflow: 0 } })).toBe(99);
+    expect(scoreFrom({ hardErrors: 0, violations: 0, signals: { vstack: 0, realOverlap: 9, clipped: 9, hOverflow: 9 } })).toBe(70);
+  });
+
+  test('实测三页：干净页 100，两页实测劣化页低于 98 线', () => {
+    const issues = scoreFrom({
+      hardErrors: 0,
+      violations: narrowViolations(ISSUES).length,
+      signals: maxSignals(ISSUES),
+    });
+    const transport = scoreFrom({
+      hardErrors: 0,
+      violations: narrowViolations(TRANSPORT_WZ).length,
+      signals: maxSignals(TRANSPORT_WZ),
+    });
+    expect(issues).toBe(82);
+    expect(transport).toBe(76);
+    const clean = scoreFrom({ hardErrors: 0, violations: 0, signals: maxSignals(GIT_REPO) });
+    expect(clean).toBe(100);
+    expect([issues, transport].every((s) => s < VISUAL_PASS_SCORE)).toBe(true);
+    expect(clean).toBeGreaterThanOrEqual(VISUAL_PASS_SCORE);
+  });
+});
+
+describe('effectiveScore（跨评分模型重算，按口径分流）', () => {
+  const report = (over: Record<string, unknown>) => ({
+    overall_score: 90,
+    evaluation_method: 'smoke-test',
+    scoring_inputs: { hard_errors: 0, babel_errors: 0, narrow_violations: 0 },
+    viewport_metrics: GIT_REPO,
+    ...over,
+  });
+
+  test('模型一致 ⇒ 用自记分（不重算）', () => {
+    const eff = effectiveScore(report({ scoring_version: SCORING_VERSION }));
+    expect(eff.rederived).toBe(false);
+    expect(eff.score).toBe(90);
+    expect(eff.basis).toBe(`v${SCORING_VERSION}`);
+  });
+
+  test('模型落后且带测量 ⇒ 按当前模型重算（干净页 90 → 100）', () => {
+    const eff = effectiveScore(report({}));
+    expect(eff.rederived).toBe(true);
+    expect(eff.stored).toBe(90);
+    expect(eff.score).toBe(100);
+    expect(eff.basis).toBe(`重算 v${SCORING_VERSION}`);
+  });
+
+  test('人工口径（manual）MUST NOT 重算：人给的 92 保持 92，不被洗成满分', () => {
+    const eff = effectiveScore(report({ evaluation_method: 'manual', overall_score: 92 }));
+    expect(eff.rederived).toBe(false);
+    expect(eff.score).toBe(92);
+    expect(eff.dimensions).toBeNull();
+  });
+
+  test('模型落后且无测量（存量旧报告）⇒ 回退自记分', () => {
+    const eff = effectiveScore(report({ viewport_metrics: null }));
+    expect(eff.rederived).toBe(false);
+    expect(eff.score).toBe(90);
+    expect(eff.basis).toBe('legacy');
+  });
+
+  test('重算消费报告内的硬错误与窄屏劣化（不留口径缺口）', () => {
+    const eff = effectiveScore(
+      report({
+        scoring_inputs: { hard_errors: 1, babel_errors: 0, narrow_violations: 2 },
+        viewport_metrics: TRANSPORT_WZ,
+      }),
+    );
+    expect(scoreFrom({
+      hardErrors: 1,
+      violations: 2,
+      signals: maxSignals(TRANSPORT_WZ),
+    })).toBe(eff.score!);
   });
 });
 
@@ -112,20 +190,24 @@ describe('dimensionsFrom（信号驱动，不编造）', () => {
     expect(byName.Content).toBeNull();
   });
 
-  test('干净页 Responsive = 90；异常页随违规数下降', () => {
+  test('干净页三维 = 100；异常页随信号/违规数下降（与总分同源）', () => {
     const clean = Object.fromEntries(dimensionsFrom(GIT_REPO, []).map((d) => [d.name, d.score]));
-    expect(clean.Responsive).toBe(90);
+    expect(clean.Responsive).toBe(100);
+    expect(clean.Typography).toBe(100);
+    expect(clean.Layout).toBe(100);
     const broken = Object.fromEntries(dimensionsFrom(ISSUES, narrowViolations(ISSUES)).map((d) => [d.name, d.score]));
-    expect(broken.Responsive).toBe(70);
+    expect(broken.Responsive).toBe(94);
+    expect(broken.Typography).toBe(94);
+    expect(broken.Layout).toBe(94);
   });
 
   test('Typography/Layout 反映真实信号计数（有区分度）', () => {
     const clean = Object.fromEntries(dimensionsFrom(GIT_REPO, []).map((d) => [d.name, d.score]));
     const broken = Object.fromEntries(dimensionsFrom(TRANSPORT_WZ, narrowViolations(TRANSPORT_WZ)).map((d) => [d.name, d.score]));
-    expect(clean.Typography).toBe(90);
-    expect(broken.Typography).toBe(70);
-    expect(clean.Layout).toBe(90);
-    expect(broken.Layout).toBe(70);
+    expect(clean.Typography).toBe(100);
+    expect(broken.Typography).toBe(94);
+    expect(clean.Layout).toBe(100);
+    expect(broken.Layout).toBe(88);
   });
 
   test('全部未就绪时六维皆为 null', () => {
@@ -135,7 +217,7 @@ describe('dimensionsFrom（信号驱动，不编造）', () => {
 
   test('minDimensionScore 跳过 null；全 null 时为 Infinity', () => {
     const dims = dimensionsFrom(ISSUES, narrowViolations(ISSUES));
-    expect(minDimensionScore(dims)).toBe(70);
+    expect(minDimensionScore(dims)).toBe(94);
     expect(minDimensionScore(dimensionsFrom(GIT_REPO.map((m) => ({ ...m, ready: false })), []))).toBe(Infinity);
   });
 });

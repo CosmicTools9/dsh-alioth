@@ -224,8 +224,29 @@ JOIN pg_class c ON c.oid = a.attrelid
 JOIN pg_namespace n ON n.oid = c.relnamespace
 WHERE a.attnum > 0 AND NOT a.attisdropped AND c.relkind IN ('r','p') AND n.nspname IN (${list})
 ORDER BY n.nspname, c.relname, a.attnum`;
-  const r = spawnSync('psql', [url, '-tAc', sql], { encoding: 'utf-8', timeout: 60_000 });
-  if (r.status !== 0 || !r.stdout) return null;
+  // `maxBuffer` 显式抬高：全模型（isahl + isahl_meta + isahl_audit）列序实测已 >1 MiB
+  // （2026-10-16 实测 1_061_500 字节）——默认 1 MiB 触发 ENOBUFS，stdout 被截断 ⇒ 列序残缺
+  // （静默误判：位置列判定按残缺序走）。
+  const r = spawnSync('psql', [url, '-tAc', sql], {
+    encoding: 'utf-8',
+    timeout: 60_000,
+    maxBuffer: 256 * 1024 * 1024,
+  });
+  // 失败 MUST 带证据（原实现只回 null ⇒ 调用方只能打印「DB 不可达？」的猜测；2026-10-16 实测
+  // 该猜测把 `strip-test-data` 的中止误导到连接面）：`spawnSync` 的 `error`（ENOBUFS / 超时 / ENOENT）
+  // 与 psql stderr 一并暴露。
+  if (r.error || r.status !== 0 || !r.stdout) {
+    const why = r.error
+      ? `${(r.error as NodeJS.ErrnoException).code ?? 'spawn-error'}：${r.error.message}`
+      : r.status !== 0
+        ? `psql 退出码 ${r.status}`
+        : 'psql 无输出';
+    const tail = String(r.stderr ?? '').trim().slice(0, 400);
+    console.error(
+      `❌ loadColumnOrderFromDb: 列序查询失败（${why}）${tail ? `；psql stderr：${tail}` : ''}`,
+    );
+    return null;
+  }
   const map = new Map<string, string[]>();
   for (const line of r.stdout.split('\n')) {
     if (!line) continue;

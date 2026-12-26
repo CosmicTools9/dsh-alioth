@@ -11,6 +11,14 @@
  * 零 spawn：本 harness 下任何子进程成本实测 ≈38 ms/被扫文件（`Bun.spawnSync` 与
  * `node:child_process::spawnSync` 同病），故普查在进程内完成。
  *
+ * 引用面 MUST 只统计**版本受控内容**（正本 = `openspec/specs/spec-governance` ::
+ * `reachability-scans-version-controlled-content`）：候选文件须属于其所在 git 树的 `git ls-files` 集合。
+ * 此前用裸文件系统遍历 ⇒ 本机未跟踪产物（`scripts/e2e/reports/` 下被 ignore 的报告、
+ * `docs/research/<dir>/DR-*.md` 未跟踪）
+ * 计入引用面，同一份 spec 在两台机器算出不同 `faces`，而 `openspec/INDEX.md` 是提交进仓的生成物
+ * ⇒ 漂移门禁互斥（2026-11-24 实测：IPSA 两 capability 的 governance 面仅由本地被 ignore 的 e2e 报告支撑）。
+ * 非 git 树（导出快照 / 测试夹具）回退为不过滤，MUST NOT 因缺 git 元数据整体判零引用。
+ *
  * 文本匹配取「连字符对齐的连续片段」语义：把每个 token 按 `-` 切成片段，检查**任意连续片段区间**
  * 是否等于某 capability 名（覆盖前缀 / 后缀 / 中段，如 token `check-flow-template` 命中名字
  * `flow-template`）。与 `grep -F` 的差异面 = 名字被非连字符字符紧邻包夹的形态（如
@@ -24,13 +32,16 @@ import {
   mkdtempSync,
   readdirSync,
   readFileSync,
+  realpathSync,
   rmSync,
   statSync,
   writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, isAbsolute, join, relative } from 'node:path';
+import { spawnSync } from 'node:child_process';
 import { EXCLUDE_DIRS, isExcludedDirName } from './gate-kit';
+import { gitSubprocessEnv } from '../../lib/git-env';
 
 export type Face = 'governance' | 'code' | 'sibling';
 
@@ -76,6 +87,71 @@ interface WalkOpts {
   ext: RegExp;
 }
 
+/**
+ * 版本受控判定：真实路径 → 所属 git 树根 → `git ls-files` 成员。
+ *
+ * 为什么先 `realpathSync`：ns 检出的 `scripts` / `.agents` / `.omp` 是指向平台仓的软链，
+ * 直接用软链前缀算相对路径会落到 `../AliothMeta/...`（以 `..` 开头）⇒ 被误判「不在树内」而漏计。
+ *
+ * 为什么用 `ls-files` 而非 `git check-ignore`：后者只覆盖「被忽略」，「未跟踪但未被忽略」的本地工作稿
+ * （`docs/research/<dir>/DR-*.md`）仍会漏网；一次 `ls-files` 同时排除两类。
+ *
+ * 回退：向上找不到 `.git`（导出快照 / 测试夹具）⇒ 不过滤（保持旧行为）。
+ */
+const GIT_TREE_CACHE = new Map<string, string | null>();
+const TRACKED_SET_CACHE = new Map<string, Set<string> | null>();
+
+function gitTreeOf(dir: string): string | null {
+  const cached = GIT_TREE_CACHE.get(dir);
+  if (cached !== undefined) return cached;
+  let cur = dir;
+  let found: string | null = null;
+  for (let i = 0; i < 64; i++) {
+    if (existsSync(join(cur, ".git"))) {
+      found = cur;
+      break;
+    }
+    const up = dirname(cur);
+    if (up === cur) break;
+    cur = up;
+  }
+  GIT_TREE_CACHE.set(dir, found);
+  return found;
+}
+
+/** 属主仓的受控文件集合；**null = 不可判定**（spawn 失败/非 git），调用方 MUST fail-open */
+function trackedFilesOf(tree: string): Set<string> | null {
+  const cached = TRACKED_SET_CACHE.get(tree);
+  if (cached !== undefined) return cached;
+  const out = spawnSync("git", ["-C", tree, "ls-files", "-z"], {
+    encoding: "utf8",
+    maxBuffer: 1 << 28,
+    env: gitSubprocessEnv(),
+  });
+  const set =
+    out.status === 0
+      ? new Set((out.stdout ?? "").split("\0").filter((p) => p !== ""))
+      : null;
+  TRACKED_SET_CACHE.set(tree, set);
+  return set;
+}
+
+function isVersionControlled(abs: string): boolean {
+  let real: string;
+  try {
+    real = realpathSync(abs);
+  } catch {
+    return false;
+  }
+  const tree = gitTreeOf(dirname(real));
+  if (tree === null) return true; // 非 git 树 ⇒ 回退为不过滤
+  const rel = relative(tree, real);
+  if (rel === '' || rel.startsWith('..') || isAbsolute(rel)) return true;
+  const tracked = trackedFilesOf(tree);
+  // 不可判定 ⇒ fail-open（计入）：与「非 git 树」同义，绝不让一次 spawn 失败把整机治理面清零
+  return tracked === null ? true : tracked.has(rel);
+}
+
 /** 递归收集（不跟符号链接——与 `grep -r` 同语义；`Pre-Proc/{ns}` 是 ns 仓挂载符号链接） */
 function walkFiles(root: string, target: string, opts: WalkOpts, out: string[]): void {
   let entries: string[];
@@ -99,6 +175,7 @@ function walkFiles(root: string, target: string, opts: WalkOpts, out: string[]):
       continue;
     }
     if (!st.isFile() || !opts.ext.test(name) || st.size > MAX_TEXT_BYTES) continue;
+    if (!isVersionControlled(abs)) continue;
     out.push(abs.slice(root.length + 1));
   }
 }
@@ -192,7 +269,80 @@ export function selfTest(): number {
       '## REMOVED Requirements\n\n### Requirement: r\n\n**Reason**: 退休；MUST NOT 再引用。\n',
     );
 
+    // 引用面只统计版本受控内容 ⇒ 夹具须是真 git 仓；随后写入的未跟踪文件用作负例。
+    const git = (args: string[]): void => {
+      spawnSync('git', args, { cwd: tmp, encoding: 'utf8' });
+    };
+    git(['init', '-q']);
+    git(['add', '-A']);
+    write('ghost-cap', '# ghost-cap Specification\n\n## Purpose\n\n丁\n\n## Requirements\n\n### Requirement: r\n\n无消费面。\n');
+    writeFileSync(join(tmp, 'scripts/untracked.ts'), 'export const z = "ghost-cap";\n');
+
     const c = liveReachabilityViolations(tmp);
+    cases.push({
+      name: '负例：未跟踪文件 MUST NOT 授予可达性',
+      ok: c.unreachable.includes('ghost-cap') && !c.violations.includes('pending-cap'),
+      detail: `unreachable=${JSON.stringify(c.unreachable)}`,
+    });
+
+    // 非 git 树（导出快照 / 夹具）回退：不过滤，引用照算
+    const plain = mkdtempSync(join(tmpdir(), 'spec-reach-nogit-'));
+    try {
+      mkdirSync(join(plain, 'openspec/specs/plain-cap'), { recursive: true });
+      writeFileSync(
+        join(plain, 'openspec/specs/plain-cap/spec.md'),
+        '# plain-cap Specification\n\n## Purpose\n\n戊\n\n## Requirements\n\n### Requirement: r\n\n由 `scripts/p.ts` 消费。\n',
+      );
+      mkdirSync(join(plain, 'scripts'), { recursive: true });
+      writeFileSync(join(plain, 'scripts/p.ts'), 'export const p = "plain-cap";\n');
+      const pc = census(plain);
+      cases.push({
+        name: '回退：非 git 树照常统计引用面',
+        ok: (pc.reachable.get('plain-cap') ?? []).includes('governance'),
+        detail: `faces=${JSON.stringify(pc.reachable.get('plain-cap') ?? [])}`,
+      });
+    } finally {
+      rmSync(plain, { recursive: true, force: true });
+    }
+
+    // 回归：hook 上下文导出 `GIT_INDEX_FILE`（git 启动 hook 时自带，相对/绝对皆有）不得污染
+    // 属主仓的受控集合判定——否则 `git -C <属主仓> ls-files` 读到调用方索引 ⇒ 属主仓文件全判未跟踪。
+    const envRepo = mkdtempSync(join(tmpdir(), 'spec-reach-env-'));
+    const otherRepo = mkdtempSync(join(tmpdir(), 'spec-reach-other-'));
+    try {
+      mkdirSync(join(envRepo, 'openspec/specs/env-cap'), { recursive: true });
+      writeFileSync(
+        join(envRepo, 'openspec/specs/env-cap/spec.md'),
+        '# env-cap Specification\n\n## Purpose\n\n己\n\n## Requirements\n\n### Requirement: r\n\n由 `scripts/e.ts` 消费。\n',
+      );
+      mkdirSync(join(envRepo, 'scripts'), { recursive: true });
+      writeFileSync(join(envRepo, 'scripts/e.ts'), 'export const e = "env-cap";\n');
+      const g = (dir: string, args: string[]): void => {
+        spawnSync('git', args, { cwd: dir, encoding: 'utf8', env: gitSubprocessEnv() });
+      };
+      g(envRepo, ['init', '-q']);
+      g(envRepo, ['add', '-A']);
+      g(otherRepo, ['init', '-q']);
+      writeFileSync(join(otherRepo, 'x.ts'), 'export const x = 1;\n');
+      g(otherRepo, ['add', '-A']);
+      const prevIdx = process.env.GIT_INDEX_FILE;
+      process.env.GIT_INDEX_FILE = join(otherRepo, '.git/index');
+      try {
+        const ec = census(envRepo);
+        cases.push({
+          name: '回归：GIT_INDEX_FILE 污染不得清空属主仓受控集合',
+          ok: (ec.reachable.get('env-cap') ?? []).includes('governance'),
+          detail: `faces=${JSON.stringify(ec.reachable.get('env-cap') ?? [])}`,
+        });
+      } finally {
+        if (prevIdx === undefined) delete process.env.GIT_INDEX_FILE;
+        else process.env.GIT_INDEX_FILE = prevIdx;
+      }
+    } finally {
+      rmSync(envRepo, { recursive: true, force: true });
+      rmSync(otherRepo, { recursive: true, force: true });
+    }
+
     cases.push({
       name: '正例：可达 cap 不被判违规',
       ok: !c.violations.includes('reachable-cap'),
@@ -259,7 +409,7 @@ export function census(root: string): Census {
         continue;
       }
       if (st.isFile()) {
-        if (TEXT_EXT_RE.test(r)) files.push(r);
+        if (TEXT_EXT_RE.test(r) && isVersionControlled(abs)) files.push(r);
       } else if (st.isDirectory()) walkFiles(root, abs, { ext: TEXT_EXT_RE }, files);
     }
     for (const rel of files) {

@@ -17,6 +17,7 @@ use ai_agent::agents::tool_orchestrator::ActionHandler;
 use ai_agent::tools::ToolContext;
 use alioth_gateway::api::chat_sessions::adapters::db_session::SqlxSessionAdapter;
 use alioth_gateway::api::chat_sessions::adapters::tool_bridge::GatewayActionHandler;
+use alioth_gateway::api::chat_sessions::linked_work;
 use alioth_gateway::api::chat_sessions::ports::SessionStorePort;
 use serde_json::json;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -70,39 +71,43 @@ async fn ensure_audit_user(pool: &sqlx::PgPool, uid: i64) {
 
 /// 清理：审计行 → 站内信 → 会话 → 用户（FK 顺序）
 async fn cleanup(pool: &sqlx::PgPool, audit_uid: i64, owner: i64, session_ids: &[i64]) {
-    sqlx::query(
+    ::common::testing::cleanup_exec!(
+        pool,
         r#"DELETE FROM isahl_audit.audit_events
            WHERE user_id = $1 AND operation = 'chat_ai.action.execute'"#,
+        audit_uid
     )
-    .bind(audit_uid)
-    .execute(pool)
-    .await
     .ok();
-    sqlx::query(r#"DELETE FROM isahl."zc_id_msgs-system" WHERE created_by_id = $1"#)
-        .bind(audit_uid)
-        .execute(pool)
-        .await
-        .ok();
-    sqlx::query(r#"DELETE FROM isahl."zc_id_thre-ai_session" WHERE id = ANY($1)"#)
-        .bind(session_ids)
-        .execute(pool)
-        .await
-        .ok();
-    sqlx::query("DELETE FROM isahl_auth.auth_user_emails WHERE fk_user = $1")
-        .bind(audit_uid)
-        .execute(pool)
-        .await
-        .ok();
-    sqlx::query("DELETE FROM isahl_auth.auth_users WHERE id = $1")
-        .bind(audit_uid)
-        .execute(pool)
-        .await
-        .ok();
-    sqlx::query("DELETE FROM isahl_auth.auth_users WHERE id = $1")
-        .bind(owner)
-        .execute(pool)
-        .await
-        .ok();
+    ::common::testing::cleanup_exec!(
+        pool,
+        r#"DELETE FROM isahl."zc_id_msgs-system" WHERE created_by_id = $1"#,
+        audit_uid
+    )
+    .ok();
+    ::common::testing::cleanup_exec!(
+        pool,
+        r#"DELETE FROM isahl."zc_id_thre-ai_session" WHERE id = ANY($1)"#,
+        session_ids
+    )
+    .ok();
+    ::common::testing::cleanup_exec!(
+        pool,
+        "DELETE FROM isahl_auth.auth_user_emails WHERE fk_user = $1",
+        audit_uid
+    )
+    .ok();
+    ::common::testing::cleanup_exec!(
+        pool,
+        "DELETE FROM isahl_auth.auth_users WHERE id = $1",
+        audit_uid
+    )
+    .ok();
+    ::common::testing::cleanup_exec!(
+        pool,
+        "DELETE FROM isahl_auth.auth_users WHERE id = $1",
+        owner
+    )
+    .ok();
 }
 
 async fn new_session(pool: &sqlx::PgPool, owner: i64) -> i64 {
@@ -131,6 +136,7 @@ async fn handler_execute(
         allowed_schemas: vec![],
         action_handler: None,
         form_contract: None,
+        web_tools: None,
     };
     handler.execute(action_type, &[], &params, &ctx).await
 }
@@ -269,6 +275,21 @@ async fn action_execution_audits_permit_with_metadata() {
     assert_eq!(metadata["action_type"], "send_notification");
     assert_eq!(metadata["target_count"], 0);
     assert_eq!(metadata["confirmed"], false, "工具路径无用户确认通道");
+    // add-chat-linked-work-attribution：目标标识为数组（本例无目标 ⇒ 空数组，
+    // 而非缺键或 null），超界标记与归属引用在无值时 MUST 缺席
+    let ids = metadata["target_ids"].as_array();
+    assert!(
+        ids.is_some_and(|arr| arr.is_empty()),
+        "无目标 ⇒ target_ids 为空数组"
+    );
+    assert!(
+        metadata.get("target_ids_truncated").is_none(),
+        "未超界不写截断标记"
+    );
+    assert!(
+        metadata.get("linked_work").is_none(),
+        "无 durable 引用 ⇒ 缺席而非 null"
+    );
 
     cleanup(&pool, audit_uid, owner, &[sid]).await;
 }
@@ -299,6 +320,60 @@ async fn action_execution_audits_deny_on_failure() {
     assert_eq!(metadata["action_type"], "send_notification");
     let err = metadata["error"].as_str().expect("error 必须入 metadata");
     assert!(err.contains("MISSING_PARAM"), "error 内容: {}", err);
+
+    cleanup(&pool, audit_uid, owner, &[sid]).await;
+}
+
+// ── add-chat-linked-work-attribution：审计携带真实目标（string 形态）──────────
+
+/// 目标 id MUST 以 **string** 数组进入审计 metadata（内部执行面是 `Vec<i64>`，
+/// 出向数值化即与 `ID_JSON_PRECISION` 相悖）；空会话的 durable 引用回读 MUST
+/// Ok(None)（SQL 可达，缺失不报错）。
+#[tokio::test]
+async fn action_audit_carries_string_target_ids() {
+    let pool = connect_test_db().await;
+    ensure_registry(&pool).await;
+    let audit_uid: i64 = 9_500_003;
+    let owner: i64 = -950_203;
+    ensure_audit_user(&pool, audit_uid).await;
+    let sid = new_session(&pool, owner).await;
+
+    let handler = GatewayActionHandler::new(pool.clone());
+    let ctx = ToolContext {
+        session_id: sid,
+        user_id: Some(audit_uid),
+        db_pool: pool.clone(),
+        allowed_schemas: vec![],
+        action_handler: None,
+        form_contract: None,
+        web_tools: None,
+    };
+    // 含超 `Number.MAX_SAFE_INTEGER` 的 id：逐字往返不得失真
+    let _ = handler
+        .execute(
+            "send_notification",
+            &[9_007_199_254_740_993, 42],
+            &json!({ "title": "测试通知", "content": "目标标识入审计" }),
+            &ctx,
+        )
+        .await;
+
+    let (_, _, _, metadata) = last_action_audit(&pool, audit_uid).await;
+    assert_eq!(
+        metadata["target_ids"],
+        json!(["9007199254740993", "42"]),
+        "目标 id MUST 为 string 数组（超安全整数逐字保留）"
+    );
+    assert_eq!(metadata["target_count"], 2, "计数 MUST 是真实总数");
+    assert!(
+        metadata.get("target_ids_truncated").is_none(),
+        "未超上界不写截断标记"
+    );
+
+    let reference = linked_work::latest_declared_reference(&pool, sid)
+        .await
+        .expect("durable 引用回读 SQL 可达");
+    assert!(reference.is_none(), "空引用会话 MUST 读作未声明而非报错");
 
     cleanup(&pool, audit_uid, owner, &[sid]).await;
 }

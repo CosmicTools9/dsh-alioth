@@ -10,7 +10,7 @@ use crud::{AliothRepository, GenericRepository};
 use sqlx::PgPool;
 
 use crate::biz::models::{
-    CreateMeasurementUnitRequest, MeasurementUnit, UpdateMeasurementUnitRequest,
+    validate_precision, CreateMeasurementUnitRequest, MeasurementUnit, UpdateMeasurementUnitRequest,
 };
 use crate::biz::repositories::unit_leaf_sql_for_dimension;
 
@@ -71,6 +71,7 @@ impl
         user_id: i64,
     ) -> Result<MeasurementUnit, ApiError> {
         let p = self.generic.pool();
+        validate_precision(req.precision_)?;
         let dim_key = req.dimension_key.as_deref().unwrap_or("");
         let sql = unit_leaf_sql_for_dimension(dim_key).insert_sql;
         sqlx::query_as::<_, MeasurementUnit>(sql)
@@ -80,6 +81,7 @@ impl
             .bind(&req.system)
             .bind(req.base)
             .bind(&req.t_color_)
+            .bind(req.precision_)
             .bind(user_id)
             .fetch_one(p)
             .await
@@ -92,24 +94,27 @@ impl
         user_id: i64,
     ) -> Result<Option<MeasurementUnit>, ApiError> {
         let p = self.generic.pool();
+        validate_precision(req.precision_)?;
         sqlx::query_as::<_, MeasurementUnit>(
             r#"UPDATE isahl.zc_id_unit AS e
                SET notice = COALESCE($1, notice), code = COALESCE($2, code),
                    symbol = COALESCE($3, symbol),
                    system = COALESCE($4::isahl.zc_id_unit_system_enum, system),
                    base = COALESCE($5, base),
-                   updated_by_id = $6, updated_at = NOW()
-               WHERE id = $7 AND deleted_at IS NULL
+                   precision_ = COALESCE($6, precision_),
+                   updated_by_id = $7, updated_at = NOW()
+               WHERE id = $8 AND deleted_at IS NULL
                RETURNING id, notice AS name, code, symbol,
                          CASE WHEN e.tableoid = 'isahl.zc_id_unit'::regclass THEN NULL
                               ELSE replace((SELECT relname FROM pg_class WHERE oid = e.tableoid), 'zc_id_unit-', '') END AS dimension,
-                         system::text AS system, base, t_color_, created_at, updated_at, deleted_at"#,
+                         system::text AS system, base, precision_, t_color_, created_at, updated_at, deleted_at"#,
         )
         .bind(&req.name)
         .bind(&req.code)
         .bind(&req.symbol)
         .bind(&req.system)
         .bind(req.base)
+        .bind(req.precision_)
         .bind(user_id)
         .bind(id)
         .fetch_optional(p)

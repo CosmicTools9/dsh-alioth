@@ -30,6 +30,7 @@ pub mod slo;
 pub mod sms;
 pub mod social;
 pub mod token;
+pub mod token_ttl;
 pub mod webauthn;
 pub mod wechat_miniapp;
 pub mod zchat;
@@ -37,6 +38,7 @@ pub mod zchat;
 /// 复用 login 流程的 refresh token DB 校验（zchat refresh grant 使用，
 /// 不复制实现——见 zchat.rs handle_refresh_grant）。
 pub(crate) use login::is_valid_refresh_token;
+pub(crate) use login::revoke_all_user_refresh_tokens;
 
 use actix_web::{HttpRequest, HttpResponse};
 use serde::{Deserialize, Serialize};

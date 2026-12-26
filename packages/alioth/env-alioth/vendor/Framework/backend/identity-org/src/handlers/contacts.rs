@@ -32,6 +32,7 @@ use common::context::require_auth;
 use common::data::ApiResponse;
 use common::permissions::require_resource_access;
 use common::search::like_pattern;
+use common::sql_dispatch::{DynamicSql, SqlFragment, SqlPart, StaticSql};
 use common::AliothError as ApiError;
 use crud::entity::AliothDbEntity;
 use crud::reference::build_refs_select_suffix;
@@ -43,7 +44,7 @@ use framework_contacts::{
     ContactsService,
 };
 use serde::{Deserialize, Serialize};
-use sqlx::{AssertSqlSafe, PgPool};
+use sqlx::PgPool;
 
 /// 证件信息项（员工管理读径 `owner=natural` 时填充：证件类型 + 证件号）
 #[derive(Debug, Serialize)]
@@ -315,13 +316,17 @@ fn natural_owner_enabled(owner: &Option<String>) -> bool {
 /// 按 id 读取**联系人行**并映射 DTO（create/update/get 缺省读径共用）。
 async fn fetch_contact_dto(pool: &PgPool, id: i64) -> Result<Option<ContactDto>, ApiError> {
     let refs_suffix = build_refs_select_suffix::<ContactsEntity>();
-    let sql = format!(
+    // refs_suffix = crud 设施产物（实体引用元数据派生，非用户输入）；SELECT 列位不可绑定 ⇒ 运行期片段入口
+    let sql = DynamicSql::build(
         "SELECT e.id, e.notice AS notice, e.code AS code, e.comments AS comments {} FROM {} AS e WHERE e.id = $1 AND e.deleted_at IS NULL",
-        refs_suffix,
-        ContactsEntity::table_name()
-    );
+        &[
+            SqlPart::Fragment(SqlFragment::runtime(refs_suffix)),
+            SqlPart::Static(StaticSql::new(ContactsEntity::table_name())),
+        ],
+    )
+    .map_err(|e| ApiError::Internal(e.to_string()))?;
 
-    let row: Option<ContactRow> = sqlx::query_as(AssertSqlSafe(sql.as_str()))
+    let row: Option<ContactRow> = sqlx::query_as(sql.sql_safe())
         .bind(id)
         .fetch_optional(pool)
         .await
@@ -336,16 +341,20 @@ async fn fetch_contact_dto(pool: &PgPool, id: i64) -> Result<Option<ContactDto>,
 /// 名称/编码/备注取自然人自身行值，联系方式取该自然人联系人链的 `_refs`（无联系人行 ⇒ 空）。
 async fn fetch_natural_dto(pool: &PgPool, id: i64) -> Result<Option<ContactDto>, ApiError> {
     let refs_suffix = build_refs_select_suffix::<ContactsEntity>();
-    let sql = format!(
+    // refs_suffix = crud 设施产物（实体引用元数据派生，非用户输入）；SELECT 列位不可绑定 ⇒ 运行期片段入口
+    let sql = DynamicSql::build(
         "SELECT en.id AS id, en.notice AS notice, en.code AS code, en.comments AS comments {}{}{} {}{} AND en.id = $1",
-        refs_suffix,
-        NATURAL_OWNER_SELECT,
-        NATURAL_VIEW_SELECT,
-        NATURAL_FROM,
-        NATURAL_FILTER
-    );
+        &[
+            SqlPart::Fragment(SqlFragment::runtime(refs_suffix)),
+            SqlPart::Static(StaticSql::new(NATURAL_OWNER_SELECT)),
+            SqlPart::Static(StaticSql::new(NATURAL_VIEW_SELECT)),
+            SqlPart::Static(StaticSql::new(NATURAL_FROM)),
+            SqlPart::Static(StaticSql::new(NATURAL_FILTER)),
+        ],
+    )
+    .map_err(|e| ApiError::Internal(e.to_string()))?;
 
-    let row: Option<ContactRow> = sqlx::query_as(AssertSqlSafe(sql.as_str()))
+    let row: Option<ContactRow> = sqlx::query_as(sql.sql_safe())
         .bind(id)
         .fetch_optional(pool)
         .await
@@ -362,10 +371,9 @@ fn map_service_err(e: String) -> ApiError {
 /// 分页查询参数（snake_case 契约：page/page_size/q，对齐 subjects.rs SubjectListQuery）
 #[derive(Debug, Deserialize)]
 pub struct PaginationQuery {
-    #[serde(default = "default_page")]
-    page: i64,
-    #[serde(default = "default_page_size")]
-    page_size: i64,
+    /// 分页/过滤/排序公共面（框架 `ListQuery` 单源）
+    #[serde(flatten)]
+    base: common::ListQuery,
     /// 搜索词（缺省读径匹配 notice / code；`owner=natural` 另覆盖备注/所属主体/证据信息/联系方式/交易视角）
     q: Option<String>,
     /// 显式读径选择：`natural` ⇒ 员工管理（**以自然人为全集** + 所属主体/证件/联系人行 id/交易视角）。
@@ -379,13 +387,6 @@ pub struct PaginationQuery {
 #[derive(Debug, Deserialize)]
 pub struct OwnerQuery {
     owner: Option<String>,
-}
-
-fn default_page() -> i64 {
-    1
-}
-fn default_page_size() -> i64 {
-    20
 }
 
 /// 向查询构建器追加关键字过滤条件（参数化绑定，防注入；与 subjects.rs 同范式）。
@@ -474,8 +475,8 @@ pub async fn list_contacts(
     let user_id = require_auth(&req)?;
     require_resource_access(pool.get_ref(), user_id, "contacts", 0, "list").await?;
 
-    let page = query.page.max(1);
-    let page_size = query.page_size.clamp(1, 100);
+    let page = query.base.page.max(1);
+    let page_size = query.base.page_size.clamp(1, 100);
     let offset = (page - 1) * page_size;
 
     // 员工管理读径（显式 `owner=natural`）：**以自然人为全集**（主表 `zc_id_empl-natural`），
@@ -667,7 +668,9 @@ fn parse_contact_infos_from_refs(_refs: &Option<serde_json::Value>) -> Vec<Conta
                     .get("is_default")
                     .and_then(|v| v.as_bool())
                     .unwrap_or(false);
+                let id = item.get("id").and_then(|v| v.as_i64());
                 infos.push(ContactInfoValue {
+                    id,
                     kind: kind.to_string(),
                     value: value.to_string(),
                     is_default,

@@ -5,8 +5,9 @@
 use actix_web::{web, HttpRequest, HttpResponse};
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
-use sqlx::{AssertSqlSafe, PgPool};
+use sqlx::PgPool;
 
+use super::queries::build_events_search_sql;
 use crate::auth::jwt::{validate_access_token, Claims};
 use crate::auth::AuthState;
 
@@ -301,55 +302,23 @@ pub async fn list_events(
     let page = query.page.unwrap_or(1).max(1);
     let offset = (page - 1) * limit;
 
-    let mut sql = String::from(
-        r#"
-        SELECT id, user_id, user_email, object_path, operation, decision,
-               subject_attributes::text[], object_attributes::text[], obligations_triggered,
-               ip_address, user_agent, metadata, created_at
-        FROM isahl_audit.audit_events
-        WHERE 1=1
-        "#,
-    );
+    let sql = match build_events_search_sql(
+        query.user_id.is_some(),
+        query.object_path.is_some(),
+        query.operation.is_some(),
+        query.decision.is_some(),
+        query.from.is_some(),
+        query.to.is_some(),
+    ) {
+        Ok(s) => s,
+        Err(e) => {
+            log::error!("Failed to build events query: {}", e);
+            return HttpResponse::InternalServerError()
+                .json(serde_json::json!({"error": "Failed to load events"}));
+        }
+    };
 
-    let mut param_count = 0;
-
-    if query.user_id.is_some() {
-        param_count += 1;
-        sql.push_str(&format!(" AND user_id = ${}", param_count));
-    }
-
-    if query.object_path.is_some() {
-        param_count += 1;
-        sql.push_str(&format!(" AND object_path = ${}", param_count));
-    }
-
-    if query.operation.is_some() {
-        param_count += 1;
-        sql.push_str(&format!(" AND operation = ${}", param_count));
-    }
-
-    if query.decision.is_some() {
-        param_count += 1;
-        sql.push_str(&format!(" AND decision = ${}", param_count));
-    }
-
-    if query.from.is_some() {
-        param_count += 1;
-        sql.push_str(&format!(" AND created_at >= ${}", param_count));
-    }
-
-    if query.to.is_some() {
-        param_count += 1;
-        sql.push_str(&format!(" AND created_at <= ${}", param_count));
-    }
-
-    sql.push_str(&format!(
-        " ORDER BY created_at DESC LIMIT ${}",
-        param_count + 1
-    ));
-    sql.push_str(&format!(" OFFSET ${}", param_count + 2));
-
-    let mut db_query = sqlx::query_as::<_, DbAuditEvent>(AssertSqlSafe(sql.as_str()));
+    let mut db_query = sqlx::query_as::<_, DbAuditEvent>(sql.sql_safe());
 
     if let Some(user_id) = query.user_id {
         db_query = db_query.bind(user_id);

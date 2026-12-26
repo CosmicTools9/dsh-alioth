@@ -339,7 +339,7 @@ async fn migrate_legacy_position_associations_is_idempotent() {
     .execute(&pool)
     .await;
     let _ = sqlx::query(
-        "UPDATE isahl.zc_id_category SET deleted_at = NOW() \
+        "UPDATE isahl.\"zc_id_cate-position\" SET deleted_at = NOW() \
          WHERE code = $1 AND deleted_at IS NULL AND notice = $2",
     )
     .bind(&cat_code)
@@ -347,10 +347,10 @@ async fn migrate_legacy_position_associations_is_idempotent() {
     .execute(&pool)
     .await;
 
-    // 基表类别行（tableoid = isahl.zc_id_category：直接 INSERT 基表——认知派生/迁移只认基表，
-    // 子族字典行不派生，org_tree.rs:715 裁决；zc_id_cate-organization 子表行会被 tableoid 过滤）
+    // 类别行落岗位类目叶子表（认知派生只认基表或 zc_id_cate-position 叶表；
+    // 其他子族字典行不派生，如 zc_id_cate-organization）
     let cat_id: i64 = sqlx::query_scalar(
-        "INSERT INTO isahl.\"zc_id_category\" (code, notice, created_at, updated_at) \
+        "INSERT INTO isahl.\"zc_id_cate-position\" (code, notice, created_at, updated_at) \
          VALUES ($1, $2, NOW(), NOW()) RETURNING id",
     )
     .bind(&cat_code)
@@ -361,7 +361,7 @@ async fn migrate_legacy_position_associations_is_idempotent() {
 
     // 真实岗位行：类列由 dk_function 前缀派生（`_f_='实现'/ _t_='实例'`，即
     // `common::real_position_row!` 通过的行——类列 NULL **不是**真实岗位判据）、
-    // ck_category → 基表类别行
+    // ck_category → 岗位类目叶表行
     // 坐标三元组（§6.12 声明即必须）：值经 ontology_binding 解析 code→ZUID，禁硬编码 ZUID
     let (dk_scene, dk_factor, dk_function) =
         ontology_binding::resolve(&pool, ("TX", "FJA", "↓_GG"))
@@ -549,6 +549,17 @@ async fn derive_rule_obligation_is_idempotent_and_retires() {
     .execute(&pool)
     .await
     .expect("bootstrap ngac_obligation DDL");
+    // 存量测试库可能已有**早期形态**的 `ngac_obligation`（`CREATE … IF NOT EXISTS` 空转，缺 `phase`）
+    // ⇒ 加性自愈与生产同源（`SSO/backend/src/ngac/ensure.rs` 的 `ADD COLUMN IF NOT EXISTS phase`）；
+    // 否则派生写径报 `42703: "phase" 字段不存在`（2026-10-12 实测：本测试红）。
+    sqlx::query(
+        "ALTER TABLE isahl_auth.ngac_obligation \
+         ADD COLUMN IF NOT EXISTS phase text NOT NULL DEFAULT 'post' \
+         CHECK (phase IN ('pre', 'post'))",
+    )
+    .execute(&pool)
+    .await
+    .expect("ngac_obligation.phase 加性自愈");
 
     let suf = mk_suffix();
     let code = format!("ngac_oblig_itest_{suf}");

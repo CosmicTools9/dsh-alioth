@@ -32,6 +32,11 @@ impl LlmBackend for StubBackend {
             usage: None,
             finish_reason: Some("stop".to_string()),
             raw: serde_json::json!({}),
+            reasoning_content: None,
+            server_tool_calls: None,
+            annotations: vec![],
+            title: None,
+            usage_details: Default::default(),
         })
     }
 }
@@ -47,6 +52,8 @@ fn config() -> LlmServiceConfig {
         max_retries: 0,
         generation_params: GenerationParams::default(),
         roles: std::collections::HashMap::new(),
+        protocol: Default::default(),
+        provider_params: serde_json::Value::Null,
     }
 }
 
@@ -79,6 +86,8 @@ async fn inspect_image_prefers_injected_vision_backend() {
     let image = llm::ImageContent {
         mime: "image/png".to_string(),
         data: vec![1, 2, 3],
+        url: None,
+        detail: None,
     };
     let out = svc
         .inspect_image(&image, "描述这张图")
@@ -98,6 +107,8 @@ async fn inspect_image_falls_back_to_primary_without_vision_backend() {
     let image = llm::ImageContent {
         mime: "image/jpeg".to_string(),
         data: vec![9],
+        url: None,
+        detail: None,
     };
     let out = svc.inspect_image(&image, "q").await.expect("回落主后端");
     assert_eq!(out, "primary-only");

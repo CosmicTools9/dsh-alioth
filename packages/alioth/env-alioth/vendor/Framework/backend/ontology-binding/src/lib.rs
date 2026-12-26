@@ -23,12 +23,13 @@ pub trait DkBinding {
     fn coords(&self) -> Coords;
 }
 
-/// code → ZUID 解析（pool 版）。维度行缺失（未种子）→ None；列可空场景合法。
-pub async fn resolve(
+/// code → ZUID 解析（pool 版；动态 code 字符串）。维度行缺失（未种子）→ None；列可空场景合法。
+pub async fn resolve_codes(
     pool: &PgPool,
-    coords: Coords,
+    scene: &str,
+    factor: &str,
+    function: &str,
 ) -> Result<(Option<i64>, Option<i64>, Option<i64>), sqlx::Error> {
-    let (scene, factor, function) = coords;
     let row = sqlx::query(
         r#"SELECT
             (SELECT id FROM "isahl"."zc_id_scene" WHERE code = $1 AND deleted_at IS NULL LIMIT 1),
@@ -43,12 +44,21 @@ pub async fn resolve(
     Ok((row.try_get(0)?, row.try_get(1)?, row.try_get(2)?))
 }
 
-/// code → ZUID 解析（connection 版，用于事务内）
-pub async fn resolve_conn(
-    conn: &mut PgConnection,
+/// code → ZUID 解析（pool 版）。维度行缺失（未种子）→ None；列可空场景合法。
+pub async fn resolve(
+    pool: &PgPool,
     coords: Coords,
 ) -> Result<(Option<i64>, Option<i64>, Option<i64>), sqlx::Error> {
-    let (scene, factor, function) = coords;
+    resolve_codes(pool, coords.0, coords.1, coords.2).await
+}
+
+/// code → ZUID 解析（connection 版，用于事务内；动态 code 字符串）。
+pub async fn resolve_conn_codes(
+    conn: &mut PgConnection,
+    scene: &str,
+    factor: &str,
+    function: &str,
+) -> Result<(Option<i64>, Option<i64>, Option<i64>), sqlx::Error> {
     let row = sqlx::query(
         r#"SELECT
             (SELECT id FROM "isahl"."zc_id_scene" WHERE code = $1 AND deleted_at IS NULL LIMIT 1),
@@ -61,4 +71,12 @@ pub async fn resolve_conn(
     .fetch_one(conn)
     .await?;
     Ok((row.try_get(0)?, row.try_get(1)?, row.try_get(2)?))
+}
+
+/// code → ZUID 解析（connection 版，用于事务内）
+pub async fn resolve_conn(
+    conn: &mut PgConnection,
+    coords: Coords,
+) -> Result<(Option<i64>, Option<i64>, Option<i64>), sqlx::Error> {
+    resolve_conn_codes(conn, coords.0, coords.1, coords.2).await
 }

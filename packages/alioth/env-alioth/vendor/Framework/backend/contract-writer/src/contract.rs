@@ -10,10 +10,24 @@ use trigger_registry::lifecycle::derive_form_type;
 
 use crate::models::{ContractLeaf, ContractParty, ContractRowInput};
 
-/// 合同方关系表编号（`isahl.gen_next_uid` 表码；非 lifecycle 族）
-const PARTY_TABLE_CODE: i64 = 671;
-/// 一式两份互链桥编号
-const SYMMETRY_TABLE_CODE: i64 = 231;
+/// ── 一式两份镜像桥（MIR）wire 约定——**唯一实现**（2026-10-11 双线收敛）──────────
+/// 写侧 = 本 crate；读侧消费者（OpenActivity 台账/供应商面等）经本组常量与解析函数同源，
+/// 此前读侧手写 `split_part(lsm.code,'-',3)` 反解析 + `TPL-%`/`PRC-%` 台账排除谓词副本。
+pub const MIR_CODE_PREFIX: &str = "MIR-";
+
+/// 台账口径排除前缀：模板写件（TPL-）/ 询盘链写件（PRC-，含 PRC-INQ-CT-/PRC-QT-CT-/PRC-CT- 及 -R）。
+pub const LEDGER_EXCLUDED_PREFIXES: [&str; 2] = ["TPL-", "PRC-"];
+
+/// MIR 桥行 code：`MIR-{主id}-{镜像id}`。
+pub fn mir_code(main_id: i64, mirror_id: i64) -> String {
+    format!("MIR-{main_id}-{mirror_id}")
+}
+
+/// 读侧解析（与写侧互逆）：`MIR-{主}-{镜}` → 主 id；非本前缀/形态非法 ⇒ None。
+pub fn mir_main_id(code: &str) -> Option<i64> {
+    let rest = code.strip_prefix(MIR_CODE_PREFIX)?;
+    rest.split('-').next()?.parse().ok()
+}
 
 const SALES_INSERT: &str = r#"INSERT INTO "isahl"."zc_id_cont-transport-sales"
    (id, code, notice, comments, o_number, projection, qk_date, "qk_valid-segm", tpl_id, lk_health,
@@ -232,30 +246,46 @@ pub async fn insert_parties_tx(
     user_id: i64,
 ) -> Result<(), AliothError> {
     for (idx, party) in parties.iter().enumerate() {
-        let role_code = ["PARTY-A", "PARTY-B", "PARTY-C"]
-            .get(idx)
-            .copied()
-            .unwrap_or("PARTY-C");
-        sqlx::query(
-            r#"INSERT INTO "isahl"."zc_id_contract_rr_party"
-               (id, ref_left, notice, code, ref_right, ck_contract_role, qk_period, created_by_id)
-               VALUES (isahl.gen_next_uid($1), $2, $3, $4, $5,
-                       (SELECT id FROM "isahl"."zc_id_cate-contact_role"
-                        WHERE code = $6 AND deleted_at IS NULL LIMIT 1),
-                       $7, $8)"#,
-        )
-        .bind(PARTY_TABLE_CODE)
-        .bind(contract_id)
-        .bind(&party.name)
-        .bind(format!("P{}", idx + 1))
-        .bind(party.subject_id)
-        .bind(role_code)
-        .bind(party.period_id)
-        .bind(user_id)
-        .execute(&mut *conn)
-        .await
-        .map_err(AliothError::from_sqlx)?;
+        insert_party_row_tx(conn, contract_id, idx + 1, party, user_id).await?;
     }
+    Ok(())
+}
+
+/// 单条合同方行（`seq` = 1-based 位序 ⇒ `code = P{seq}`、角色字典 = `PARTY-{A,B,C}`）。
+///
+/// 为什么抽成单行：**更新径**需在既有合同上补第 3 条（结算方/受委托方）行——与创建径
+/// MUST 同形状（角色字典 + 有效期段），故形状只由本函数承载，创建径与更新径共用。
+pub async fn insert_party_row_tx(
+    conn: &mut PgConnection,
+    contract_id: i64,
+    seq: usize,
+    party: &ContractParty,
+    user_id: i64,
+) -> Result<(), AliothError> {
+    let role_code = ["PARTY-A", "PARTY-B", "PARTY-C"]
+        .get(seq.saturating_sub(1))
+        .copied()
+        .unwrap_or("PARTY-C");
+    sqlx::query(
+        // 表码字面量（239 = `seed-uid-codes` 声明值）：门禁 `check-uid-code-literals` 逐字比对，
+        // MUST NOT 改回绑定参数（绑定形态脱离门禁判定面——本处漂移即由此静默至今）。
+        r#"INSERT INTO "isahl"."zc_id_contract_rr_party"
+           (id, ref_left, notice, code, ref_right, ck_contract_role, qk_period, created_by_id)
+           VALUES (isahl.gen_next_uid(297), $1, $2, $3, $4,
+                   (SELECT id FROM "isahl"."zc_id_cate-contact_role"
+                    WHERE code = $5 AND deleted_at IS NULL LIMIT 1),
+                   $6, $7)"#,
+    )
+    .bind(contract_id)
+    .bind(&party.name)
+    .bind(format!("P{seq}"))
+    .bind(party.subject_id)
+    .bind(role_code)
+    .bind(party.period_id)
+    .bind(user_id)
+    .execute(&mut *conn)
+    .await
+    .map_err(AliothError::from_sqlx)?;
     Ok(())
 }
 
@@ -278,14 +308,14 @@ async fn insert_symmetry_bridge_tx(
         (main_id, mirror_id)
     };
     sqlx::query(
+        // 表码字面量（491 = `seed-uid-codes` 声明值；231 属 `zc_id_cont-transport_rr_stop`）
         r#"INSERT INTO "isahl"."zc_id_contract_rr_symmetry"
            (id, ref_left, ref_right, notice, code, comments, created_by_id)
-           VALUES (isahl.gen_next_uid($1), $2, $3, '一式两份', $4, $5, $6)"#,
+           VALUES (isahl.gen_next_uid(299), $1, $2, '一式两份', $3, $4, $5)"#,
     )
-    .bind(SYMMETRY_TABLE_CODE)
     .bind(left_id)
     .bind(right_id)
-    .bind(format!("MIR-{main_id}-{mirror_id}"))
+    .bind(mir_code(main_id, mirror_id))
     .bind(format!(
         "对称合约：需求侧 {left_id} ↔ 供给侧 {right_id}（正本 {main_id}，镜像 {mirror_id}）"
     ))

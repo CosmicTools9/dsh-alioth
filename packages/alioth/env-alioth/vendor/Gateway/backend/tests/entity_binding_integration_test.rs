@@ -98,58 +98,63 @@ async fn cleanup(pool: &PgPool) {
         USER_PRIVILEGED,
         USER_BIND,
         USER_UNBIND_ORG,
+        USER_PLACEHOLDER,
     ];
     // 用户↔UA 关联（特权豁免 + bind_enterprise 的 enterprise UA 指派）
-    sqlx::query(
+    ::common::testing::cleanup_exec!(
+        pool,
         r#"DELETE FROM isahl_auth.ngac_user_rr_attribute
            WHERE fk_user = ANY($1) OR (o_name = 'eb-privileged' AND fk_user = ANY($1))"#,
+        &users[..]
     )
-    .bind(&users[..])
-    .execute(pool)
-    .await
     .ok();
     // bind_enterprise 新建法人（code=org-{uid}）
-    sqlx::query(
+    ::common::testing::cleanup_exec!(
+        pool,
         r#"DELETE FROM isahl."zc_id_orga-non-banking-legal"
            WHERE code = ANY($1)"#,
+        users.iter().map(|u| format!("org-{u}")).collect::<Vec<_>>()
     )
-    .bind(users.iter().map(|u| format!("org-{u}")).collect::<Vec<_>>())
-    .execute(pool)
-    .await
     .ok();
     // subjects 叶表 fixture
-    sqlx::query(r#"DELETE FROM isahl."zc_id_orga-non-banking-legal" WHERE id = $1"#)
-        .bind(ORG_LEGAL_ID)
-        .execute(pool)
-        .await
-        .ok();
-    sqlx::query(r#"DELETE FROM isahl."zc_id_subj-org" WHERE id = $1"#)
-        .bind(ORG_SUBJORG_ID)
-        .execute(pool)
-        .await
-        .ok();
-    sqlx::query(r#"DELETE FROM isahl.zc_id_subjects WHERE id = $1"#)
-        .bind(ORG_SUBJECTS_ID)
-        .execute(pool)
-        .await
-        .ok();
-    sqlx::query(r#"DELETE FROM isahl."zc_id_empl-natural" WHERE id = $1"#)
-        .bind(EMPL_PERSONAL_ID)
-        .execute(pool)
-        .await
-        .ok();
+    ::common::testing::cleanup_exec!(
+        pool,
+        r#"DELETE FROM isahl."zc_id_orga-non-banking-legal" WHERE id = $1"#,
+        ORG_LEGAL_ID
+    )
+    .ok();
+    ::common::testing::cleanup_exec!(
+        pool,
+        r#"DELETE FROM isahl."zc_id_subj-org" WHERE id = $1"#,
+        ORG_SUBJORG_ID
+    )
+    .ok();
+    ::common::testing::cleanup_exec!(
+        pool,
+        r#"DELETE FROM isahl.zc_id_subjects WHERE id = $1"#,
+        ORG_SUBJECTS_ID
+    )
+    .ok();
+    ::common::testing::cleanup_exec!(
+        pool,
+        r#"DELETE FROM isahl."zc_id_empl-natural" WHERE id = $1"#,
+        EMPL_PERSONAL_ID
+    )
+    .ok();
     // 邮箱先于账号删（auth_user_emails.fk_user FK 无级联）
-    sqlx::query(r#"DELETE FROM isahl_auth.auth_user_emails WHERE fk_user = ANY($1)"#)
-        .bind(&users[..])
-        .execute(pool)
-        .await
-        .ok();
+    ::common::testing::cleanup_exec!(
+        pool,
+        r#"DELETE FROM isahl_auth.auth_user_emails WHERE fk_user = ANY($1)"#,
+        &users[..]
+    )
+    .ok();
     // 用户行
-    sqlx::query(r#"DELETE FROM isahl_auth.auth_users WHERE id = ANY($1)"#)
-        .bind(&users[..])
-        .execute(pool)
-        .await
-        .ok();
+    ::common::testing::cleanup_exec!(
+        pool,
+        r#"DELETE FROM isahl_auth.auth_users WHERE id = ANY($1)"#,
+        &users[..]
+    )
+    .ok();
 }
 
 /// 准备四类绑定 fixture + 未绑定用户。
@@ -1184,37 +1189,40 @@ async fn grant_admin_ua(pool: &PgPool, uid: i64) {
 
 async fn cleanup_sync_fixtures(pool: &PgPool, restore: SystemBinding) {
     for uid in [USER_PRIV_SYNC, USER_PRIV_SYNC_2, USER_UNPRIV_SYNC] {
-        sqlx::query("DELETE FROM isahl_auth.ngac_user_rr_attribute WHERE fk_user = $1")
-            .bind(uid)
-            .execute(pool)
-            .await
-            .ok();
-        sqlx::query("DELETE FROM isahl_auth.auth_users WHERE id = $1")
-            .bind(uid)
-            .execute(pool)
-            .await
-            .ok();
+        ::common::testing::cleanup_exec!(
+            pool,
+            "DELETE FROM isahl_auth.ngac_user_rr_attribute WHERE fk_user = $1",
+            uid
+        )
+        .ok();
+        ::common::testing::cleanup_exec!(
+            pool,
+            "DELETE FROM isahl_auth.auth_users WHERE id = $1",
+            uid
+        )
+        .ok();
     }
     // bind_subject 创建的法人行（code 前缀 eb-sync）
-    sqlx::query(r#"DELETE FROM isahl."zc_id_orga-non-banking-legal" WHERE code LIKE 'eb-sync-%'"#)
-        .execute(pool)
-        .await
-        .ok();
-    sqlx::query("DELETE FROM isahl.zc_id_subjects WHERE id = $1")
-        .bind(SUBJ_SYNC_PLACEHOLDER)
-        .execute(pool)
-        .await
-        .ok();
+    ::common::testing::cleanup_exec!(
+        pool,
+        r#"DELETE FROM isahl."zc_id_orga-non-banking-legal" WHERE code LIKE 'eb-sync-%'"#
+    )
+    .ok();
+    ::common::testing::cleanup_exec!(
+        pool,
+        "DELETE FROM isahl.zc_id_subjects WHERE id = $1",
+        SUBJ_SYNC_PLACEHOLDER
+    )
+    .ok();
     // 恢复 system 快照（末位执行）
-    sqlx::query(
+    ::common::testing::cleanup_exec!(
+        pool,
         "UPDATE isahl_auth.auth_users SET entity_table = $1, entity_id = $2, settings = $3 \
          WHERE id = 1",
+        restore.0,
+        restore.1,
+        restore.2
     )
-    .bind(restore.0)
-    .bind(restore.1)
-    .bind(restore.2)
-    .execute(pool)
-    .await
     .ok();
 }
 

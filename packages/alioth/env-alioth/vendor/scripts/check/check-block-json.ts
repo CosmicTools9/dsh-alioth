@@ -14,6 +14,14 @@
  *                       —— 键集与 canonical `scripts/schema/block.schema.json#required` 逐字对齐（运行期断言）
  *   R11 block-code-invalid `block` 存在但非「非空字符串」（空串/对象/数组/数字/布尔的业务码 = 类型不符；
  *                       缺键由 R2 判）
+ *   R12 preset-shape-invalid `presets[]` 形状（元素 {id: kebab-case 且同块唯一, name: 非空}；定义归块）
+ *   R13 shared-evidence-missing `sharing.mode=shared` 且 consumers≥1 ⇒ prototypeVersion MUST 存在
+ *                       （复用块证据门槛；PASS 报告由推送档 declared-evidence 承接）
+ *   R14 preset-dangling module `blockAssembly.blocks[].preset` 引用不在本块 `presets[].id`（含未声明 presets）
+ *   R16 preset-settings-schema-invalid `presets[].settingsSchema`（可选声明式契约）MUST 属于支持子集
+ *                       （type/enum/required/properties/items/additionalProperties + description/title；
+ *                       MUST NOT 含 $ref 等不可判关键字/环），且声明后 `presets[].settings` MUST 符合；
+ *                       未声明 settingsSchema ⇒ 跳过（向后兼容）
  *   R3 ns-mismatch      `namespace` 存在但与路径不一致
  *   R4 dangling-service `services[]` 元素既非同 ns 服务目录，也非该 ns 约定的 factor 码
  *   R5 bad-coordinate   `coordinates.*.code` 为空/占位符/不在 DB 维度表（DB 不可达 → 该维度显式跳过并打印）
@@ -23,27 +31,21 @@
  *                       block-schema capability `block-design-leg-presence`——存量违例落基线并须
  *                       在 BLOCK_READY_UNWIRED_REGISTRY 有镜像条目）
  *
- * Usage: bun scripts/check/check-block-json.ts [--ns NS] [--strict] [--scope <block.json|blockId>] [--rebuild-baseline]
+ * Usage: bun scripts/check/check-block-json.ts [--ns NS] [--strict] [--scope <block.json|blockId>] [--declaration-only] [--rebuild-baseline]
+ *   --declaration-only：写前声明门；执行全部形状/引用规则，仅跳过 R10 设计腿产物与非桩检查。
  * Exit: 0 通过（基线档：无新增违规）; 1 存在新增违规（strict/only：任何违规）; 2 用法/IO 错误或维度码不可得（驳回·人在回路）
  */
 import { existsSync, readFileSync, readdirSync, statSync } from "node:fs";
 import { spawnSync } from "node:child_process";
 import { defineCheck } from "./lib/check-interface";
+import { ExitSignal, createScaffold, exit } from "./lib/check-scaffold";
 
 const META_CHANNEL = "__meta";
 
-class ExitSignal {
-  constructor(readonly rc: number) {}
-}
-let SINK: { out: (l: string) => void; err: (l: string) => void } = {
-  out: (l) => process.stdout.write(`${l}\n`),
-  err: (l) => process.stderr.write(`${l}\n`),
-};
-const exit: (rc: number) => never = (rc) => {
-  throw new ExitSignal(rc);
-};
+const { SINK } = createScaffold();
 /** 判定面注入（旧自解析 argv / parseArgs 移除；由基座 ctx 供给） */
 let STRICT = false;
+let DECLARATION_ONLY = false;
 /** 基线重建旗标：基座已占 `--rebuild-baseline` ⇒ 本检查自有旗标改名（否则被基座静默吞掉） */
 let REBUILD_BASELINE = false;
 let NS_FILTER_ARG: string | null = null;
@@ -53,6 +55,7 @@ import { isRecord } from "../lib/type-guards";
 import { readSchema, schemaNode } from "../schema";
 import { parseBigIntSafe, rawIntegerText } from "../lib/json-bigint-safe";
 import { callerRepoRoot } from "../lib/caller-root";
+import { resolveReadonlyDbUrl, UNRESOLVED_DSN } from "../lib/repo-role";
 import {
   nsFaceSkipNotice,
   nsFaceStatus,
@@ -134,6 +137,8 @@ const CANONICAL_KEYS: Record<string, true> = {
   factors: true,
   blockType: true,
   description: true,
+  presets: true,
+  configSteps: true,
 };
 
 /** REQUIRED 键集 —— 与 canonical `scripts/schema/block.schema.json#required` 逐字对齐（含 `block`）；
@@ -247,11 +252,245 @@ function describeValue(v: unknown): string {
   return `类型=${type} 值=${text}`;
 }
 
+/**
+ * R16 settingsSchema 支持子集（结构化白名单）：`presets[].settingsSchema` 是**受限** JSON Schema，
+ * 出现白名单外关键字（`$ref` / `oneOf` / `anyOf` 等）即不可判 ⇒ 驳回，MUST NOT 静默放行。
+ */
+const SETTINGS_SCHEMA_KEYWORDS: Record<string, true> = {
+  type: true,
+  enum: true,
+  required: true,
+  properties: true,
+  items: true,
+  additionalProperties: true,
+  description: true,
+  title: true,
+};
+const SETTINGS_SCHEMA_TYPES: Record<string, true> = {
+  object: true,
+  array: true,
+  string: true,
+  number: true,
+  integer: true,
+  boolean: true,
+};
+/** 嵌套深度上限：JSON 解析结果无环，但程序化供给的 schema 可含环——环与深嵌套都按不可判驳回 */
+const SETTINGS_SCHEMA_MAX_DEPTH = 32;
+
+/** 自身属性判定（原型链继承名 MUST NOT 充当白名单/声明命中的载体） */
+function hasOwn(o: unknown, key: string): boolean {
+  return (
+    typeof o === "object" &&
+    o !== null &&
+    Object.prototype.hasOwnProperty.call(o, key)
+  );
+}
+
+/** 原型链相关危险键：schema 声明与 settings 载荷出现即驳回（防 `{}` 满足 required:["constructor"] 等）。
+ *  `__proto__` 用计算键写法，避免对象字面量的原型设置特例吞掉条目。 */
+const DANGEROUS_KEYS: Record<string, boolean> = {
+  ["__proto__"]: true,
+  constructor: true,
+  prototype: true,
+};
+
+/** JSON 值深比较（子集 schema 的 enum 判定；调用方已保证 JSON 可序列化） */
+function jsonEqual(a: unknown, b: unknown): boolean {
+  if (a === b) return true;
+  if (typeof a !== typeof b) return false;
+  if (a === null || b === null) return a === b;
+  if (typeof a !== "object") return false;
+  if (Array.isArray(a) !== Array.isArray(b)) return false;
+  if (Array.isArray(a)) {
+    const ba = b as unknown[];
+    return (
+      (a as unknown[]).length === ba.length &&
+      (a as unknown[]).every((v, i) => jsonEqual(v, ba[i]))
+    );
+  }
+  const aa = a as Record<string, unknown>;
+  const bb = b as Record<string, unknown>;
+  const ak = Object.keys(aa);
+  const bk = Object.keys(bb);
+  return (
+    ak.length === bk.length &&
+    ak.every((k) => Object.prototype.hasOwnProperty.call(bb, k) && jsonEqual(aa[k], bb[k]))
+  );
+}
+
+/** 校验 settingsSchema 自身是否属于支持子集；返回问题描述（空数组 = 合法）。 */
+export function validateSettingsSchema(schema: unknown, path: string): string[] {
+  const issues: string[] = [];
+  const seen = new WeakSet<object>();
+  const walk = (node: unknown, at: string, depth: number): void => {
+    if (!isRecord(node)) {
+      issues.push(
+        `${at} MUST 为对象（支持子集 JSON Schema：${Object.keys(SETTINGS_SCHEMA_KEYWORDS).join("/")}），实测 ${describeValue(node)}`,
+      );
+      return;
+    }
+    if (seen.has(node as object)) {
+      issues.push(`${at} 存在环引用（MUST NOT 自引用）`);
+      return;
+    }
+    if (depth > SETTINGS_SCHEMA_MAX_DEPTH) {
+      issues.push(`${at} 嵌套超过 ${SETTINGS_SCHEMA_MAX_DEPTH} 层（不可判）`);
+      return;
+    }
+    seen.add(node as object);
+    for (const key of Object.keys(node as Record<string, unknown>)) {
+      if (!hasOwn(SETTINGS_SCHEMA_KEYWORDS, key)) {
+        issues.push(
+          `${at} 含不支持关键字 '${key}'（支持子集：${Object.keys(SETTINGS_SCHEMA_KEYWORDS).join("/")}）`,
+        );
+      }
+    }
+    const obj = node as Record<string, unknown>;
+    if ("type" in obj) {
+      if (typeof obj.type !== "string" || !hasOwn(SETTINGS_SCHEMA_TYPES, obj.type)) {
+        issues.push(
+          `${at}.type=${describeValue(obj.type)} 非法（允许 ${Object.keys(SETTINGS_SCHEMA_TYPES).join("/")}）`,
+        );
+      }
+    }
+    if ("enum" in obj) {
+      if (!Array.isArray(obj.enum) || obj.enum.length === 0) {
+        issues.push(`${at}.enum MUST 为非空数组`);
+      } else if (obj.enum.some((v) => JSON.stringify(v) === undefined)) {
+        issues.push(`${at}.enum 元素 MUST 为 JSON 值`);
+      }
+    }
+    if ("required" in obj) {
+      if (
+        !Array.isArray(obj.required) ||
+        obj.required.length === 0 ||
+        obj.required.some((v) => typeof v !== "string" || !v.trim()) ||
+        new Set(obj.required).size !== obj.required.length
+      ) {
+        issues.push(`${at}.required MUST 为非空且去重的字符串数组`);
+      } else {
+        for (const name of obj.required) {
+          if (hasOwn(DANGEROUS_KEYS, name as string)) {
+            issues.push(
+              `${at}.required 含危险键 '${name}'（${Object.keys(DANGEROUS_KEYS).join("/")} 禁止作为字段名——原型链继承名不构成有效必填）`,
+            );
+          }
+        }
+      }
+    }
+    if ("properties" in obj) {
+      if (!isRecord(obj.properties)) {
+        issues.push(`${at}.properties MUST 为对象（字段名 → 子 schema）`);
+      } else {
+        for (const [k, v] of Object.entries(obj.properties)) {
+          if (hasOwn(DANGEROUS_KEYS, k)) {
+            issues.push(
+              `${at}.properties 声明危险键 '${k}'（${Object.keys(DANGEROUS_KEYS).join("/")} 禁止作为字段名）`,
+            );
+            continue;
+          }
+          walk(v, `${at}.properties.${k}`, depth + 1);
+        }
+      }
+    }
+    if ("items" in obj) {
+      walk(obj.items, `${at}.items`, depth + 1);
+    }
+    if ("additionalProperties" in obj && typeof obj.additionalProperties !== "boolean") {
+      walk(obj.additionalProperties, `${at}.additionalProperties`, depth + 1);
+    }
+    if ("description" in obj && typeof obj.description !== "string") {
+      issues.push(`${at}.description MUST 为字符串`);
+    }
+    if ("title" in obj && typeof obj.title !== "string") {
+      issues.push(`${at}.title MUST 为字符串`);
+    }
+    seen.delete(node as object);
+  };
+  walk(schema, path, 0);
+  return issues;
+}
+
+/** 按受支持子集校验 settings 值；返回问题描述（空数组 = 合法）。schema 需先经 validateSettingsSchema。 */
+export function validateSettingsAgainstSchema(
+  schema: Record<string, unknown>,
+  value: unknown,
+  path: string,
+): string[] {
+  const issues: string[] = [];
+  const walk = (s: Record<string, unknown>, v: unknown, at: string): void => {
+    if (Array.isArray(s.enum) && !s.enum.some((e) => jsonEqual(e, v))) {
+      issues.push(
+        `${at} 值不在 enum 允许集（允许 ${JSON.stringify(s.enum)}），实测 ${describeValue(v)}`,
+      );
+      return;
+    }
+    const type = typeof s.type === "string" ? s.type : "";
+    if (type) {
+      const ok =
+        type === "object"
+          ? isRecord(v)
+          : type === "array"
+            ? Array.isArray(v)
+            : type === "string"
+              ? typeof v === "string"
+              : type === "boolean"
+                ? typeof v === "boolean"
+                : type === "integer"
+                  ? typeof v === "number" && Number.isInteger(v)
+                  : type === "number"
+                    ? typeof v === "number" && Number.isFinite(v)
+                    : false;
+      if (!ok) {
+        issues.push(`${at} 期望 type='${type}'，实测 ${describeValue(v)}`);
+        return;
+      }
+    }
+    if (isRecord(v)) {
+      const required = Array.isArray(s.required) ? s.required : [];
+      for (const key of required) {
+        if (typeof key !== "string") continue;
+        if (hasOwn(DANGEROUS_KEYS, key)) continue; // schema 自身已报；危险键永不视为「已填」
+        if (!hasOwn(v, key)) {
+          issues.push(`${at} 缺 required 字段 '${key}'（settingsSchema.required）`);
+        }
+      }
+      const props = isRecord(s.properties) ? s.properties : {};
+      for (const key of Object.keys(v)) {
+        if (hasOwn(DANGEROUS_KEYS, key)) {
+          issues.push(
+            `${at} 含危险键 '${key}'（${Object.keys(DANGEROUS_KEYS).join("/")} 禁止出现在 settings——原型链继承名不是合法载荷字段）`,
+          );
+          continue;
+        }
+        const declared = hasOwn(props, key);
+        const childSchema = declared ? props[key] : undefined;
+        if (isRecord(childSchema)) {
+          walk(childSchema, (v as Record<string, unknown>)[key], `${at}.${key}`);
+        } else if (declared) {
+          // 属性声明存在但非对象：schema 自身已在 validateSettingsSchema 报错，这里不重复
+          continue;
+        } else if (s.additionalProperties === false) {
+          issues.push(`${at} 含未声明字段 '${key}'（settingsSchema.additionalProperties=false）`);
+        } else if (isRecord(s.additionalProperties)) {
+          walk(s.additionalProperties, (v as Record<string, unknown>)[key], `${at}.${key}`);
+        }
+      }
+    } else if (Array.isArray(v) && isRecord(s.items)) {
+      v.forEach((item, i) => walk(s.items as Record<string, unknown>, item, `${at}[${i}]`));
+    }
+  };
+  walk(schema, value, path);
+  return issues;
+}
+
 interface Ctx {
   services: Set<string>;
   modules: Set<string>;
   /** 模块 id → 该模块 `blockAssembly.blocks[]`（兼容顶层 `blocks[]`）登记的块 id 集合（R9 判据） */
   moduleBlocks: Map<string, Set<string>>;
+  /** blockId → 引用该块 preset 的模块条目（`{moduleKey, preset}`；R14 判据） */
+  presetRefs: Map<string, Array<{ moduleKey: string; preset: string }>>;
   scenes: Set<string>;
   factors: Set<string>;
   functions: Set<string>;
@@ -267,16 +506,18 @@ interface Ctx {
  * `mise run schema-info` 二进制未构建时 R5 的码存在性会跳过，本通道独立可用）。
  * 返回 `id::text` 以免 17 位 id 经 Number 舍入。
  *
- * `DATABASE_URL` 缺失时回落到仓内惯例 dev 库（与 `db-ready.sh` / `check-leaf-insert.ts` /
- * `check-embedded-id-class.ts` 同字面量）：门禁运行器（`scripts/pre/gates.ts`）不导出该变量，
+ * `DATABASE_URL` 缺失时回落到**只读通道单源**（`lib/repo-role.ts::resolveReadonlyDbUrl`：平台仓即
+ * 只读用户，ns 仓即本 ns 库）：门禁运行器（`scripts/pre/gates.ts`）不导出该变量，
  * 若无默认值则任何触及 block.json 的提交/推送都被「未设置 DATABASE_URL」驳回（实测自伤）。
  * 不可达时不降级：维度码通道（`dbDimensionCodes` 经 `mise run schema-info`）先抛
  * DimensionCodesUnavailableError ⇒ 退出码 2（`check-dimension-codes-fail-closed.test.ts` 覆盖）。
+ *
+ * 同 code 多活行时取**最小 id**（`lib/dimension-ids.ts::minIdPerCode` 同一规则）——旧实现
+ * `LIMIT 1` 无 `ORDER BY` = 堆序未定义，与 `realign-block-coordinates` 的后行覆盖取值不同
+ * ⇒ 回写工具与门禁互相打脸（2026-11-11 实测）。
  */
 function dbDimensionIdResolver(): (dim: string, code: string) => string | null {
-  const dbUrl =
-    process.env.DATABASE_URL ??
-    "postgres://isahl@localhost:5432/aliothstudio_dev";
+  const dbUrl = resolveReadonlyDbUrl(ROOT).url ?? UNRESOLVED_DSN;
   const cache = new Map<string, string | null>();
   return (dim: string, code: string): string | null => {
     const key = `${dim}|${code}`;
@@ -287,7 +528,7 @@ function dbDimensionIdResolver(): (dim: string, code: string) => string | null {
         dbUrl,
         "-tA",
         "-c",
-        `SELECT id::text FROM isahl.zc_id_${dim} WHERE code = '${code.replace(/'/g, "''")}' AND deleted_at IS NULL LIMIT 1`,
+        `SELECT min(id)::text FROM isahl.zc_id_${dim} WHERE code = '${code.replace(/'/g, "''")}' AND deleted_at IS NULL`,
       ],
       { encoding: "utf-8", timeout: 15000 },
     );
@@ -344,10 +585,12 @@ function contextFor(
   dims: { scenes: Set<string>; factors: Set<string>; functions: Set<string> },
   dimIdOf: (dim: string, code: string) => string | null,
 ): Ctx {
+  const { registrations, presetRefs } = moduleRegistrationIndex(root, ns);
   return {
     services: unitIds(root, ns, "Services"),
     modules: unitIds(root, ns, "Modules"),
-    moduleBlocks: moduleRegistrationIndex(root, ns),
+    moduleBlocks: registrations,
+    presetRefs,
     scenes: dims.scenes,
     factors: dims.factors,
     functions: dims.functions,
@@ -380,16 +623,29 @@ function faceOf(rel: string): string {
 function moduleRegistrationIndex(
   root: string,
   ns: string,
-): Map<string, Set<string>> {
-  const index = new Map<string, Set<string>>();
+): {
+  registrations: Map<string, Set<string>>;
+  /** blockId → 引用该块 preset 的模块条目（moduleKey = `<面>/<moduleId>`；R14 判据） */
+  presetRefs: Map<string, Array<{ moduleKey: string; preset: string }>>;
+} {
+  const registrations = new Map<string, Set<string>>();
+  const presetRefs = new Map<
+    string,
+    Array<{ moduleKey: string; preset: string }>
+  >();
   for (const file of unitFiles(root, ns, "Modules", "module.json")) {
     const ids = new Set<string>();
+    const presets: Array<{ blockId: string; preset: string }> = [];
     const collect = (entries: unknown): void => {
       if (!Array.isArray(entries)) return;
       for (const e of entries) {
         if (typeof e === "string" && e.trim()) ids.add(e.trim());
-        else if (isRecord(e) && typeof e.id === "string" && e.id.trim())
+        else if (isRecord(e) && typeof e.id === "string" && e.id.trim()) {
           ids.add(e.id.trim());
+          // blockAssembly.blocks[].preset（可选）：选择面归组装，命中性由 R14 在块侧判定
+          if (typeof e.preset === "string" && e.preset.trim())
+            presets.push({ blockId: e.id.trim(), preset: e.preset.trim() });
+        }
       }
     };
     try {
@@ -407,12 +663,17 @@ function moduleRegistrationIndex(
     const id = basename(dirname(file));
     const faceKey = `${faceOf(relPath(root, file))}/${id}`;
     for (const key of new Set([faceKey, id])) {
-      const cur = index.get(key) ?? new Set<string>();
+      const cur = registrations.get(key) ?? new Set<string>();
       for (const v of ids) cur.add(v);
-      index.set(key, cur);
+      registrations.set(key, cur);
+    }
+    for (const p of presets) {
+      const cur = presetRefs.get(p.blockId) ?? [];
+      cur.push({ moduleKey: faceKey, preset: p.preset });
+      presetRefs.set(p.blockId, cur);
     }
   }
-  return index;
+  return { registrations, presetRefs };
 }
 
 function checkBlock(
@@ -468,6 +729,208 @@ function checkBlock(
     }
   }
 
+  // R12 preset-shape-invalid：presets[] 变体声明形状（block.schema.json#properties.presets：
+  // {id: kebab-case 且同块唯一, name: 非空}；定义归块、选择归 blockAssembly —— 与 R1 组合键哲学一致）
+  if ("presets" in data) {
+    const presets = data.presets;
+    if (!Array.isArray(presets)) {
+      out.push({
+        ns,
+        file: rel,
+        rule: "R12",
+        detail: `presets MUST 为数组（block.schema.json#properties.presets），实测 ${describeValue(presets)}`,
+      });
+    } else {
+      const seenIds = new Set<string>();
+      for (const p of presets) {
+        if (
+          !isRecord(p) ||
+          typeof p.id !== "string" ||
+          typeof p.name !== "string" ||
+          !p.name.trim()
+        ) {
+          out.push({
+            ns,
+            file: rel,
+            rule: "R12",
+            detail: `presets[] 元素 MUST 为 {id, name}（name 非空字符串），实测 ${describeValue(p)}`,
+          });
+          continue;
+        }
+        if (!/^[a-z][a-z0-9-]*$/.test(p.id)) {
+          out.push({
+            ns,
+            file: rel,
+            rule: "R12",
+            detail: `presets[].id='${p.id}' 非 kebab-case（^[a-z][a-z0-9-]*$）`,
+          });
+          continue;
+        }
+        if (seenIds.has(p.id)) {
+          out.push({
+            ns,
+            file: rel,
+            rule: "R12",
+            detail: `presets[].id='${p.id}' 重复（同块内 MUST 唯一）`,
+          });
+          continue;
+        }
+        seenIds.add(p.id);
+      }
+    }
+  }
+
+  // R14 preset-dangling：module blockAssembly.blocks[].preset MUST 命中本块 presets[].id
+  // （悬空引用 = 组装面选了不存在的变体；含本块未声明 presets 的情形）
+  {
+    const blockId =
+      typeof data.id === "string" && data.id.trim() ? data.id.trim() : "";
+    if (blockId) {
+      const declared = new Set<string>(
+        (Array.isArray(data.presets) ? data.presets : []).flatMap((p) =>
+          isRecord(p) && typeof p.id === "string" ? [p.id] : [],
+        ),
+      );
+      for (const ref of ctx.presetRefs.get(blockId) ?? []) {
+        if (!declared.has(ref.preset)) {
+          out.push({
+            ns,
+            file: rel,
+            rule: "R14",
+            detail: `模块 '${ref.moduleKey}' 的 blockAssembly.blocks[].preset='${ref.preset}' 不在本块 presets[]${declared.size === 0 ? "（本块未声明 presets）" : ""}`,
+          });
+        }
+      }
+    }
+  }
+
+  // R15 config-step-shape-invalid：configSteps[] 可配置项声明形状
+  // （block.schema.json#properties.configSteps：{key kebab 且同块唯一, title 非空,
+  //   uiSchema 对象, uiMode 枚举, handler 名格式}；产物纯数据——MUST NOT 内联函数体；
+  //   参照 R12 形状判据哲学）
+  if ("configSteps" in data) {
+    const steps = data.configSteps;
+    if (!Array.isArray(steps)) {
+      out.push({
+        ns,
+        file: rel,
+        rule: "R15",
+        detail: `configSteps MUST 为数组（block.schema.json#properties.configSteps），实测 ${describeValue(steps)}`,
+      });
+    } else {
+      const UI_MODES = new Set(["switch", "field", "dialog", "drawer"]);
+      const seenKeys = new Set<string>();
+      for (const s of steps) {
+        if (
+          !isRecord(s) ||
+          typeof s.key !== "string" ||
+          typeof s.title !== "string" ||
+          !s.title.trim() ||
+          typeof s.handler !== "string" ||
+          typeof s.uiMode !== "string"
+        ) {
+          out.push({
+            ns,
+            file: rel,
+            rule: "R15",
+            detail: `configSteps[] 元素 MUST 为 {key, title(非空), uiSchema(对象), uiMode, handler(字符串)}，实测 ${describeValue(s)}`,
+          });
+          continue;
+        }
+        if (!/^[a-z][a-z0-9-]*$/.test(s.key)) {
+          out.push({
+            ns,
+            file: rel,
+            rule: "R15",
+            detail: `configSteps[].key='${s.key}' 非 kebab-case（^[a-z][a-z0-9-]*$）`,
+          });
+          continue;
+        }
+        if (seenKeys.has(s.key)) {
+          out.push({
+            ns,
+            file: rel,
+            rule: "R15",
+            detail: `configSteps[].key='${s.key}' 重复（同块内 MUST 唯一——差量持久化键）`,
+          });
+          continue;
+        }
+        seenKeys.add(s.key);
+        if (!UI_MODES.has(s.uiMode)) {
+          out.push({
+            ns,
+            file: rel,
+            rule: "R15",
+            detail: `configSteps['${s.key}'].uiMode='${s.uiMode}' 非法（允许 ${[...UI_MODES].join("/")}）`,
+          });
+        }
+        if (!/^[a-zA-Z][a-zA-Z0-9_-]*$/.test(s.handler)) {
+          out.push({
+            ns,
+            file: rel,
+            rule: "R15",
+            detail: `configSteps['${s.key}'].handler='${s.handler}' 非注册表函数名格式（^[a-zA-Z][a-zA-Z0-9_-]*$）`,
+          });
+        }
+        if (!isRecord(s.uiSchema)) {
+          out.push({
+            ns,
+            file: rel,
+            rule: "R15",
+            detail: `configSteps['${s.key}'].uiSchema MUST 为对象（表单声明纯数据），实测 ${describeValue(s.uiSchema)}`,
+          });
+        }
+        if (
+          typeof s.uiSchema === "string" ||
+          typeof s.uiSchema === "function"
+        ) {
+          out.push({
+            ns,
+            file: rel,
+            rule: "R15",
+            detail: `configSteps['${s.key}'] 产物 MUST 保持纯数据（MUST NOT 内联函数体/表达式求值面）`,
+          });
+        }
+      }
+    }
+  }
+
+  // R16 preset-settings-schema-invalid：presets[].settingsSchema 契约（可选）——
+  // 声明后 MUST 属于支持子集且 presets[].settings 符合它；未声明 settingsSchema 的 preset
+  // 完全跳过（向后兼容：settings 形状仍由块实现自定义）。
+  if (Array.isArray(data.presets)) {
+    data.presets.forEach((p, index) => {
+      if (!isRecord(p) || !("settingsSchema" in p)) return;
+      const label =
+        typeof p.id === "string" && p.id.trim() ? p.id.trim() : `#${index}`;
+      const schemaPath = `presets[${label}].settingsSchema`;
+      const schemaIssues = validateSettingsSchema(p.settingsSchema, schemaPath);
+      for (const detail of schemaIssues)
+        out.push({ ns, file: rel, rule: "R16", detail });
+      // schema 自身不合法 ⇒ 无法据其判定 settings（schema 问题已报，避免连带噪音）
+      if (schemaIssues.length > 0 || !isRecord(p.settingsSchema)) return;
+      if ("settings" in p) {
+        for (const detail of validateSettingsAgainstSchema(
+          p.settingsSchema,
+          p.settings,
+          `presets[${label}].settings`,
+        ))
+          out.push({ ns, file: rel, rule: "R16", detail });
+      } else if (
+        Array.isArray(p.settingsSchema.required) &&
+        p.settingsSchema.required.length > 0
+      ) {
+        out.push({
+          ns,
+          file: rel,
+          rule: "R16",
+          detail: `presets[${label}].settings 缺失，但 settingsSchema 声明 required=${JSON.stringify(p.settingsSchema.required)}——声明契约即 MUST 提供 settings`,
+        });
+      }
+    });
+  }
+
+
   // R8 prototype-version-missing：有原型痕迹（b-v*.html / llm-tsx）时 prototypeVersion 必填
   if (!("prototypeVersion" in data)) {
     const blockId = basename(dirname(file));
@@ -481,8 +944,8 @@ function checkBlock(
     }
   }
 
-  // R10 design-leg-missing：block.json 存在 ⇒ Prototypes 侧有 b-v{N}.html 且源非桩
-  {
+  // R10 design-leg-missing：构建后判定；写前 declaration-only 阶段允许合法骨架尚不存在。
+  if (!DECLARATION_ONLY) {
     const blockId =
       typeof data.id === "string" && data.id.trim()
         ? data.id.trim()
@@ -603,9 +1066,17 @@ function checkBlock(
       }
       // R5b：声明 id 与库中该 code 的维度行 id 逐位一致（防 >2^53 舍入 / 手抄错位；
       // 经 rawIntegerText 取原始数字文本，绝不走 Number）
-      const declared =
-        rawIntegerText(dimObj.id) ??
-        (typeof dimObj.id === "number" ? String(dimObj.id) : "");
+      const idText = declaredCoordinateIdText(dimObj.id);
+      const declared = idText.text;
+      if (idText.reason === "unsafe-number") {
+        out.push({
+          ns,
+          file: rel,
+          rule: "R5b",
+          detail: `coordinates.${dim}.id 以 >2^53 的 JSON number 落盘且未走 bigint-safe 解析 ⇒ 精度已失（ID_JSON_PRECISION：id MUST 以 string 承载）`,
+        });
+        continue;
+      }
       if (!declared) {
         out.push({
           ns,
@@ -732,6 +1203,24 @@ function checkBlock(
         detail: "sharing.mode='shared' 时 MUST 声明 consumers[]（≥ 2）",
       });
     }
+    // R13 shared-evidence-missing：进入跨模块复用检索面的块 MUST 已声明 prototypeVersion
+    // （「无 demo 不入库」——同构 LCE 物料入库门槛；PASS 报告要求由推送档 declared-evidence 承接）
+    if (
+      mode === "shared" &&
+      Array.isArray(consumers) &&
+      consumers.length >= 1
+    ) {
+      const pv = data.prototypeVersion;
+      if (typeof pv !== "string" || !pv.trim()) {
+        out.push({
+          ns,
+          file: rel,
+          rule: "R13",
+          detail:
+            "sharing.mode='shared' 且 consumers ≥ 1 但缺 prototypeVersion——跨模块复用块 MUST 已有可验证原型（能力 block-module-app-integration :: shared-block-evidence-floor）",
+        });
+      }
+    }
   }
 }
 
@@ -853,12 +1342,15 @@ export function blockJsonState(opts: {
   rebuildBaseline: boolean;
   nsFilter: string | null;
   onlyArg: string | null;
+  declarationOnly?: boolean;
 }): BlockJsonOutcome {
   const OUT: string[] = [];
   const ERR: string[] = [];
-  const saved = SINK;
-  SINK = { out: (l) => OUT.push(l), err: (l) => ERR.push(l) };
+  const saved = { out: SINK.out, err: SINK.err };
+  SINK.out = (l) => OUT.push(l);
+  SINK.err = (l) => ERR.push(l);
   STRICT = opts.strict;
+  DECLARATION_ONLY = opts.declarationOnly ?? false;
   REBUILD_BASELINE = opts.rebuildBaseline;
   NS_FILTER_ARG = opts.nsFilter;
   ONLY_ARG = opts.onlyArg;
@@ -869,7 +1361,8 @@ export function blockJsonState(opts: {
     if (!(e instanceof ExitSignal)) throw e;
     rc = e.rc;
   } finally {
-    SINK = saved;
+    SINK.out = saved.out;
+    SINK.err = saved.err;
   }
   return { out: OUT, err: ERR, rc, blocked: false };
 }
@@ -877,10 +1370,38 @@ export function blockJsonState(opts: {
 /** 最近一次判定（同步判定核 ⇒ 同步报告面复用） */
 let LAST: BlockJsonOutcome = { out: [], err: [], rc: 0, blocked: false };
 
+/**
+ * R5b 的 id 文本解析（**ID_JSON_PRECISION 归口**，2026-10-17）：
+ * 合规形态 = **string**（该规约规则 3/4：id 语义 MUST string）；存量 block.json 以 JSON number 落盘
+ * （实测 909 处、全部 > 2^53）⇒ 经 `parseBigIntSafe` 解析为大数哨兵，再由 `rawIntegerText` 取
+ * **原始数字文本**（绝不 Number）。处置：
+ *   · string 且全数字 ⇒ 原文（合规形态）
+ *   · 大数哨兵 ⇒ 原始数字文本
+ *   · number 且**安全整数** ⇒ String(id)
+ *   · number 且**非安全整数** ⇒ reason="unsafe-number"（精度已失 ⇒ MUST 报，不得静默 stringify）
+ */
+export function declaredCoordinateIdText(id: unknown): {
+  text: string;
+  reason?: "unsafe-number";
+} {
+  const digits = /^-?\d+$/;
+  const raw = rawIntegerText(id);
+  if (raw !== null && digits.test(raw)) return { text: raw };
+  if (typeof id === "string") {
+    const t = id.trim();
+    return digits.test(t) ? { text: t } : { text: "" };
+  }
+  if (typeof id === "number") {
+    if (!Number.isSafeInteger(id)) return { text: "", reason: "unsafe-number" };
+    return { text: String(id) };
+  }
+  return { text: "" };
+}
+
 const gate = defineCheck({
   id: "block-json",
   label: "check-block-json",
-  flags: ["--strict", "--rebuild-baseline"],
+  flags: ["--strict", "--rebuild-baseline", "--declaration-only"],
   valueFlags: ["--ns"],
   // 检查层单输入档旗标：基座保留 `--only`（收敛为 `--scope`）⇒ 按 scopeValue 接线
   scopeValue: "block-json",
@@ -890,6 +1411,7 @@ const gate = defineCheck({
       rebuildBaseline: ctx.flags.has("--rebuild-baseline"),
       nsFilter: ctx.valueFlags.get("--ns")?.[0] ?? null,
       onlyArg: ctx.scopeValue,
+      declarationOnly: ctx.flags.has("--declaration-only"),
     });
     return [];
   },
@@ -909,6 +1431,52 @@ const gate = defineCheck({
     const bad = cases.filter(([rel, want]) => faceOf(rel) !== want);
     if (bad.length > 0)
       throw new Error(`faceOf 自测失败：${JSON.stringify(bad)}`);
+
+    // ── R5b id 文本解析（ID_JSON_PRECISION 归口；2026-10-17）正负例 ──
+    const big = (parseBigIntSafe('{"id":20113060547345252}') as { id: unknown })
+      .id; // 大数 ⇒ 哨兵串
+    const idCases: Array<{
+      name: string;
+      got: ReturnType<typeof declaredCoordinateIdText>;
+      want: string;
+      reason?: "unsafe-number";
+    }> = [
+      {
+        name: "字符串 id（合规形态）⇒ 原文",
+        got: declaredCoordinateIdText("20113060547345252"),
+        want: "20113060547345252",
+      },
+      {
+        name: "大数哨兵 ⇒ 原始数字文本（不经 Number）",
+        got: declaredCoordinateIdText(big),
+        want: "20113060547345252",
+      },
+      {
+        name: "小整数 number ⇒ String(id)",
+        got: declaredCoordinateIdText(42),
+        want: "42",
+      },
+      {
+        name: "非安全整数 number ⇒ 精度已失（报 reason）",
+        got: declaredCoordinateIdText(20113060547345252),
+        want: "",
+        reason: "unsafe-number",
+      },
+      {
+        name: "非数字字符串 ⇒ 空（交由缺失分支报）",
+        got: declaredCoordinateIdText("abc"),
+        want: "",
+      },
+    ];
+    const idBad = idCases.filter(
+      (c) => c.got.text !== c.want || c.got.reason !== c.reason,
+    );
+    if (idBad.length > 0)
+      throw new Error(
+        `declaredCoordinateIdText 自测失败：${JSON.stringify(
+          idBad.map((c) => ({ name: c.name, got: c.got })),
+        )}`,
+      );
     return 0;
   },
 });

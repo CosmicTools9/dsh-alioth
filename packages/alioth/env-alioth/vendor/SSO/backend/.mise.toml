@@ -1,12 +1,12 @@
 [tasks]
 # cargo 目标目录统一经映射取值（scripts/lib/cargo-target-dirs.sh）：SSO 是 root workspace
 # 成员 ⇒ 用途 check（<仓父目录>/.tmp/alioth-check）；MUST NOT 依赖 cwd 默认推导（根 target/）。
-setup = "cargo fetch && env CARGO_TARGET_DIR=\"$(bash ../../scripts/cargo-target.sh check)\" cargo check"
-dev = "bash ../../scripts/lib/guard-mise-task.sh SSO -- env CARGO_TARGET_DIR=\"$(bash ../../scripts/cargo-target.sh check)\" cargo run"
+setup = { description = "下载依赖并验证编译", run = "cargo fetch && env CARGO_TARGET_DIR=\"$(bash ../../scripts/cargo-target.sh check)\" cargo check" }
+dev = { description = "启动 SSO 后端开发服务器（guard 层级守卫）", run = "bash ../../scripts/lib/guard-mise-task.sh SSO -- env CARGO_TARGET_DIR=\"$(bash ../../scripts/cargo-target.sh check)\" cargo run" }
 # release 构建唯一入口 = scripts/sso/build.sh（内含目标目录映射 + DATABASE_URL 解密 + 产物校验）
-build = "bash ../../scripts/sso/build.sh --backend"
+build = { description = "构建独立 SSO 发布产物（sso/build.sh：目标目录映射 + DATABASE_URL 解密 + 产物校验）", run = "bash ../../scripts/sso/build.sh --backend" }
 # 独立部署：构建并部署为单独应用（由 scripts/sso/deploy.sh 处理）
-deploy = "bash ../../scripts/sso/deploy.sh --target ${SSO_TARGET:-Release/SSO} --release --restart"
+deploy = { description = "构建并部署独立 SSO 到目标目录（SSO_TARGET 覆写，默认 Release/SSO）", run = "bash ../../scripts/sso/deploy.sh --target ${SSO_TARGET:-Release/SSO} --release --restart" }
 # 测试任务固定指向 aliothstudio_test 层级（ENVIRONMENT_SPEC §6.7）。
 # mise 默认从 .env 加载 dev 库的 DATABASE_URL，会被层级守卫拒绝，因此这里
 # 显式覆盖为规范的测试库连接串（与 scripts/db/reset-db.sh 的 whoami 约定一致）。
@@ -15,11 +15,11 @@ deploy = "bash ../../scripts/sso/deploy.sh --target ${SSO_TARGET:-Release/SSO} -
 # 版本行 / 序列表），并行会互相踩踏（2026-09-27 实测：并行随机 1 失败且在 ngac 用例间轮换，
 # 串行 174/174 全绿）。与 scripts/test-all.sh 的 run_rust_tests_db（DB-heavy 强制串行）同口径；
 # 串行用 env（`[test] test-threads` 会被 cargo 静默忽略，见 scripts/pre/gates.ts 该条规则）。
-test = "RUST_TEST_THREADS=1 DATABASE_URL=\"${SSO_TEST_DATABASE_URL:-postgres://$(whoami)@localhost:5432/aliothstudio_test}\" bash ../../scripts/lib/guard-mise-task.sh SSO --mode test -- env CARGO_TARGET_DIR=\"$(bash ../../scripts/cargo-target.sh check)\" cargo test"
-lint = "env CARGO_TARGET_DIR=\"$(bash ../../scripts/cargo-target.sh check)\" cargo clippy -- -D warnings && cargo fmt --check"
+test = { description = "运行 DB 集成测试（串行；共享 aliothstudio_test，SSO_TEST_DATABASE_URL 可覆写）", run = "RUST_TEST_THREADS=1 DATABASE_URL=\"${SSO_TEST_DATABASE_URL:-postgres://$(whoami)@localhost:5432/aliothstudio_test}\" bash ../../scripts/lib/guard-mise-task.sh SSO --mode test -- env CARGO_TARGET_DIR=\"$(bash ../../scripts/cargo-target.sh check)\" cargo test" }
+lint = { description = "运行 clippy 和格式化检查", run = "env CARGO_TARGET_DIR=\"$(bash ../../scripts/cargo-target.sh check)\" cargo clippy -- -D warnings && cargo fmt --check" }
 # 无独立 workspace（根 workspace 成员）：-p 限定只清本包产物，避免清空共享缓存
 # （目标目录 = 映射 check，MUST 与构建同源，否则清不到真实产物）
-clean = "env CARGO_TARGET_DIR=\"$(bash ../../scripts/cargo-target.sh check)\" cargo clean -p gateway-sso"
+clean = { description = "清理本包构建产物（-p 限定，保留共享缓存）", run = "env CARGO_TARGET_DIR=\"$(bash ../../scripts/cargo-target.sh check)\" cargo clean -p gateway-sso" }
 
 [env]
 # ns 形态（2026-08-14 收敛）：env 真相源 = Deploy/{NAMESPACE}/.env（decrypt-env.sh 按

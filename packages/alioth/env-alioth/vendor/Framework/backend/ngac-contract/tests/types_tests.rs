@@ -61,6 +61,41 @@ fn test_pdp_check_batch_response_serde() {
 }
 
 #[test]
+fn test_pdp_evaluate_serde_uses_shared_decision_action() {
+    let req = PdpEvaluateRequest {
+        user_id: 42,
+        decision: CheckItem {
+            resource: "engineers:0".into(),
+            action: "read".into(),
+        },
+        list_types: vec!["engineers".into(), "departments".into()],
+        columns: true,
+        resource_tables: [("engineers".to_string(), "zc_id_identity".to_string())]
+            .into_iter()
+            .collect(),
+    };
+    let json = serde_json::to_string(&req).unwrap();
+    assert!(json.contains("\"user_id\":\"42\""));
+    assert!(json.contains("zc_id_identity"));
+    let back: PdpEvaluateRequest = serde_json::from_str(&json).unwrap();
+    assert_eq!(back.decision.action, "read");
+    assert_eq!(back.list_types.len(), 2);
+    assert!(back.columns);
+    assert_eq!(
+        back.resource_tables.get("engineers").map(String::as_str),
+        Some("zc_id_identity")
+    );
+}
+
+#[test]
+fn test_pdp_evaluate_serde_legacy_payload_without_resource_tables() {
+    // 旧 Gateway 载荷（缺 resource_tables 字段）⇒ 空映射（serde default，行为回退不变）。
+    let legacy = r#"{"user_id":"42","decision":{"resource":"engineers:0","action":"read"},"list_types":["engineers"],"columns":false}"#;
+    let back: PdpEvaluateRequest = serde_json::from_str(legacy).unwrap();
+    assert!(back.resource_tables.is_empty());
+}
+
+#[test]
 fn test_ngac_error_display() {
     let err = NgacError::HttpError("connection refused".to_string());
     assert!(err.to_string().contains("connection refused"));

@@ -20,9 +20,6 @@ rand = { workspace = true }
 common = { path = "../common" }
 crc32fast = "1.3"
 
-[dev-dependencies]
-criterion = { workspace = true, features = ["async_tokio"] }
-
-[[bench]]
-name = "encoding_benchmarks"
-harness = false
+# 继承平台根 [workspace.lints.cargo]（cargo 1.100 目录 manifest 裁决，见根 Cargo.toml）。
+[lints]
+workspace = true

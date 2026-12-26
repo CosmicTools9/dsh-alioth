@@ -31,6 +31,8 @@
       "group": "execution",
       "order": 0,
       "icon": "ListTree",
+      "preset": "compact",
+      "blockVersion": "0.2.0",
     },
   ],
   "serviceBindings": {
@@ -39,6 +41,11 @@
   },
 }
 ```
+
+字段说明：`preset`（可选）= 选用的块预设变体 id，MUST 引用该块 `block.json#presets[].id`
+（定义归块、选择归组装；悬空由 `check-block-json.ts` R14 阻断）；`blockVersion`（可选）= 本模块
+已对齐的 `block.json#version` 依赖钉——缺省 = `unpinned`，与当前块版本不等 = `pending`
+（Meta `GET /blocks` 的 `sharing.consumerStatus` 派生，`?updates=pending` 过滤待跟进面）。
 
 ## 配套顶级字段
 

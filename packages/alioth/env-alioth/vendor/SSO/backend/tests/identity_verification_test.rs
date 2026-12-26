@@ -124,22 +124,25 @@ async fn setup_user(pool: &PgPool) -> i64 {
 }
 
 async fn cleanup_user(pool: &PgPool, user_id: i64) {
-    sqlx::query("DELETE FROM isahl_auth.identity_verifications WHERE user_id = $1")
-        .bind(user_id)
-        .execute(pool)
-        .await
-        .ok();
+    ::common::testing::cleanup_exec!(
+        pool,
+        "DELETE FROM isahl_auth.identity_verifications WHERE user_id = $1",
+        user_id
+    )
+    .ok();
     // auth_user_emails 入边 FK 无 ON DELETE CASCADE：先删邮箱行再删账号
-    sqlx::query("DELETE FROM isahl_auth.auth_user_emails WHERE fk_user = $1")
-        .bind(user_id)
-        .execute(pool)
-        .await
-        .ok();
-    sqlx::query("DELETE FROM isahl_auth.auth_users WHERE id = $1")
-        .bind(user_id)
-        .execute(pool)
-        .await
-        .ok();
+    ::common::testing::cleanup_exec!(
+        pool,
+        "DELETE FROM isahl_auth.auth_user_emails WHERE fk_user = $1",
+        user_id
+    )
+    .ok();
+    ::common::testing::cleanup_exec!(
+        pool,
+        "DELETE FROM isahl_auth.auth_users WHERE id = $1",
+        user_id
+    )
+    .ok();
 }
 
 #[tokio::test]

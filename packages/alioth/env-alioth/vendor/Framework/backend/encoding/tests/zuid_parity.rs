@@ -1,11 +1,15 @@
+use common::sql_dispatch::{DynamicSql, Ident, SqlPart};
 use encoding::zuid::{PeerType, ZuidGenerator};
-use sqlx::{AssertSqlSafe, PgPool};
+use sqlx::PgPool;
+use std::sync::LazyLock;
 
 async fn setup_pool() -> sqlx::PgPool {
-    sqlx::PgPool::connect(&common::testing::test_database_url())
-        .await
-        .expect("Failed to connect to test database")
+    common::testing::connect_test_db().await
 }
+
+/// 同二进制并行用例会同时 DROP/CREATE 同一批 zuid 函数（`tuple concurrently updated`）⇒ 用例级串行。
+static ZUID_FIXTURE_LOCK: LazyLock<tokio::sync::Mutex<()>> =
+    LazyLock::new(|| tokio::sync::Mutex::new(()));
 
 async fn setup_zuid_functions(pool: &PgPool) {
     sqlx::query("CREATE SCHEMA IF NOT EXISTS isahl")
@@ -24,8 +28,14 @@ async fn setup_zuid_functions(pool: &PgPool) {
         "zuid_extract_timestamp_raw",
         "zuid_extract_sequence",
     ] {
-        let drop_sql = format!("DROP FUNCTION IF EXISTS isahl.{}(BIGINT)", f);
-        sqlx::query(AssertSqlSafe(drop_sql.as_str()))
+        let drop_sql = DynamicSql::build(
+            "DROP FUNCTION IF EXISTS isahl.{}(BIGINT)",
+            &[SqlPart::Ident(
+                Ident::parse(f).expect("闭集函数名恒为合法标识符"),
+            )],
+        )
+        .expect("模板与实参恒配平");
+        sqlx::query(drop_sql.sql_safe())
             .execute(pool)
             .await
             .unwrap_or_default();
@@ -190,6 +200,7 @@ async fn setup_zuid_functions(pool: &PgPool) {
 
 #[tokio::test]
 async fn test_zuid_generation_matches_postgresql() {
+    let _guard = ZUID_FIXTURE_LOCK.lock().await;
     let pool = setup_pool().await;
     setup_zuid_functions(&pool).await;
 
@@ -214,6 +225,7 @@ async fn test_zuid_generation_matches_postgresql() {
 
 #[tokio::test]
 async fn test_zuid_extraction_functions_match_postgresql() {
+    let _guard = ZUID_FIXTURE_LOCK.lock().await;
     let pool = setup_pool().await;
     setup_zuid_functions(&pool).await;
 
@@ -265,6 +277,7 @@ async fn test_zuid_extraction_functions_match_postgresql() {
 
 #[tokio::test]
 async fn test_custom_zuid_postgresql_extraction() {
+    let _guard = ZUID_FIXTURE_LOCK.lock().await;
     let pool = setup_pool().await;
     setup_zuid_functions(&pool).await;
 

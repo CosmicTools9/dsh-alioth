@@ -84,7 +84,7 @@ async fn insert_event(pool: &PgPool, label: &str, flow_id: i64, lk_urgent: Optio
     sqlx::query(
         r#"INSERT INTO isahl.zc_id_process_rr_operation
            (id, code, ref_left, ref_right, comments, created_by_id)
-           VALUES (isahl.gen_next_uid(791), 'approve', $1, $2, $3, 1)"#,
+           VALUES (isahl.gen_next_uid(494), 'approve', $1, $2, $3, 1)"#,
     )
     .bind(flow_id)
     .bind(op_id)
@@ -94,7 +94,7 @@ async fn insert_event(pool: &PgPool, label: &str, flow_id: i64, lk_urgent: Optio
     .unwrap();
     sqlx::query(
         r#"INSERT INTO isahl.zc_id_operation_rr_event (id, ref_left, ref_right, created_by_id)
-           VALUES (isahl.gen_next_uid(267), $1, $2, 1)"#,
+           VALUES (isahl.gen_next_uid(329), $1, $2, 1)"#,
     )
     .bind(op_id)
     .bind(even_id)
@@ -153,7 +153,7 @@ async fn set_status(pool: &PgPool, instance_id: i64, code: &str, notice: &str) {
         Some(id) => id,
         None => sqlx::query_scalar::<_, i64>(
             r#"INSERT INTO isahl."zc_id_stus-approve" (id, code, notice, flag)
-               VALUES (isahl.gen_next_uid(73), $1, $2, 'end') RETURNING id"#,
+               VALUES (isahl.gen_next_uid(101), $1, $2, 'end') RETURNING id"#,
         )
         .bind(code)
         .bind(notice)
@@ -163,7 +163,7 @@ async fn set_status(pool: &PgPool, instance_id: i64, code: &str, notice: &str) {
     };
     sqlx::query(
         r#"INSERT INTO isahl."zc_id_lifecycle_r_primary-status" (id, ref_left, ref_right)
-           VALUES (isahl.gen_next_uid(260), $1, $2)"#,
+           VALUES (isahl.gen_next_uid(317), $1, $2)"#,
     )
     .bind(instance_id)
     .bind(sid)
@@ -198,7 +198,7 @@ async fn insert_instance(
     if let Some(ev) = event_id {
         sqlx::query(
             r#"INSERT INTO isahl.zc_id_operation_rr_event (id, ref_left, ref_right, created_by_id)
-               VALUES (isahl.gen_next_uid(267), $1, $2, 1)"#,
+               VALUES (isahl.gen_next_uid(329), $1, $2, 1)"#,
         )
         .bind(instance_id)
         .bind(ev)
@@ -323,7 +323,7 @@ async fn test_enriched_handler_default_list() {
         .as_str()
         .and_then(|s| s.parse::<i64>().ok())
         .or_else(|| body["page_size"].as_i64());
-    assert_eq!(page_size, Some(50), "page_size defaults to 50");
+    assert_eq!(page_size, Some(20), "page_size defaults to ListQuery 单源缺省 20（原 50 随分页请求面收敛统一；活跃调用方均显式传 pageSize，见 converge-pagination-request-shape）");
 }
 
 #[tokio::test]
@@ -484,7 +484,7 @@ async fn test_enriched_todo_scope_filters_by_assignee() {
     .unwrap();
     sqlx::query(
         r#"INSERT INTO isahl.zc_id_operation_rr_event (id, ref_left, ref_right, created_by_id)
-           VALUES (isahl.gen_next_uid(267), $1, $2, 1)"#,
+           VALUES (isahl.gen_next_uid(329), $1, $2, 1)"#,
     )
     .bind(op_id)
     .bind(ev_assign)
@@ -495,7 +495,7 @@ async fn test_enriched_todo_scope_filters_by_assignee() {
     sqlx::query(
         r#"INSERT INTO isahl.zc_id_process_rr_operation
            (id, code, ref_left, ref_right, comments, created_by_id)
-           VALUES (isahl.gen_next_uid(791), 'approve', $1, $2, $3, 1)"#,
+           VALUES (isahl.gen_next_uid(494), 'approve', $1, $2, $3, 1)"#,
     )
     .bind(flow)
     .bind(op_id)
@@ -941,7 +941,7 @@ async fn test_enriched_scope_all_requires_admin() {
 async fn test_reappeal_original_link_roundtrip() {
     use approval::models::{ApprovalInstance, CreateApprovalInstanceRequest};
     use approval::repositories::ApprovalInstanceRepository;
-    use approval::services::ApprovalInstanceService;
+    use crud::repository::AliothRepository;
 
     let pool = connect_test_db().await;
     setup_test_schema(&pool).await.unwrap();
@@ -968,8 +968,8 @@ async fn test_reappeal_original_link_roundtrip() {
     .expect("字符串形态 original_id 应被接受");
     assert_eq!(by_text.original_id, Some(source), "字符串形态解析为同一 id");
 
-    let svc = ApprovalInstanceService::new(ApprovalInstanceRepository::new(pool.clone()));
-    let reappeal: ApprovalInstance = svc.create(by_number, emp).await.expect("带链创建");
+    let repo = ApprovalInstanceRepository::new(pool.clone());
+    let reappeal: ApprovalInstance = repo.create(by_number, emp).await.expect("带链创建");
     let stored: Option<String> = sqlx::query_scalar(
         r#"SELECT meta->>'original_id' FROM isahl."zc_id_oper-approve" WHERE id = $1"#,
     )
@@ -979,7 +979,7 @@ async fn test_reappeal_original_link_roundtrip() {
     .unwrap();
     assert_eq!(stored, Some(source.to_string()), "meta.original_id 落值");
 
-    let plain: ApprovalInstance = svc
+    let plain: ApprovalInstance = repo
         .create(
             CreateApprovalInstanceRequest {
                 node_name: format!("plain-{code}"),
@@ -1001,7 +1001,7 @@ async fn test_reappeal_original_link_roundtrip() {
     assert!(plain_meta.is_none(), "无链实例 meta 保持 NULL");
 
     // update 路径（同样含 raw 字符串 SQL）：改标题后仍能读写（回归：行尾反斜杠字面量曾致语法错误）
-    let updated = svc
+    let updated = repo
         .update(
             reappeal.id,
             approval::models::UpdateApprovalInstanceRequest {

@@ -12,6 +12,7 @@ pub mod biz;
 
 pub use biz::models as biz_models;
 pub use biz::repositories as biz_repositories;
+pub use biz::scale as biz_scale;
 
 pub mod handlers;
 pub mod service;

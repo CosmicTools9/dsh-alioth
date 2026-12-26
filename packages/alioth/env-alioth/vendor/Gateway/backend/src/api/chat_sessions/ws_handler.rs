@@ -4,7 +4,8 @@
 //! generates an AI response via the orchestrator, and sends the
 //! serialized `ChatMessageResponse` JSON back.
 
-use super::orchestrator::{SessionOrchestrator, TurnInput};
+use super::orchestrator::{NewMessage, SessionOrchestrator, TurnInput};
+use super::ports::MessageStorePort;
 use super::{build_orchestrator, extract_user_id};
 use crate::api::chat_sessions::context_envelope::ChatContextEnvelope;
 use crate::i18n::I18nManagerRef;
@@ -30,6 +31,9 @@ struct WsIncoming {
     knowledge_context: Option<String>,
     /// Agent 路由提示（顶层兄弟字段，wire 规范，D5；与 context 内旧键兼容）
     suggested_agent: Option<String>,
+    /// 本轮业务对象引用 `{table, id}`（顶层兄弟字段；HTTP 与 WS MUST 经同一归一实现，
+    /// 见 `super::linked_work`）。MUST NOT 内嵌 `context`。
+    linked_work: Option<serde_json::Value>,
     /// 模型档位（chat 模型切换）："deep" | "flash"；缺省 = deep（主模型）
     model: Option<String>,
 }
@@ -44,8 +48,6 @@ pub struct ChatWsSession {
     i18n: I18nManagerRef,
     user_id: Option<i64>,
     locale: String,
-    /// 当前轮生成取消信号（每消息帧重建；cancel 帧置位）
-    cancel_tx: Option<tokio::sync::watch::Sender<bool>>,
     /// 心跳未收 Pong 计数（连续 2 次 → 断开，D2.10）
     pong_missed: u8,
 }
@@ -88,6 +90,10 @@ fn stream_frame(ev: super::orchestrator::TurnStreamEvent) -> String {
             "output": output
         })
         .to_string(),
+        // A2UI 增量帧：message 为单条 A2UI v1.0 消息；final 仍携带完整 surface。
+        super::orchestrator::TurnStreamEvent::A2ui(message) => {
+            serde_json::json!({ "type": "a2ui", "message": message }).to_string()
+        }
     }
 }
 
@@ -138,11 +144,13 @@ impl StreamHandler<Result<ws::Message, ws::ProtocolError>> for ChatWsSession {
                     }
                 };
 
-                // D2.9：cancel 帧 → 置位当前轮取消信号（无 in-flight 轮则空操作）
+                // D2.9：cancel 帧 → 经 generation registry 取消本会话在途回合
+                //（单飞保证 ≤1 在途 ⇒ latest 即当前轮；单源，无需 actor 持状态）
                 if body.frame_type.as_deref() == Some("cancel") {
-                    if let Some(tx) = &self.cancel_tx {
-                        let _ = tx.send(true);
-                    }
+                    let sid = self.session_id;
+                    tokio::spawn(async move {
+                        let _ = super::generation::cancel_latest(sid).await;
+                    });
                     return;
                 }
 
@@ -173,10 +181,8 @@ impl StreamHandler<Result<ws::Message, ws::ProtocolError>> for ChatWsSession {
                 )
                 .to_session_context();
 
-                // 本轮取消通道：actor 持 sender（cancel 帧置位），turn 持 receiver
-                let (cancel_tx, cancel_rx) = tokio::sync::watch::channel(false);
-                self.cancel_tx = Some(cancel_tx);
-
+                // 单飞（跨传输统一）：HTTP 或 WS 已有在途回合 → 错误帧（语义同 409）。
+                // 判定在 spawned 任务内 await（StreamHandler 同步上下文不可 await）。
                 tokio::spawn(async move {
                     // 每帧调 build_orchestrator：内部 `SHARED_ORCHESTRATOR` OnceLock 使
                     // 首轮后仅为 Arc 克隆（≈免费），故保留每帧调用；组装逻辑收在
@@ -185,13 +191,22 @@ impl StreamHandler<Result<ws::Message, ws::ProtocolError>> for ChatWsSession {
                     // 流式回调专用 addr（主 addr 后续被 add_message 错误路径 move）
                     let addr_for_chunks = addr.clone();
 
+                    // 单飞（跨传输统一）：HTTP 或 WS 已有在途回合 → 错误帧（语义同 409）
+                    if super::generation::has_in_flight(session_id).await {
+                        addr.do_send(ChatResult(error_frame("GENERATION_IN_PROGRESS")));
+                        return;
+                    }
+
                     if let Err(e) = orchestrator
                         .add_message(
                             session_id,
-                            &message,
-                            context,
-                            body.attachments,
-                            body.knowledge_refs,
+                            NewMessage {
+                                content: message,
+                                context,
+                                attachments: body.attachments,
+                                knowledge_refs: body.knowledge_refs,
+                                linked_work: body.linked_work,
+                            },
                             user_id,
                         )
                         .await
@@ -199,6 +214,20 @@ impl StreamHandler<Result<ws::Message, ws::ProtocolError>> for ChatWsSession {
                         addr.do_send(ChatResult(error_frame(&e)));
                         return;
                     }
+
+                    // 回合登记（单源）：generation_id = 本轮用户消息 id（与 HTTP 同源）；
+                    // 此后 /response、/cancel、409 单飞对本 WS 回合成立
+                    let message_store =
+                        super::adapters::db_message::SqlxMessageAdapter::new(pool.clone());
+                    let generation_id =
+                        match message_store.get_last_user_message_row(session_id).await {
+                            Ok(Some(row)) => row.id,
+                            _ => {
+                                addr.do_send(ChatResult(error_frame("NO_USER_MESSAGE")));
+                                return;
+                            }
+                        };
+                    let cancel_rx = super::generation::start(session_id, generation_id).await;
 
                     let input = TurnInput {
                         session_id,
@@ -223,12 +252,29 @@ impl StreamHandler<Result<ws::Message, ws::ProtocolError>> for ChatWsSession {
                         .await
                     {
                         Ok(result) => {
+                            // 结轮（单源）：终态落 registry——轮询端点可观察
+                            super::generation::finish(
+                                session_id,
+                                generation_id,
+                                super::generation::GenerationStatus::Completed(Box::new(
+                                    result.message.clone(),
+                                )),
+                            )
+                            .await;
                             // 终止帧：{"type":"final", ...ChatMessageResponse}
                             // （含 id/agent_code，前端 resolve；content 与增量帧累积一致）
                             let frame = final_frame(&result.message);
                             addr.do_send(ChatResult(frame));
                         }
                         Err(e) => {
+                            super::generation::finish(
+                                session_id,
+                                generation_id,
+                                super::generation::GenerationStatus::Failed(
+                                    super::db_llm_config::visible_message(&e).to_string(),
+                                ),
+                            )
+                            .await;
                             addr.do_send(ChatResult(error_frame(&e)));
                         }
                     }
@@ -275,7 +321,6 @@ pub async fn ws_connect(
         i18n: i18n_manager.get_ref().clone(),
         user_id,
         locale,
-        cancel_tx: None,
         pong_missed: 0,
     };
 
@@ -300,7 +345,41 @@ mod tests {
             suggested_actions: vec![],
             usage: None,
             knowledge_refs: None,
+            tool_calls: Some(serde_json::json!([{
+                "name": "query_sql",
+                "arguments": { "query": "SELECT 1" },
+                "success": true,
+                "output": "1"
+            }])),
         }
+    }
+
+    /// final 帧透传 tool_calls（溯源抽屉数据面）：4 键形态原样透出。
+    #[test]
+    fn final_frame_carries_tool_calls_provenance() {
+        let frame = final_frame(&sample_response());
+        let v: serde_json::Value = serde_json::from_str(&frame).unwrap();
+        assert_eq!(v["type"], "final");
+        let calls = v["tool_calls"].as_array().expect("final 帧应含 tool_calls");
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0]["name"], "query_sql");
+        assert_eq!(calls[0]["success"], true);
+        assert_eq!(calls[0]["output"], "1");
+    }
+
+    /// 无工具调用的响应 MUST 省略 tool_calls 字段（旧消息缺省，向后兼容）。
+    #[test]
+    fn final_frame_omits_tool_calls_when_absent() {
+        let mut resp = sample_response();
+        resp.tool_calls = None;
+        let frame = final_frame(&resp);
+        let v: serde_json::Value = serde_json::from_str(&frame).unwrap();
+        assert!(
+            v.get("tool_calls").is_none(),
+            "无记录时不得出现空数组/空对象"
+        );
+        assert_eq!(v["content"], "你好", "既有字段不破坏");
+        assert_eq!(v["agent_code"], "general");
     }
 
     /// 出向终止帧：`{"type":"final", ...ChatMessageResponse}`（前端据此 resolve）。
@@ -354,6 +433,17 @@ mod tests {
         assert_eq!(end["event"], "end");
         assert!(end["success"].as_bool().unwrap());
         assert_eq!(end["output"], "ok");
+
+        // A2UI 增量帧：单条消息原样封在 message 键下。
+        let a2ui: serde_json::Value =
+            serde_json::from_str(&stream_frame(TurnStreamEvent::A2ui(serde_json::json!({
+                "version": "1.0",
+                "createSurface": {"surfaceId": "s", "catalogId": "c"}
+            }))))
+            .unwrap();
+        assert_eq!(a2ui["type"], "a2ui");
+        assert_eq!(a2ui["message"]["version"], "1.0");
+        assert_eq!(a2ui["message"]["createSurface"]["surfaceId"], "s");
     }
 
     /// 入向消息帧解析（消息 + context + model）。

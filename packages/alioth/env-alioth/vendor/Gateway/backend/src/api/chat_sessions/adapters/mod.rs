@@ -10,3 +10,4 @@ pub mod org_policy_action;
 pub mod strategy_action;
 pub mod system_config_action;
 pub mod tool_bridge;
+pub mod web_tools;

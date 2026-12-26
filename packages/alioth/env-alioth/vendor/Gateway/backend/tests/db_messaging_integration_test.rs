@@ -46,22 +46,19 @@ async fn ensure_test_user(pool: &PgPool, uid: i64) -> i64 {
 /// 删除测试用户及其站内信
 async fn cleanup_test_user(pool: &PgPool, uid: i64) {
     // 邮箱先于账号删（auth_user_emails.fk_user FK 无级联）
-    sqlx::query("DELETE FROM isahl_auth.auth_user_emails WHERE fk_user = $1")
-        .bind(uid)
-        .execute(pool)
-        .await
-        .ok();
-    sqlx::query("DELETE FROM isahl_auth.auth_users WHERE id = $1")
-        .bind(uid)
-        .execute(pool)
-        .await
-        .ok();
-    sqlx::query(
-        "DELETE FROM isahl.zc_id_message WHERE created_by_id = $1 OR $1 = ANY(ak_benefit_user)",
+    ::common::testing::cleanup_exec!(
+        pool,
+        "DELETE FROM isahl_auth.auth_user_emails WHERE fk_user = $1",
+        uid
     )
-    .bind(uid)
-    .execute(pool)
-    .await
+    .ok();
+    ::common::testing::cleanup_exec!(pool, "DELETE FROM isahl_auth.auth_users WHERE id = $1", uid)
+        .ok();
+    ::common::testing::cleanup_exec!(
+        pool,
+        "DELETE FROM isahl.zc_id_message WHERE created_by_id = $1 OR $1 = ANY(ak_benefit_user)",
+        uid
+    )
     .ok();
 }
 

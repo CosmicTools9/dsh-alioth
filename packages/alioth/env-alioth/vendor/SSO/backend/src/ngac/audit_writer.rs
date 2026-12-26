@@ -17,6 +17,8 @@
 
 use sqlx::PgConnection;
 
+use common::sql_dispatch::{DynamicSql, Ident, SqlPart};
+
 /// 一条策略变更审计记录。
 pub struct AuditRecord {
     /// `insert` / `update` / `delete`
@@ -74,12 +76,14 @@ pub async fn row_mirror_tx(
         "row_mirror_tx: table not in whitelist: {}",
         table
     );
-    let sql = format!(
+    // 表名硬编码白名单（上方 debug_assert 校验），经受校验标识符槽注入（非用户输入）
+    let table_ident = Ident::parse(table).map_err(|e| sqlx::Error::Protocol(e.to_string()))?;
+    let sql = DynamicSql::build(
         "SELECT to_jsonb(t) FROM (SELECT * FROM isahl_auth.{} WHERE id = $1) t",
-        table
-    );
-    // 表名硬编码白名单（上方 debug_assert 校验），无用户输入拼接
-    sqlx::query_scalar::<_, serde_json::Value>(sqlx::AssertSqlSafe(sql))
+        &[SqlPart::Ident(table_ident)],
+    )
+    .map_err(|e| sqlx::Error::Protocol(e.to_string()))?;
+    sqlx::query_scalar::<_, serde_json::Value>(sql.sql_safe())
         .bind(id)
         .fetch_optional(&mut *tx)
         .await

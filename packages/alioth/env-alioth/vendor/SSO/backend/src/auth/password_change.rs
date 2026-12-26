@@ -12,6 +12,7 @@ use serde::Deserialize;
 use super::jwt::{decode_token_any, Claims};
 use super::login::AuthError;
 use super::password::{self, hash_password_async, verify_password_async};
+use super::revoke_all_user_refresh_tokens;
 use super::session::SessionManager;
 
 #[derive(Debug, Deserialize)]
@@ -138,10 +139,13 @@ pub async fn change_password(
     }
 
     // 8. 撤销该用户所有 refresh token（防止续期）
-    let _ = sqlx::query("UPDATE isahl_auth.refresh_tokens SET revoked = TRUE WHERE user_id = $1")
-        .bind(user_id)
-        .execute(pool.get_ref())
-        .await;
+    if let Err(e) = revoke_all_user_refresh_tokens(pool.get_ref(), user_id).await {
+        log::error!(
+            "Failed to revoke refresh tokens after password change for user {}: {}",
+            user_id,
+            e
+        );
+    }
 
     // 9. 吊销该用户所有活跃 sso_sessions，使已签发的 access_token 在会话层失效
     //    （access_token 本身为无状态 JWT，仍可在 15 分钟窗口内使用，但无法据此建立/恢复会话）
@@ -173,18 +177,10 @@ mod tests {
     use super::*;
     use crate::auth::session::is_session_active;
 
-    /// 连接规范测试库（与 scripts/db/reset-db.sh --test 约定一致）。
-    /// 可通过 `DATABASE_URL` 或 `SSO_TEST_DATABASE_URL` 覆盖。
+    /// 连接规范测试库（共享设施 `common::testing::connect_test_db`）；
+    /// DSN 解析与 `*_test` 强制校验均由该设施承担（MUST NOT 各自手搓 URL）。
     async fn test_pool() -> sqlx::PgPool {
-        let url = std::env::var("DATABASE_URL")
-            .or_else(|_| std::env::var("SSO_TEST_DATABASE_URL"))
-            .unwrap_or_else(|_| {
-                let user = std::env::var("USER").unwrap_or_else(|_| "william.d.zk".to_string());
-                format!("postgres://{}@localhost:5432/aliothstudio_test", user)
-            });
-        sqlx::PgPool::connect(&url)
-            .await
-            .expect("无法连接测试库，请先运行 `bash scripts/db/reset-db.sh --test`")
+        common::testing::connect_test_db().await
     }
 
     /// 改密后应吊销该用户全部活跃 session，使旧 token 在会话层失效。

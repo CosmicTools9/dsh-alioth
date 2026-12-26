@@ -2,16 +2,7 @@
 /// <reference types="bun" />
 
 // ── 判定面注入（旧自解析 argv 移除；由基座 ctx 供给）──────────────────────
-class ExitSignal {
-  constructor(readonly rc: number) {}
-}
-let SINK: { out: (l: string) => void; err: (l: string) => void } = {
-  out: (l) => process.stdout.write(`${l}\n`),
-  err: (l) => process.stderr.write(`${l}\n`),
-};
-const exit: (rc: number) => never = (rc) => {
-  throw new ExitSignal(rc);
-};
+const { SINK } = createScaffold();
 let SELF_TEST_MODE = false;
 let NEXT_PORT: string | null = null;
 let REQUIRE_CANDIDATES = false;
@@ -43,16 +34,21 @@ import { tmpdir } from "node:os";
 import { fileURLToPath } from "node:url";
 import { portSlotsFromPortsConf } from "../lib/table-code-registry.ts";
 import { dirname, join, relative, resolve } from "path";
-import { css, js } from "../lib/parsers.ts";
+import { css, js, type CssNode } from "../lib/parsers.ts";
 // @ts-ignore — 框架 vite 预设为 JS 模块（无 .d.ts），按其运行时契约使用
 import { defineModuleViteConfig } from "../../Framework/frontend/config/vite/index.js";
 // 单副本清单**唯一正本**（正本 = 预设侧的 `singletons.ts`；此处派生，MUST NOT 复制字面）
 import { SINGLETON_DEDUPE as REQUIRED_SINGLETON_DEDUPE } from "../../Framework/frontend/config/vite/singletons.ts";
 import { defineCheck } from "./lib/check-interface";
+import { ExitSignal, createScaffold, exit } from "./lib/check-scaffold";
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = resolve(__filename, "..");
-const REPO_ROOT = resolve(__dirname, "../..");
+// 判定面根：ns 仓经 `scripts` 符号链接消费本脚本时 `__dirname` 落在平台 checkout，会跨 ns
+// 扫描兄弟仓工作树（含未跟踪 WIP）；`run-gates` 已按**提交仓**注入 `ALIOTH_GATE_ROOT`，优先取它。
+const REPO_ROOT = process.env.ALIOTH_GATE_ROOT
+  ? realpathSync(process.env.ALIOTH_GATE_ROOT)
+  : resolve(__dirname, "../..");
 const BASELINE_PATH = join(
   REPO_ROOT,
   "scripts/check/.namespace-frontend-baseline.txt",
@@ -69,6 +65,15 @@ const FRONTEND_GLOBS = [
   "Pre-Proc/*/Sources/Apps/Blocks/*/frontend",
   "Pre-Proc/*/Sources/Blocks/*/frontend",
 ];
+
+/**
+ * 声明面模式 = 候选模式剥掉末尾 `/frontend`（派生，MUST NOT 复制字面）：单元目录本体存在即
+ * 「本仓声明了应以骨架受检的模块/Block」，与其 `frontend/` 骨架是否齐备解耦。
+ * 用途见 `discoverDeclaredUnits()`。
+ */
+const DECLARED_UNIT_GLOBS = FRONTEND_GLOBS.map((g) =>
+  g.replace(/\/frontend$/, ""),
+);
 
 const REQUIRED_FILES = [
   "src/App.tsx",
@@ -159,10 +164,9 @@ const FORBIDDEN_MODULE_PORTS: readonly {
   },
 ];
 
-/** 平台仓根：ns 仓内 `scripts` 是符号链接 ⇒ 平台面判定（`Deploy/ports.conf`）取 realpath 真身。 */
-const PLATFORM_ROOT = existsSync(join(REPO_ROOT, "pnpm-workspace.yaml"))
-  ? REPO_ROOT
-  : dirname(realpathSync(join(REPO_ROOT, "scripts")));
+/** 平台仓根：ns 仓内 `scripts` 是符号链接 ⇒ 平台面判定（`Deploy/ports.conf`）取 realpath 真身。
+ *  恒取 `scripts` 真身的父目录：平台仓 = 自身；ns 仓 = 平台 checkout（与判定面根 REPO_ROOT 解耦）。 */
+const PLATFORM_ROOT = dirname(realpathSync(join(REPO_ROOT, "scripts")));
 const PORTS_CONF_PATH = join(PLATFORM_ROOT, "Deploy/ports.conf");
 
 /** 槽位表行序（`#`/空行跳过，取首列）→ 模块端口带。未登记 ns 返回 null（判据不可用 ≠ 合规）。
@@ -173,7 +177,9 @@ export function modulePortBand(
   ns: string,
   tablePath: string = PORTS_CONF_PATH,
 ): { min: number; max: number } | null {
-  const order = portSlotsFromPortsConf(PLATFORM_ROOT, tablePath).map((r) => r.ns);
+  const order = portSlotsFromPortsConf(PLATFORM_ROOT, tablePath).map(
+    (r) => r.ns,
+  );
   const idx = order.indexOf(ns);
   if (idx < 0) return null;
   const min = MODULE_PORT_BASE + MODULE_PORT_SPAN * idx;
@@ -278,7 +284,7 @@ export function extractModuleName(source: string): string | null {
 export function cssImportsTailwind(text: string): boolean {
   let hit = false;
   try {
-    css.walk(css.parse(text), (node: Record<string, unknown>) => {
+    css.walk(css.parse(text), (node: CssNode) => {
       if (node.type !== "Atrule" || node.name !== "import") return;
       const prelude = node.prelude ? css.generate(node.prelude as never) : "";
       if (prelude.includes("tailwindcss")) hit = true;
@@ -1083,8 +1089,8 @@ function discoverModuleFrontends(extraPaths: string[] = []): string[] {
   // 按跟踪过滤会让本检查在**任何环境**都零候选 ⇒ 检查实际已死（2026-09-25 实证：
   // dev checkout 与干净 worktree 同样「No module frontend directories found」）。
   for (const dir of Array.from(found)) {
-    const hasSkeleton = REQUIRED_FILES.every((f) => existsSync(join(dir, f)));
-    if (!hasSkeleton) found.delete(dir);
+    if (!REQUIRED_FILES.every((f) => existsSync(join(dir, f))))
+      found.delete(dir);
   }
 
   // Extra explicit paths (used for negative tests)
@@ -1093,6 +1099,37 @@ function discoverModuleFrontends(extraPaths: string[] = []): string[] {
     if (existsSync(abs)) found.add(abs);
   }
 
+  return Array.from(found).sort();
+}
+
+/**
+ * 本仓**声明面**：模块/Block 单元目录（现行布局 `Pre-Proc/{ns}/Sources/Apps/{Modules,Blocks}/{unit}`；
+ * 未迁移 ns 的兼容回退布局 `Pre-Proc/{ns}/Sources/{Modules,Blocks}/{unit}` 同列），
+ * 与其 `frontend/` 骨架是否齐备解耦。
+ *
+ * 为什么需要它（2026-11-15 Alioth-NS-IPSA 实证）：push 档门禁（`namespace-frontend-full`）固定以
+ * `--require-candidates` 运行，而 `run-gates` 把判定面根按提交仓收窄 ⇒「本仓尚无任何模块前端」
+ * 被当作失败，新建 ns 仓在只有需求阶段（`app.json` 明写「需求获批前不要开始构建」）对 `Pre-Proc/`
+ * 的任何变更都无法推送。候选缺失是否失败 MUST 由声明面决定：
+ * 声明了单元而缺骨架 = 真缺陷（失败并点名）；声明面为空 = 无可检对象（放行），
+ * 与本脚本「门禁类检查 MUST NOT 因待检对象不存在判失败」的头注同口径。
+ */
+function discoverDeclaredUnits(): string[] {
+  const found = new Set<string>();
+  for (const unitPattern of DECLARED_UNIT_GLOBS) {
+    const glob = new Bun.Glob(`${unitPattern}/`);
+    for (const match of glob.scanSync({
+      cwd: REPO_ROOT,
+      absolute: true,
+      onlyFiles: false,
+      followSymlinks: true,
+    })) {
+      // 模式自身以 `*` 结尾，`/frontend/` 形态不匹配；仍显式排除，防止未来模式放宽时把骨架当声明。
+      if (match.endsWith("/frontend")) continue;
+      if (!statSync(match, { throwIfNoEntry: false })?.isDirectory()) continue;
+      found.add(match);
+    }
+  }
   return Array.from(found).sort();
 }
 
@@ -1284,7 +1321,10 @@ function runBody() {
     exit(0);
   }
   const extraPaths: string[] = [...SCAN_PATHS];
-  /** `--require-candidates`：本环境**必须**存在模块前端（缺失即失败）；默认缺失视为「无可检对象」放行。 */
+  /**
+   * `--require-candidates`：本仓**声明了**模块/Block 单元时，必须存在可检前端骨架（缺骨架即失败）；
+   * 声明面为空视为「无可检对象」放行（判据见 `discoverDeclaredUnits()`）。
+   */
   const requireCandidates = REQUIRE_CANDIDATES;
 
   const baseline = readBaseline();
@@ -1295,9 +1335,25 @@ function runBody() {
     // 干净 worktree 与 dev checkout 都可能为空）。门禁类检查 MUST NOT 因「待检对象不存在」判失败：
     // 旧实现 exit(1) 令本检查在任何干净快照恒失败，被 reference-transaction 用作
     // blocking 门禁后**阻断全部 main 更新**（2026-09-25 实证）。显式 `--scan <path>` 仍严格
-    // （调用方声明了期望路径，路径缺失即失败），另提供 `--require-candidates` 给「本环境必须有模块」的场景。
-    SINK.err("No module frontend directories found.");
-    exit(requireCandidates || extraPaths.length > 0 ? 1 : 0);
+    // （调用方声明了期望路径，路径缺失即失败）。
+    //
+    // 候选缺失是否失败由**声明面**决定（change fix-ns-frontend-candidate-criterion）：
+    // 声明了单元而无可检骨架 ⇒ 真缺陷（失败并点名）；无任何声明 ⇒ 无可检对象（放行）。
+    const declaredUnits = discoverDeclaredUnits();
+    if (requireCandidates && declaredUnits.length > 0) {
+      SINK.err(
+        `声明了 ${declaredUnits.length} 个模块/Block 单元但无可检前端骨架` +
+          `（每个单元 frontend/ MUST 含 ${REQUIRED_FILES.join(" / ")}）：` +
+          declaredUnits.map((d) => relative(REPO_ROOT, d)).join(", "),
+      );
+      exit(1);
+    }
+    SINK.err(
+      declaredUnits.length === 0
+        ? "No module frontend directories found.（本仓无模块/Block 声明 ⇒ 无可检对象，放行）"
+        : "No module frontend directories found.（--require-candidates 未启用 ⇒ 放行）",
+    );
+    exit(extraPaths.length > 0 ? 1 : 0);
   }
 
   const reports = modulePaths.map((p) => checkModule(p, baseline));
@@ -1399,8 +1455,9 @@ export function namespaceFrontendState(opts: {
 }): NamespaceFrontendOutcome {
   const OUT: string[] = [];
   const ERR: string[] = [];
-  const saved = SINK;
-  SINK = { out: (l) => OUT.push(l), err: (l) => ERR.push(l) };
+  const saved = { out: SINK.out, err: SINK.err };
+  SINK.out = (l) => OUT.push(l);
+  SINK.err = (l) => ERR.push(l);
   SELF_TEST_MODE = opts.selfTestMode;
   NEXT_PORT = opts.nextPort;
   REQUIRE_CANDIDATES = opts.requireCandidates;
@@ -1412,7 +1469,8 @@ export function namespaceFrontendState(opts: {
     if (!(e instanceof ExitSignal)) throw e;
     rc = e.rc;
   } finally {
-    SINK = saved;
+    SINK.out = saved.out;
+    SINK.err = saved.err;
   }
   return { out: OUT, err: ERR, rc, blocked: false };
 }

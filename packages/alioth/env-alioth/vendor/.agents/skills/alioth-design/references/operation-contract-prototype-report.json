@@ -1,0 +1,151 @@
+{
+  "type": "module",
+  "namespace": "unknown",
+  "name": "unknown",
+  "version": "unknown",
+  "timestamp": "2026-11-08T15:20:12.035Z",
+  "evaluation_method": "manual",
+  "scoring_inputs": null,
+  "verdict": "PASS",
+  "overall_score": 99,
+  "scoring_version": 2,
+  "degraded": false,
+  "probe_version": 1,
+  "weightedScore": 99,
+  "screenshots": [
+    {
+      "viewport": "desktop 1440x900",
+      "path": ".agents/skills/alioth-design/references/operation-contract-prototype-screens/desktop.png"
+    },
+    {
+      "viewport": "tablet 768x1024",
+      "path": ".agents/skills/alioth-design/references/operation-contract-prototype-screens/tablet.png"
+    },
+    {
+      "viewport": "mobile 375x812",
+      "path": ".agents/skills/alioth-design/references/operation-contract-prototype-screens/mobile.png"
+    },
+    {
+      "viewport": "desktop 1800x966 (interaction)",
+      "path": ".agents/skills/alioth-design/references/operation-contract-prototype-screens/desktop-input-focus.png"
+    },
+    {
+      "viewport": "desktop 1800x966 (interaction)",
+      "path": ".agents/skills/alioth-design/references/operation-contract-prototype-screens/desktop-output-disabled.png"
+    },
+    {
+      "viewport": "desktop 1800x966 (hover baseline)",
+      "path": ".agents/skills/alioth-design/references/operation-contract-prototype-screens/desktop-before-hover.png"
+    },
+    {
+      "viewport": "desktop 1800x966 (select hover)",
+      "path": ".agents/skills/alioth-design/references/operation-contract-prototype-screens/desktop-select-hover.png"
+    }
+  ],
+  "screenshots_dir": ".agents/skills/alioth-design/references/operation-contract-prototype-screens",
+  "viewport_metrics": [
+    {
+      "viewport": "desktop",
+      "width": 1440,
+      "height": 900,
+      "ready": true,
+      "signals": {
+        "vw": 1440,
+        "vstack": 0,
+        "realOverlap": 0,
+        "hOverflow": 0,
+        "clipped": 0,
+        "samples": {
+          "vstack": [],
+          "overlap": []
+        }
+      }
+    },
+    {
+      "viewport": "tablet",
+      "width": 768,
+      "height": 1024,
+      "ready": true,
+      "signals": {
+        "vw": 768,
+        "vstack": 0,
+        "realOverlap": 0,
+        "hOverflow": 0,
+        "clipped": 0,
+        "samples": {
+          "vstack": [],
+          "overlap": []
+        }
+      }
+    },
+    {
+      "viewport": "mobile",
+      "width": 375,
+      "height": 812,
+      "ready": true,
+      "signals": {
+        "vw": 375,
+        "vstack": 0,
+        "realOverlap": 0,
+        "hOverflow": 0,
+        "clipped": 0,
+        "samples": {
+          "vstack": [],
+          "overlap": []
+        }
+      }
+    }
+  ],
+  "dimensions": [
+    {
+      "name": "Layout",
+      "score": 100
+    },
+    {
+      "name": "Typography",
+      "score": 100
+    },
+    {
+      "name": "Color",
+      "score": 99,
+      "evidence": "desktop.png / tablet.png / mobile.png: white cards on light neutral canvas with one blue accent (tag pills, bullet dot) and muted gray metadata; red appears only as required-asterisk and the fail-closed error box; no gradient/neon/glassmorphism."
+    },
+    {
+      "name": "Responsive",
+      "score": 100
+    },
+    {
+      "name": "Interactive",
+      "score": 100,
+      "evidence": "Hover proven at the same 1800x966 viewport via CDP mouse: select top-border pixel (500,145) is rgb f0f3f7 in desktop-before-hover.png (pointer parked at 20,900) and rgb b3bac4 in desktop-select-hover.png (pointer at 450,138) — a measured border-color change from the committed :hover rule. Also evidenced: desktop-input-focus.png shows the 2px blue focus ring + caret on orderId; desktop-output-disabled.png shows the \"output · disabled\" tag with gray read-only fields (disabled=true, bg rgb(241,245,249), text rgb(101,117,139))."
+    },
+    {
+      "name": "Content",
+      "score": 99,
+      "evidence": "desktop.png / tablet.png / mobile.png: real operation semantics (submit-order · orders-service; orderId as 16-digit string, amount, quantity, customer, note), binding provenance (context.id zuid·string, context.amount Decimal, ReferenceSelect /api/orders/customers), output bindings (operation.accepted/operation.status), and fail-closed message naming payload (Json); no lorem ipsum or invented data."
+    }
+  ],
+  "overlayScore": null,
+  "gapAnalysisTable": "",
+  "manual_review": {
+    "reviewed_screenshots": [
+      ".agents/skills/alioth-design/references/operation-contract-prototype-screens/desktop.png",
+      ".agents/skills/alioth-design/references/operation-contract-prototype-screens/tablet.png",
+      ".agents/skills/alioth-design/references/operation-contract-prototype-screens/mobile.png",
+      ".agents/skills/alioth-design/references/operation-contract-prototype-screens/desktop-input-focus.png",
+      ".agents/skills/alioth-design/references/operation-contract-prototype-screens/desktop-output-disabled.png",
+      ".agents/skills/alioth-design/references/operation-contract-prototype-screens/desktop-before-hover.png",
+      ".agents/skills/alioth-design/references/operation-contract-prototype-screens/desktop-select-hover.png"
+    ],
+    "interaction_states_evidenced": [
+      "hover (desktop-before-hover.png vs desktop-select-hover.png; border pixel f0f3f7→b3bac4 at 500,145, both 1800x966)",
+      "focus (desktop-input-focus.png; 2px ring + caret)",
+      "disabled/read-only (desktop-output-disabled.png; disabled=true, gray bg/text)"
+    ],
+    "interaction_states_not_captured": [
+      "focus at mobile width (ego-safe-eval cannot override viewport; not claimed)"
+    ],
+    "dimensions_scored_by": "manual inspection of committed screenshots; measured probe signals for Layout/Typography/Responsive",
+    "notes": "Six dimensions scored: 100/100/99/100/100/99. Overall 99 is the conservative floor of mean 99.67; minimum dimension 99. Only mobile-width focus remains unclaimed."
+  }
+}

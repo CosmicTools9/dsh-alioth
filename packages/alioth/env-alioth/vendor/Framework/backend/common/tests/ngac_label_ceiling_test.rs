@@ -48,10 +48,7 @@ async fn cleanup(pool: &PgPool) {
         "DELETE FROM isahl_auth.org_policy_class WHERE code LIKE $1",
         "DELETE FROM isahl_auth.org_policy_label WHERE code LIKE $1",
     ] {
-        sqlx::query(sql)
-            .bind(&p)
-            .execute(pool)
-            .await
+        ::common::testing::cleanup_exec!(pool, sql, &p)
             .unwrap_or_else(|e| panic!("cleanup {sql}: {e}"));
     }
 }

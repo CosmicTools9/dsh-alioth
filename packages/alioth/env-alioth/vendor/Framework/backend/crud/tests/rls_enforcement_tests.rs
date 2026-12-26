@@ -41,11 +41,12 @@ async fn insert_status(pool: &PgPool, tag: &str) -> i64 {
 }
 
 async fn cleanup_status(pool: &PgPool, id: i64) {
-    sqlx::query(r#"DELETE FROM isahl."zc_id_stus-project" WHERE id = $1"#)
-        .bind(id)
-        .execute(pool)
-        .await
-        .expect("cleanup test status row");
+    ::common::testing::cleanup_exec!(
+        pool,
+        r#"DELETE FROM isahl."zc_id_stus-project" WHERE id = $1"#,
+        id
+    )
+    .expect("cleanup test status row");
 }
 
 #[tokio::test]

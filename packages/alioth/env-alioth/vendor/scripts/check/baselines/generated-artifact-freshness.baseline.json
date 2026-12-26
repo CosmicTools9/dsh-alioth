@@ -5,45 +5,51 @@
   "violations": [
     {
       "rule": "eval-report-prototype",
-      "file": "Pre-Proc/Alioth/Apps/alioth-envcfg/eval-report.json",
+      "file": "Pre-Proc/Cosmic-Tools/Apps/ct-bv-local/eval-report.json",
       "subject": "",
-      "reason": "verify_artifacts 产物：prototype 曾写废弃工作区绝对路径且版本落后。平台已修（AliothMeta 20aa694a44 改 rel_to_root）⇒ 重跑 verify_artifacts 即清（2026-10-08 已清 6 条）"
-    },
-    {
-      "rule": "flow-plan-module-overset",
-      "file": "Pre-Proc/SE/Apps/se-budget/flow-plan.json",
-      "subject": "project_budget",
-      "reason": "AppAgent 流水线产物：模块退役后 flow-plan 未重规划，残留退役模块 id。出口 = 先在实例「需求」页签提交并批准需求（approved）→ analyze_ontology{force:true} 重规划（PRD 门禁 fail-closed：无 approved 需求即拒；2026-10-08 实测四 App 全拒）→ 随后复验 app.json/extensions 级联"
-    },
-    {
-      "rule": "flow-plan-module-overset",
-      "file": "Pre-Proc/SE/Apps/se-budget/flow-plan.json",
-      "subject": "budget_item",
-      "reason": "AppAgent 流水线产物：模块退役后 flow-plan 未重规划，残留退役模块 id。出口 = 先在实例「需求」页签提交并批准需求（approved）→ analyze_ontology{force:true} 重规划（PRD 门禁 fail-closed：无 approved 需求即拒；2026-10-08 实测四 App 全拒）→ 随后复验 app.json/extensions 级联"
-    },
-    {
-      "rule": "flow-plan-module-overset",
-      "file": "Pre-Proc/SE/Apps/se-budget/flow-plan.json",
-      "subject": "budget_record",
-      "reason": "AppAgent 流水线产物：模块退役后 flow-plan 未重规划，残留退役模块 id。出口 = 先在实例「需求」页签提交并批准需求（approved）→ analyze_ontology{force:true} 重规划（PRD 门禁 fail-closed：无 approved 需求即拒；2026-10-08 实测四 App 全拒）→ 随后复验 app.json/extensions 级联"
-    },
-    {
-      "rule": "flow-plan-module-overset",
-      "file": "Pre-Proc/SE/Apps/se-budget/flow-plan.json",
-      "subject": "budget_indicator",
-      "reason": "AppAgent 流水线产物：模块退役后 flow-plan 未重规划，残留退役模块 id。出口 = 先在实例「需求」页签提交并批准需求（approved）→ analyze_ontology{force:true} 重规划（PRD 门禁 fail-closed：无 approved 需求即拒；2026-10-08 实测四 App 全拒）→ 随后复验 app.json/extensions 级联"
+      "reason": "存量：App 原型已迭代至 a-v191（a-v172 已按保留策略 keep-1 清理），eval-report 由 AppAgent verify_artifacts 写出，重跑需 Meta + LLM 通道（2026-10-26 05:4x 实测 LLM 连续 2 会话 × 4 attempts Empty response，暂不能重跑）；本轮仅做推送收口，刷新随下一次 AppAgent 评估（出口：重跑 verify_artifacts 后删除本条目——ratchet 只减不增）"
     },
     {
       "rule": "eval-report-prototype",
-      "file": "Pre-Proc/WZ/Apps/wz-transit-ops/eval-report.json",
+      "file": "Pre-Proc/Cosmic-Tools/Apps/ct-eshop/eval-report.json",
       "subject": "",
-      "reason": "WZ 原型重建链（D-3/D-4 迁移 + D-8 清理重建；wz-transit-ops a-v235→a-v237）后 eval-report 的 /prototype 指针陈旧；生成产物 MUST NOT 手改 ⇒ 出口 = 重跑 AppAgent verify_artifacts / alioth-compose（独立工作面）；由 WZ ns 归属方登记，重跑后即收缩。"
+      "reason": "存量：App 原型已迭代至 a-v425（a-v359 已按保留策略 keep-1 清理），eval-report 由 AppAgent verify_artifacts 写出，重跑需 Meta + LLM 通道；刷新随下一次 AppAgent 评估（出口：重跑 verify_artifacts 后删除本条目——ratchet 只减不增）"
+    },
+    {
+      "rule": "eval-report-prototype",
+      "file": "Pre-Proc/Cosmic-Tools/Apps/ct-git/eval-report.json",
+      "subject": "",
+      "reason": "存量：App 原型已迭代至 a-v216（a-v209 已按保留策略 keep-1 清理），eval-report 由 AppAgent verify_artifacts 写出，重跑需 Meta + LLM 通道（2026-10-26 05:4x 实测 LLM 连续 2 会话 × 4 attempts Empty response，暂不能重跑）；本轮仅做推送收口，刷新随下一次 AppAgent 评估（出口：重跑 verify_artifacts 后删除本条目——ratchet 只减不增）"
     },
     {
       "rule": "eval-report-prototype",
       "file": "Pre-Proc/Cosmic-Tools/Apps/ct-wms/eval-report.json",
       "subject": "",
-      "reason": "Cosmic-Tools 原型推进（a-v277→a-v278）后 eval-report 的 /prototype 指针陈旧（MUST NOT 手改生成产物）；出口 = 重跑 AppAgent verify_artifacts / alioth-compose（独立工作面）；由 Cosmic-Tools ns 归属方登记，重跑后即收缩（2026-10-11 /pj 入册，push 档 generated-artifact-freshness 归零）。"
+      "reason": "存量：App 原型已迭代至 a-v351（a-v323 已按保留策略 keep-1 清理），eval-report 由 AppAgent verify_artifacts 写出，重跑需 Meta + LLM 通道（2026-10-26 05:4x 实测 LLM 连续 2 会话 × 4 attempts Empty response，暂不能重跑）；本轮仅做推送收口，刷新随下一次 AppAgent 评估（出口：重跑 verify_artifacts 后删除本条目——ratchet 只减不增）"
+    },
+    {
+      "rule": "flow-plan-module-overset",
+      "file": "Pre-Proc/SE/Apps/se-budget/flow-plan.json",
+      "subject": "rd-milestone",
+      "reason": "存量：上游 4e0425b4/ed1e3bf2 把 rd-milestone 由 config.modules 降为 config.hiddenModules（保留源码、不挂载），flow-plan 由 AppAgent 流水线写出、未随之重规划；出口＝实例「需求」页提交并批准需求 → analyze_ontology{force:true} 重规划 → 复验 app.json/extensions 级联；刷新后删除本条目——ratchet 只减不增"
+    },
+    {
+      "rule": "flow-plan-module-overset",
+      "file": "Pre-Proc/SE/Apps/se-budget/flow-plan.json",
+      "subject": "budget-analysis",
+      "reason": "存量：上游 4e0425b4/ed1e3bf2 把 budget-analysis 由 config.modules 降为 config.hiddenModules（保留源码、不挂载），flow-plan 由 AppAgent 流水线写出、未随之重规划；出口＝实例「需求」页提交并批准需求 → analyze_ontology{force:true} 重规划 → 复验 app.json/extensions 级联；刷新后删除本条目——ratchet 只减不增"
+    },
+    {
+      "rule": "flow-plan-module-overset",
+      "file": "Pre-Proc/SE/Apps/se-budget/flow-plan.json",
+      "subject": "system-approve",
+      "reason": "存量：上游 4e0425b4/ed1e3bf2 把 system-approve 由 config.modules 降为 config.hiddenModules（保留源码、不挂载），flow-plan 由 AppAgent 流水线写出、未随之重规划；出口＝实例「需求」页提交并批准需求 → analyze_ontology{force:true} 重规划 → 复验 app.json/extensions 级联；刷新后删除本条目——ratchet 只减不增"
+    },
+    {
+      "rule": "eval-report-prototype",
+      "file": "Pre-Proc/SE/Apps/se-budget/eval-report.json",
+      "subject": "",
+      "reason": "存量：App 原型已迭代至 a-v82（a-v74 已按保留策略清理），而 eval-report 由 AppAgent verify_artifacts 写出，重跑需 Meta + LLM 通道；本轮仅做推送收口，刷新随下一次 AppAgent 评估（出 口：重跑 verify_artifacts 后删除本条目——ratchet 只减不增）"
     }
   ]
 }

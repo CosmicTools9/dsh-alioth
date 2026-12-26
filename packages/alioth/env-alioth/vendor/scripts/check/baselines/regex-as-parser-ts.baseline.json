@@ -1,5 +1,0 @@
-{
-  "rule_reference": "docs/specs/NO_REGEX_FOR_PARSING.md §判定方法",
-  "note": "TS/JS regex-as-parser 存量归线（只减不增）；修复即删行，禁新增条目",
-  "entries": []
-}

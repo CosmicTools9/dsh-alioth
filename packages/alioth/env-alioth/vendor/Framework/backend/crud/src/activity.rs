@@ -15,10 +15,11 @@
 
 use actix_web::{web, HttpRequest, HttpResponse};
 use chrono::{DateTime, Utc};
+use common::sql_dispatch::{DynamicSql, SqlFragment, SqlPart, StaticSql};
 use common::AliothError;
 use serde::{Deserialize, Serialize};
 use serde_json::Value as JsonValue;
-use sqlx::{AssertSqlSafe, PgPool};
+use sqlx::PgPool;
 use std::collections::HashMap;
 
 use crate::cascade::bare_table_name;
@@ -113,23 +114,32 @@ async fn entity_scope_ids<E: AliothDbEntity>(
     if let Some(ids) = visible_ids {
         return Ok(ids.to_vec());
     }
-    let mut sql = format!("SELECT id FROM {} WHERE ", E::table_name());
-    sql.push_str(if E::SOFT_DELETE {
+    let mut tail = String::new();
+    tail.push_str(if E::SOFT_DELETE {
         "deleted_at IS NULL"
     } else {
         "TRUE"
     });
     if !E::COORDINATE_FILTER.is_empty() {
-        sql.push_str(" AND ");
-        sql.push_str(E::COORDINATE_FILTER);
+        tail.push_str(" AND ");
+        tail.push_str(E::COORDINATE_FILTER);
     }
     // 行作用域谓词同上——活动流作用域 id 集必须与列表/get 口径同源
     if !E::ROW_FILTER.is_empty() {
-        sql.push_str(" AND ");
-        sql.push_str(E::ROW_FILTER);
+        tail.push_str(" AND ");
+        tail.push_str(E::ROW_FILTER);
     }
-    sql.push_str(&format!(" LIMIT {}", SCOPE_LIMIT));
-    sqlx::query_scalar(AssertSqlSafe(sql))
+    // 运行期来源：实体元数据（SOFT_DELETE / COORDINATE_FILTER / ROW_FILTER 均为编译期常量），非用户输入
+    let sql = DynamicSql::build(
+        "SELECT id FROM {} WHERE {} LIMIT {}",
+        &[
+            SqlPart::Static(StaticSql::new(E::table_name())),
+            SqlPart::Fragment(SqlFragment::runtime(tail)),
+            SqlPart::Number(SCOPE_LIMIT),
+        ],
+    )
+    .map_err(|e| AliothError::Database(e.to_string()))?;
+    sqlx::query_scalar(sql.sql_safe())
         .fetch_all(pool)
         .await
         .map_err(|e| AliothError::Database(e.to_string()))
@@ -143,11 +153,12 @@ async fn entity_labels<E: AliothDbEntity>(
     if ids.is_empty() {
         return Ok(HashMap::new());
     }
-    let sql = format!(
+    let sql = DynamicSql::build(
         "SELECT id, notice, code FROM {} WHERE id = ANY($1)",
-        E::table_name()
-    );
-    let rows: Vec<(i64, Option<String>, Option<String>)> = sqlx::query_as(AssertSqlSafe(sql))
+        &[SqlPart::Static(StaticSql::new(E::table_name()))],
+    )
+    .map_err(|e| AliothError::Database(e.to_string()))?;
+    let rows: Vec<(i64, Option<String>, Option<String>)> = sqlx::query_as(sql.sql_safe())
         .bind(ids)
         .fetch_all(pool)
         .await

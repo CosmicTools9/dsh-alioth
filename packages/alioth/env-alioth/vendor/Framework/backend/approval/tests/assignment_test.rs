@@ -97,7 +97,8 @@ async fn add_node(pool: &PgPool, flow_id: i64, code: &str, node_type: &str) -> i
                     .await
                     .unwrap();
             sqlx::query_scalar(
-                r#"INSERT INTO isahl."zc_id_oper-action" (notice, code, created_by_id, dk_scene, dk_factor, dk_function)
+                // 叶表并入 oper-approve（模型已收拢裸 oper-action/oper-check）
+                r#"INSERT INTO isahl."zc_id_oper-approve" (notice, code, created_by_id, dk_scene, dk_factor, dk_function)
                    VALUES ($1, $2, 1, $3, $4, $5) RETURNING id"#,
             )
             .bind(code)
@@ -150,7 +151,7 @@ async fn add_node(pool: &PgPool, flow_id: i64, code: &str, node_type: &str) -> i
     };
     sqlx::query(
         r#"INSERT INTO isahl.zc_id_operation_rr_event (id, ref_left, ref_right, created_by_id)
-           VALUES (isahl.gen_next_uid(267), $1, $2, 1)"#,
+           VALUES (isahl.gen_next_uid(329), $1, $2, 1)"#,
     )
     .bind(op_id)
     .bind(template_id)
@@ -160,7 +161,7 @@ async fn add_node(pool: &PgPool, flow_id: i64, code: &str, node_type: &str) -> i
     sqlx::query(
         r#"INSERT INTO isahl.zc_id_process_rr_operation
            (id, code, ref_left, ref_right, comments, "next-ops", created_by_id)
-           VALUES (isahl.gen_next_uid(791), $1, $2, $3, $4, '[]'::jsonb, 1)"#,
+           VALUES (isahl.gen_next_uid(494), $1, $2, $3, $4, '[]'::jsonb, 1)"#,
     )
     .bind(code)
     .bind(flow_id)
@@ -299,7 +300,7 @@ async fn create_first_instance(
     // fk_approve 列已移除：实例↔审批事件经 rr_event 桥
     sqlx::query(
         r#"INSERT INTO isahl.zc_id_operation_rr_event (id, ref_left, ref_right, created_by_id)
-           VALUES (isahl.gen_next_uid(267), $1, $2, 1)"#,
+           VALUES (isahl.gen_next_uid(329), $1, $2, 1)"#,
     )
     .bind(instance_id)
     .bind(template)
@@ -319,7 +320,7 @@ async fn role_resolves_operator_and_advances_chain() {
     let pool = connect_test_db().await;
     setup_test_schema(&pool).await.unwrap();
     ensure_role_member(&pool, "r_role_a", M1).await.unwrap();
-    grant_user_access(&pool, APP1, "approval-instances", &["approve"])
+    grant_user_access(&pool, APP1, "approval_instances", &["approve"])
         .await
         .unwrap();
 
@@ -372,13 +373,13 @@ async fn and_sign_waits_for_all_members() {
     setup_test_schema(&pool).await.unwrap();
     ensure_role_member(&pool, "r_role_b", M2).await.unwrap();
     ensure_role_member(&pool, "r_role_b", M3).await.unwrap();
-    grant_user_access(&pool, APP1, "approval-instances", &["approve"])
+    grant_user_access(&pool, APP1, "approval_instances", &["approve"])
         .await
         .unwrap();
-    grant_user_access(&pool, M2, "approval-instances", &["approve"])
+    grant_user_access(&pool, M2, "approval_instances", &["approve"])
         .await
         .unwrap();
-    grant_user_access(&pool, M3, "approval-instances", &["approve"])
+    grant_user_access(&pool, M3, "approval_instances", &["approve"])
         .await
         .unwrap();
 
@@ -448,13 +449,13 @@ async fn and_sign_reject_cancels_siblings() {
     setup_test_schema(&pool).await.unwrap();
     ensure_role_member(&pool, "r_role_b2", M2).await.unwrap();
     ensure_role_member(&pool, "r_role_b2", M3).await.unwrap();
-    grant_user_access(&pool, APP1, "approval-instances", &["approve"])
+    grant_user_access(&pool, APP1, "approval_instances", &["approve"])
         .await
         .unwrap();
-    grant_user_access(&pool, M2, "approval-instances", &["approve", "reject"])
+    grant_user_access(&pool, M2, "approval_instances", &["approve", "reject"])
         .await
         .unwrap();
-    grant_user_access(&pool, M3, "approval-instances", &["approve", "reject"])
+    grant_user_access(&pool, M3, "approval_instances", &["approve", "reject"])
         .await
         .unwrap();
 
@@ -529,10 +530,10 @@ async fn or_sign_first_approve_cancels_siblings() {
     setup_test_schema(&pool).await.unwrap();
     ensure_role_member(&pool, "r_role_c", M2).await.unwrap();
     ensure_role_member(&pool, "r_role_c", M3).await.unwrap();
-    grant_user_access(&pool, APP1, "approval-instances", &["approve"])
+    grant_user_access(&pool, APP1, "approval_instances", &["approve"])
         .await
         .unwrap();
-    grant_user_access(&pool, M2, "approval-instances", &["approve"])
+    grant_user_access(&pool, M2, "approval_instances", &["approve"])
         .await
         .unwrap();
 
@@ -596,13 +597,13 @@ async fn sequential_chains_remaining_members() {
     setup_test_schema(&pool).await.unwrap();
     ensure_role_member(&pool, "r_role_d", M2).await.unwrap();
     ensure_role_member(&pool, "r_role_d", M3).await.unwrap();
-    grant_user_access(&pool, APP1, "approval-instances", &["approve"])
+    grant_user_access(&pool, APP1, "approval_instances", &["approve"])
         .await
         .unwrap();
-    grant_user_access(&pool, M2, "approval-instances", &["approve"])
+    grant_user_access(&pool, M2, "approval_instances", &["approve"])
         .await
         .unwrap();
-    grant_user_access(&pool, M3, "approval-instances", &["approve"])
+    grant_user_access(&pool, M3, "approval_instances", &["approve"])
         .await
         .unwrap();
 
@@ -668,7 +669,7 @@ async fn sequential_chains_remaining_members() {
 async fn unassigned_role_keeps_operator_null() {
     let pool = connect_test_db().await;
     setup_test_schema(&pool).await.unwrap();
-    grant_user_access(&pool, APP1, "approval-instances", &["approve"])
+    grant_user_access(&pool, APP1, "approval_instances", &["approve"])
         .await
         .unwrap();
 
@@ -708,7 +709,7 @@ async fn unassigned_role_keeps_operator_null() {
 async fn condition_edges_select_branches() {
     let pool = connect_test_db().await;
     setup_test_schema(&pool).await.unwrap();
-    grant_user_access(&pool, APP1, "approval-instances", &["approve"])
+    grant_user_access(&pool, APP1, "approval_instances", &["approve"])
         .await
         .unwrap();
 
@@ -785,7 +786,7 @@ async fn condition_edges_select_branches() {
 async fn condition_undefined_ident_blocks_advance() {
     let pool = connect_test_db().await;
     setup_test_schema(&pool).await.unwrap();
-    grant_user_access(&pool, APP1, "approval-instances", &["approve"])
+    grant_user_access(&pool, APP1, "approval_instances", &["approve"])
         .await
         .unwrap();
 
@@ -827,7 +828,7 @@ async fn condition_node_expr_error_returns_structured_error() {
     // 而非静默阻断——fail-closed + 错误结构化
     let pool = connect_test_db().await;
     setup_test_schema(&pool).await.unwrap();
-    grant_user_access(&pool, APP1, "approval-instances", &["approve"])
+    grant_user_access(&pool, APP1, "approval_instances", &["approve"])
         .await
         .unwrap();
 
@@ -846,7 +847,7 @@ async fn condition_node_expr_error_returns_structured_error() {
     // 节点类型分类（advance_auto_node 按 ck_cate-proc_op='condition' 进入条件分支）
     sqlx::query(
         r#"INSERT INTO isahl."zc_id_cate-proc_op" (id, notice, code, enable, created_by_id)
-           SELECT isahl.gen_next_uid(360), '条件','condition',true,1
+           SELECT isahl.gen_next_uid(49), '条件','condition',true,1
            WHERE NOT EXISTS(SELECT 1 FROM isahl."zc_id_cate-proc_op" WHERE code='condition' AND deleted_at IS NULL)"#,
     )
     .execute(&pool)

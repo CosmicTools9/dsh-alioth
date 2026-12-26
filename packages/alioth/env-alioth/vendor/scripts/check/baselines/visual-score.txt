@@ -1,0 +1,25 @@
+# visual-score baseline — 视觉评分门禁线 98/100 的**存量欠账**登记（ratchet）
+#
+# 本文件为**生成物**，MUST NOT 手改。维护（平台仓根）：
+#   bun scripts/check/check-visual-verify.ts --update-score-baseline           # 只减不增（默认）
+#   bun scripts/check/check-visual-verify.ts --update-score-baseline --accept-new  # 显式接受新债（须同步抬高 anti-pattern 水位）
+# 生成口径：评分模型 v2（scripts/lib/layout-signals.ts::scoreFrom + effectiveScore）——
+#   机械口径（smoke-test）用报告内既有测量重算；manual 用自记分；取 < 98 且产物存在者。
+# 语义：登记行 = WARN（逐条可见、不阻断）；未登记的新缺口 = FAIL；登记行过期（页面已达标）= WARN（可删）。
+# 纪律：只减不增——默认入口不写新缺口，页面修好后重跑即收缩（正向改进不得致红，也不得留假登记）。
+#
+# 计数：13 行（AVIC-CAASEC 1 / SE 7 / WZ 5）
+#
+Pre-Proc/AVIC-CAASEC/Prototypes/Blocks/structural-repair/b-v2.html
+Pre-Proc/SE/Prototypes/Blocks/budget-adjustment/b-v1.html
+Pre-Proc/SE/Prototypes/Blocks/budget-approval/b-v1.html
+Pre-Proc/SE/Prototypes/Blocks/milestone-template/b-v2.html
+Pre-Proc/SE/Prototypes/Blocks/power-station/b-v1.html
+Pre-Proc/SE/Prototypes/Blocks/project-admin/b-v1.html
+Pre-Proc/SE/Prototypes/Blocks/project-relationship/b-v3.html
+Pre-Proc/SE/Prototypes/Blocks/settlement-matrix/b-v1.html
+Pre-Proc/WZ/Prototypes/Blocks/block-request-bypass-approval/b-v1.html
+Pre-Proc/WZ/Prototypes/Blocks/income-receipt-claim/b-v4.html
+Pre-Proc/WZ/Prototypes/Blocks/outgo-payable/b-v11.html
+Pre-Proc/WZ/Prototypes/Blocks/trade-order-list/b-v3.html
+Pre-Proc/WZ/Prototypes/Modules/trade-order/m-v13.html

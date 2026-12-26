@@ -184,6 +184,8 @@ pub async fn acquire(
     let dk = ontology_binding::resolve_conn(&mut tx, TITLE_COORDS)
         .await
         .map_err(ApiError::from_sqlx)?;
+    let (form, layer) = trigger_registry::lifecycle::derive_form_type(TITLE_COORDS.2)
+        .ok_or_else(|| ApiError::Internal("证书 function code 无法派生类列".to_string()))?;
 
     // 业务键预检（code 无库级唯一索引——fail-closed 拒绝重复取得）
     let dup_sql = cert_dup_check_sql_for(&leaf);
@@ -203,8 +205,8 @@ pub async fn acquire(
     let cert_id: i64 = match leaf.as_str() {
         "zc_id_prod-digital_cert-sales" => sqlx::query_scalar(
             r#"INSERT INTO isahl."zc_id_prod-digital_cert-sales"
-                   (id, code, notice, "ck_cate-cert", dk_scene, dk_factor, dk_function, created_by_id)
-                   VALUES (isahl.gen_next_zuid(), $1, $2, $3, $4, $5, $6, $7) RETURNING id"#,
+                   (id, code, notice, "ck_cate-cert", dk_scene, dk_factor, dk_function, created_by_id, _f_, _t_)
+                   VALUES (isahl.gen_next_zuid(), $1, $2, $3, $4, $5, $6, $7, $8, $9) RETURNING id"#,
         )
         .bind(&body.code)
         .bind(&body.name)
@@ -213,13 +215,15 @@ pub async fn acquire(
         .bind(dk.1)
         .bind(dk.2)
         .bind(user_id)
+        .bind(form)
+        .bind(layer)
         .fetch_one(&mut *tx)
         .await
         .map_err(ApiError::from_sqlx)?,
         "zc_id_prod-type_cert-sales" => sqlx::query_scalar(
             r#"INSERT INTO isahl."zc_id_prod-type_cert-sales"
-                   (id, code, notice, "ck_cate-cert", dk_scene, dk_factor, dk_function, created_by_id)
-                   VALUES (isahl.gen_next_zuid(), $1, $2, $3, $4, $5, $6, $7) RETURNING id"#,
+                   (id, code, notice, "ck_cate-cert", dk_scene, dk_factor, dk_function, created_by_id, _f_, _t_)
+                   VALUES (isahl.gen_next_zuid(), $1, $2, $3, $4, $5, $6, $7, $8, $9) RETURNING id"#,
         )
         .bind(&body.code)
         .bind(&body.name)
@@ -228,13 +232,15 @@ pub async fn acquire(
         .bind(dk.1)
         .bind(dk.2)
         .bind(user_id)
+        .bind(form)
+        .bind(layer)
         .fetch_one(&mut *tx)
         .await
         .map_err(ApiError::from_sqlx)?,
         "zc_id_prod-air_cert-sales" => sqlx::query_scalar(
             r#"INSERT INTO isahl."zc_id_prod-air_cert-sales"
-                   (id, code, notice, "ck_cate-cert", dk_scene, dk_factor, dk_function, created_by_id)
-                   VALUES (isahl.gen_next_zuid(), $1, $2, $3, $4, $5, $6, $7) RETURNING id"#,
+                   (id, code, notice, "ck_cate-cert", dk_scene, dk_factor, dk_function, created_by_id, _f_, _t_)
+                   VALUES (isahl.gen_next_zuid(), $1, $2, $3, $4, $5, $6, $7, $8, $9) RETURNING id"#,
         )
         .bind(&body.code)
         .bind(&body.name)
@@ -243,13 +249,15 @@ pub async fn acquire(
         .bind(dk.1)
         .bind(dk.2)
         .bind(user_id)
+        .bind(form)
+        .bind(layer)
         .fetch_one(&mut *tx)
         .await
         .map_err(ApiError::from_sqlx)?,
         "zc_id_prod-diploma-sales" => sqlx::query_scalar(
             r#"INSERT INTO isahl."zc_id_prod-diploma-sales"
-                   (id, code, notice, "ck_cate-cert", dk_scene, dk_factor, dk_function, created_by_id)
-                   VALUES (isahl.gen_next_zuid(), $1, $2, $3, $4, $5, $6, $7) RETURNING id"#,
+                   (id, code, notice, "ck_cate-cert", dk_scene, dk_factor, dk_function, created_by_id, _f_, _t_)
+                   VALUES (isahl.gen_next_zuid(), $1, $2, $3, $4, $5, $6, $7, $8, $9) RETURNING id"#,
         )
         .bind(&body.code)
         .bind(&body.name)
@@ -258,6 +266,8 @@ pub async fn acquire(
         .bind(dk.1)
         .bind(dk.2)
         .bind(user_id)
+        .bind(form)
+        .bind(layer)
         .fetch_one(&mut *tx)
         .await
         .map_err(ApiError::from_sqlx)?,
@@ -265,8 +275,8 @@ pub async fn acquire(
             // marriage（marriage_cert-sales）
             sqlx::query_scalar(
                 r#"INSERT INTO isahl."zc_id_prod-marriage_cert-sales"
-                   (id, code, notice, "ck_cate-cert", dk_scene, dk_factor, dk_function, created_by_id)
-                   VALUES (isahl.gen_next_zuid(), $1, $2, $3, $4, $5, $6, $7) RETURNING id"#,
+                   (id, code, notice, "ck_cate-cert", dk_scene, dk_factor, dk_function, created_by_id, _f_, _t_)
+                   VALUES (isahl.gen_next_zuid(), $1, $2, $3, $4, $5, $6, $7, $8, $9) RETURNING id"#,
             )
             .bind(&body.code)
             .bind(&body.name)
@@ -275,6 +285,8 @@ pub async fn acquire(
             .bind(dk.1)
             .bind(dk.2)
             .bind(user_id)
+            .bind(form)
+            .bind(layer)
             .fetch_one(&mut *tx)
             .await
             .map_err(ApiError::from_sqlx)?

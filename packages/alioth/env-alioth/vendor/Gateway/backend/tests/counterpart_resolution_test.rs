@@ -77,35 +77,38 @@ async fn link(pool: &PgPool, contact_id: i64, info_id: i64) {
 }
 
 async fn cleanup(pool: &PgPool, sessions: &[i64]) {
-    sqlx::query(r#"DELETE FROM isahl."zc_id_msgs-chat_ai" WHERE fk_thread = ANY($1)"#)
-        .bind(sessions)
-        .execute(pool)
-        .await
-        .ok();
-    sqlx::query(r#"DELETE FROM isahl."zc_id_thre-ai_session" WHERE id = ANY($1)"#)
-        .bind(sessions)
-        .execute(pool)
-        .await
-        .ok();
-    sqlx::query(
-        r#"DELETE FROM isahl."zc_id_contacts_rr_infos" WHERE ref_right IN (
-               SELECT id FROM isahl.zc_id_contact_infos WHERE code = ANY($1)
-           )"#,
+    ::common::testing::cleanup_exec!(
+        pool,
+        r#"DELETE FROM isahl."zc_id_msgs-chat_ai" WHERE fk_thread = ANY($1)"#,
+        sessions
     )
-    .bind(&CODES[..])
-    .execute(pool)
-    .await
     .ok();
-    sqlx::query(r#"DELETE FROM isahl.zc_id_contact_infos WHERE code = ANY($1)"#)
-        .bind(&CODES[..])
-        .execute(pool)
-        .await
-        .ok();
-    sqlx::query(r#"DELETE FROM isahl.zc_id_contacts WHERE code = ANY($1)"#)
-        .bind(&CODES[2..])
-        .execute(pool)
-        .await
-        .ok();
+    ::common::testing::cleanup_exec!(
+        pool,
+        r#"DELETE FROM isahl."zc_id_thre-ai_session" WHERE id = ANY($1)"#,
+        sessions
+    )
+    .ok();
+    ::common::testing::cleanup_exec!(
+        pool,
+        r#"DELETE FROM isahl."zc_id_contacts_rr_infos" WHERE ref_right IN (
+       SELECT id FROM isahl.zc_id_contact_infos WHERE code = ANY($1)
+           )"#,
+        &CODES[..]
+    )
+    .ok();
+    ::common::testing::cleanup_exec!(
+        pool,
+        r#"DELETE FROM isahl.zc_id_contact_infos WHERE code = ANY($1)"#,
+        &CODES[..]
+    )
+    .ok();
+    ::common::testing::cleanup_exec!(
+        pool,
+        r#"DELETE FROM isahl.zc_id_contacts WHERE code = ANY($1)"#,
+        &CODES[2..]
+    )
+    .ok();
 }
 
 #[tokio::test]

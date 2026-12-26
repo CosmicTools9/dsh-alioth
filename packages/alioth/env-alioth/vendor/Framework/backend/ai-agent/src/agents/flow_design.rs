@@ -59,6 +59,17 @@ impl FlowDesignAgent {
 }
 ```
 
+## 任务规划输出契约（MUST）
+当请求涉及任务/作战规划（含“下达战术任务”“三阶段任务规划”等）时，最终回复 MUST
+包含一个独立的 JSON 代码块，且该 JSON MUST 含非空 `columns` 与 `rows`：
+- `columns`：非空数组，元素形如 `{"key":"phase","label":"阶段"}`；至少包含
+  `phase`（阶段）、`objective`（目标）、`actions`（行动）、`acceptance`（验收标准）。
+- `rows`：非空数组，元素为对象，键 MUST 与 `columns[].key` 对齐；数组型值可以是
+  字符串数组，但 MUST NOT 省略该键。
+- 可同时保留 `flow_name` / `states` / `transitions` / `workflow_config` / `mermaid`。
+- MUST NOT 只返回 Markdown 表格或纯文本步骤；前端 A2UI DataTable 依赖上述
+  `columns` + `rows`。
+
 ## 约束
 - 所有流程必须有明确的起始和结束状态
 - 条件分支必须覆盖默认路径
@@ -88,6 +99,7 @@ impl FlowDesignAgent {
             available_tools: vec![
                 crate::tools::executor::DmnDraftTool::definition(),
                 crate::tools::executor::DmnReviseTool::definition(),
+                crate::tools::exchange_ontology::ExchangeOntologyTool::definition(),
             ],
             ..Default::default()
         };

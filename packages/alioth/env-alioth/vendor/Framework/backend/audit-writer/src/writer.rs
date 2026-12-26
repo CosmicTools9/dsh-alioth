@@ -23,14 +23,20 @@ pub struct AuditProjectInput {
     pub dk_function: i64,
 }
 
-/// 审计项目主档落库（`zc_id_audit`；id 省略由列默认 `gen_next_zuid()` 决定）。
+/// 审计项目主档落库（叶表 `zc_id_audi-project`「审计-项目执行」，table_code 607；
+/// id 省略由列默认 `gen_next_zuid()` 决定）。
+///
+/// 叶表口径（ALIOTH_ONTOLOGY_SPEC §8.5）：`zc_id_audit`（实现-审计）是本族父表，模型侧已
+/// 补齐五张类型叶（`audi-functional` / `audi-physical` / `audi-expense` / `audi-purchase` /
+/// `audi-project`），且父表未声明 `row_layer`（实测 `meta_collections.config` 无该键）
+/// ⇒ 写入 MUST 落叶；审计项目按类型落 `audi-project`。读径仍走父表（继承 SELECT 含全部子行）。
 pub async fn insert_audit_project_tx(
     conn: &mut PgConnection,
     input: &AuditProjectInput,
     user_id: i64,
 ) -> Result<i64, WriterError> {
     let id: i64 = sqlx::query_scalar(
-        r#"INSERT INTO "isahl"."zc_id_audit"
+        r#"INSERT INTO "isahl"."zc_id_audi-project"
            (code, notice, comments, fk_launcher, ak_source,
             dk_scene, dk_factor, dk_function, created_by_id)
            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
@@ -62,7 +68,7 @@ pub async fn attach_auditee_tx(
     sqlx::query(
         r#"INSERT INTO "isahl"."zc_id_audit_rr_auditee"
            (id, code, notice, ref_left, ref_right, created_by_id)
-           SELECT isahl.gen_next_uid(219), $1, $2, $3, $4, $5
+           SELECT isahl.gen_next_uid(276), $1, $2, $3, $4, $5
            WHERE NOT EXISTS (
              SELECT 1 FROM "isahl"."zc_id_audit_rr_auditee"
              WHERE ref_left = $3 AND ref_right = $4 AND deleted_at IS NULL)"#,
@@ -89,7 +95,7 @@ pub async fn set_conclusion_tx(
     sqlx::query(
         r#"INSERT INTO "isahl"."zc_id_audit_rr_conclusion"
            (id, code, notice, ref_left, ref_right, created_by_id)
-           SELECT isahl.gen_next_uid(220), $1, $2, $3, $4, $5
+           SELECT isahl.gen_next_uid(277), $1, $2, $3, $4, $5
            WHERE NOT EXISTS (
              SELECT 1 FROM "isahl"."zc_id_audit_rr_conclusion"
              WHERE ref_left = $3 AND deleted_at IS NULL)"#,

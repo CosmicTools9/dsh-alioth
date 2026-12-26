@@ -17,29 +17,45 @@ async fn open_test_pool() -> Option<PgPool> {
         eprintln!("skipped: DATABASE_URL 未设置");
         return None;
     }
-    Some(common::testing::connect_test_db().await)
+    let pool = common::testing::connect_test_db().await;
+    common::ngac_org::register_ownership_tables([(
+        RT.to_string(),
+        "zc_id_subj-position".to_string(),
+    )]);
+    Some(pool)
 }
 
 async fn cleanup(pool: &PgPool) {
-    let _ = sqlx::query("DELETE FROM isahl_auth.ngac_user_rr_attribute WHERE fk_user_attribute IN \
-                         (SELECT id FROM isahl_auth.ngac_user_attribute WHERE o_name LIKE 'zz-cg-%')")
-        .execute(pool)
-        .await;
-    let _ = sqlx::query("DELETE FROM isahl_auth.ngac_user_attribute WHERE o_name LIKE 'zz-cg-%'")
-        .execute(pool)
-        .await;
-    let _ = sqlx::query("DELETE FROM isahl_auth.auth_users WHERE username LIKE 'zz-cg-%'")
-        .execute(pool)
-        .await;
-    let _ = sqlx::query("DELETE FROM isahl.\"zc_id_subj-position\" WHERE notice LIKE 'zz-cg-%'")
-        .execute(pool)
-        .await;
-    let _ = sqlx::query("DELETE FROM isahl_auth.ngac_prohibition WHERE o_name LIKE 'zz-cg-%'")
-        .execute(pool)
-        .await;
-    let _ = sqlx::query("DELETE FROM isahl_auth.ngac_object_attribute WHERE o_name LIKE 'zz-cg-%'")
-        .execute(pool)
-        .await;
+    // 先清引用 auth_users / ngac_user_attribute 的依赖行（OA/prohibition/position/rr），
+    // 再删 UA 与用户——否则 FK 拦截被 `let _` 吞掉，残留 `zz-cg-*` 夹具导致重跑撞唯一键。
+    let _ = ::common::testing::cleanup_exec!(
+        pool,
+        "DELETE FROM isahl_auth.ngac_association WHERE fk_object_attribute IN \
+         (SELECT id FROM isahl_auth.ngac_object_attribute WHERE o_name LIKE 'zz-cg-%')"
+    );
+    let _ = ::common::testing::cleanup_exec!(
+        pool,
+        "DELETE FROM isahl_auth.ngac_object_attribute WHERE o_name LIKE 'zz-cg-%'"
+    );
+    let _ = ::common::testing::cleanup_exec!(
+        pool,
+        "DELETE FROM isahl_auth.ngac_prohibition WHERE o_name LIKE 'zz-cg-%'"
+    );
+    let _ = ::common::testing::cleanup_exec!(
+        pool,
+        "DELETE FROM isahl.\"zc_id_subj-position\" WHERE notice LIKE 'zz-cg-%'"
+    );
+    let _ = ::common::testing::cleanup_exec!(pool, "DELETE FROM isahl_auth.ngac_user_rr_attribute WHERE fk_user_attribute IN \
+                         (SELECT id FROM isahl_auth.ngac_user_attribute WHERE o_name LIKE 'zz-cg-%')");
+    let _ = ::common::testing::cleanup_exec!(
+        pool,
+        "DELETE FROM isahl_auth.ngac_user_attribute WHERE o_name LIKE 'zz-cg-%'"
+    );
+    let _ = ::common::testing::cleanup_exec!(pool, "DELETE FROM isahl_audit.audit_logs WHERE user_id IN (SELECT id FROM isahl_auth.auth_users WHERE username LIKE 'zz-cg-%')");
+    let _ = ::common::testing::cleanup_exec!(
+        pool,
+        "DELETE FROM isahl_auth.auth_users WHERE username LIKE 'zz-cg-%'"
+    );
 }
 
 async fn make_ua(pool: &PgPool, name: &str) -> i64 {
@@ -229,22 +245,50 @@ async fn creator_grant_derived_four_states() {
 
     // ⑤ 标量谓词一致性与 rights 集边界（approve 不在 RIGHTS_CREATOR）
     assert!(
-        ngac_host::creator_derived_permits(&pool, u_judge, row_id, "read")
+        ngac_host::creator_derived_permits(&pool, u_judge, RT, row_id, "read", None)
             .await
             .expect("scalar permits"),
-        "⑤ 标量谓词命中"
+        "⑤ 标量谓词经注册表解析命中"
     );
     assert!(
-        !ngac_host::creator_derived_permits(&pool, u_judge, row_id, "approve")
+        !ngac_host::creator_derived_permits(&pool, u_judge, RT, row_id, "approve", None)
             .await
             .expect("scalar permits approve"),
         "⑤ approve 不在创建者集（审核权与创建权分离）"
     );
     assert!(
-        !ngac_host::creator_derived_permits(&pool, u_other, row_id, "read")
+        !ngac_host::creator_derived_permits(&pool, u_other, RT, row_id, "read", None)
             .await
             .expect("scalar permits other"),
         "⑤ 无共享 UA ⇒ 标量谓词不命中"
+    );
+    // ⑤b 表收窄同判（narrow-ngac-ownership-hot-path）：显式所属物理表与注册表解析同布尔；
+    // 错误表名 ⇒ 行不命中 ⇒ fail-closed 不命中。
+    assert!(
+        ngac_host::creator_derived_permits(
+            &pool,
+            u_judge,
+            RT,
+            row_id,
+            "read",
+            Some("zc_id_subj-position")
+        )
+        .await
+        .expect("scalar permits scoped"),
+        "⑤b 表收窄形态命中"
+    );
+    assert!(
+        !ngac_host::creator_derived_permits(
+            &pool,
+            u_judge,
+            RT,
+            row_id,
+            "read",
+            Some("zc_id_process")
+        )
+        .await
+        .expect("scalar permits wrong table"),
+        "⑤b 错误表名 ⇒ 不命中（fail-closed）"
     );
 
     cleanup(&pool).await;

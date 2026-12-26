@@ -14,6 +14,8 @@ use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use sqlx::PgPool;
 
+use common::sql_dispatch::{DynamicSql, SqlPart, StaticSql};
+
 /// 组织类实体白名单（add-ngac-binding-request D3）——与 Gateway
 /// `api/entity_binding.rs::is_org_table` 同源四值，跨 crate 复制 MUST 注释同步。
 const ORG_TABLE_WHITELIST: [&str; 4] = [
@@ -191,18 +193,27 @@ pub async fn list_binding_requests(
     }
     let limit = query.limit.unwrap_or(50).clamp(1, 200);
     let offset = query.offset.unwrap_or(0).max(0);
-    let clause = match query.status.as_deref() {
+    let clause: &'static str = match query.status.as_deref() {
         Some("approved") => "AND status = 'approved'",
         Some("rejected") => "AND status = 'rejected'",
         _ => "AND status = 'pending'",
     };
-    let sql = format!(
+    let sql = match DynamicSql::build(
         "SELECT id, fk_user, kind, target_id, reason, status, reviewed_by, reviewed_at, created_at \
          FROM isahl_auth.ngac_binding_request \
-         WHERE deleted_at IS NULL {clause} \
-         ORDER BY id DESC LIMIT $1 OFFSET $2"
-    );
-    let rows = sqlx::query_as::<_, BindingRequestRow>(sqlx::AssertSqlSafe(sql.as_str()))
+         WHERE deleted_at IS NULL {} \
+         ORDER BY id DESC LIMIT $1 OFFSET $2",
+        &[SqlPart::Static(StaticSql::new(clause))],
+    ) {
+        Ok(s) => s,
+        Err(e) => {
+            log::error!("list_binding_requests: sql build error: {}", e);
+            return HttpResponse::InternalServerError().json(serde_json::json!({
+                "error": "Failed to list binding requests"
+            }));
+        }
+    };
+    let rows = sqlx::query_as::<_, BindingRequestRow>(sql.sql_safe())
         .bind(limit)
         .bind(offset)
         .fetch_all(pool.get_ref())
@@ -341,7 +352,7 @@ pub async fn approve_binding_request(
                 if existing.is_none() {
                     sqlx::query(
                         "INSERT INTO isahl.\"zc_id_subj-post_rr_employee\" (id, notice, ref_left, ref_right, created_by_id) \
-                         VALUES (isahl.gen_next_uid(312), '绑定申请任职', $1, $2, 1)",
+                         VALUES (isahl.gen_next_uid(396), '绑定申请任职', $1, $2, 1)",
                     )
                     .bind(target_id)
                     .bind(employee_id)

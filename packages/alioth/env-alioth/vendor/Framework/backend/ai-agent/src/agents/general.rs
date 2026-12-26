@@ -55,6 +55,9 @@ impl GeneralAssistantAgent {
             available_tools: vec![
                 crate::tools::executor::QuerySqlTool::definition(),
                 crate::tools::executor::QuerySchemaTool::definition(),
+                crate::tools::executor::RelationCatalogTool::definition(),
+                crate::tools::executor::QueryRelationsTool::definition(),
+                crate::tools::exchange_ontology::ExchangeOntologyTool::definition(),
             ],
             db_access_level: super::DbAccessLevel::SchemaRestricted,
             allowed_schemas: vec!["isahl".to_string()],

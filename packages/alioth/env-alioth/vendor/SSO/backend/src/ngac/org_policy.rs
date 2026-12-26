@@ -1,4 +1,4 @@
-//! 权限规范线（Phase D-1 org-policy-assets；规格：`.planning/ngac-org-phase-d1-spec.md`）。
+//! 权限规范线（Phase D-1 org-policy-assets；规范：`openspec/specs/ngac-admin` :: `org-policy-admin-surface`）。
 //!
 //! 语义：
 //! - 资产：`org_policy_class`（权责规范/权限类别声明）→ `org_policy_rule`（职责规则行）+

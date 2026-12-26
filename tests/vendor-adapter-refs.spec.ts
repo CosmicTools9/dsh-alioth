@@ -48,6 +48,7 @@ describe('vendored adapter assets', () => {
       'alioth-app.yaml',
       'alioth-block.yaml',
       'alioth-compose.yaml',
+      'alioth-design-directions.yaml',
       'alioth-gui.yaml',
       'alioth-module.yaml',
       'alioth-service.yaml',

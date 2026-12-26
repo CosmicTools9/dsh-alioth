@@ -30,8 +30,8 @@ export function FlowGallery({ onEdit }: { onEdit: (tpl: FlowTemplate) => void })
   };
 
   return (
-    <div className="p-6 max-w-full mx-auto">
-      <div className="flex items-center justify-between mb-4">
+    <div className="flex h-full w-full flex-col overflow-hidden p-6 mx-auto">
+      <div className="flex shrink-0 items-center justify-between mb-4">
         <div>
           <h1 className="text-xl font-bold">流程设计器</h1>
           <p className="text-sm text-muted-foreground mt-1">审批流程定义与图形化设计</p>
@@ -51,14 +51,16 @@ export function FlowGallery({ onEdit }: { onEdit: (tpl: FlowTemplate) => void })
           onInitiated={handleInitiated}
         />
       )}
-      <div className="flex gap-3 mb-4">
+      <div className="flex shrink-0 gap-3 mb-4">
         <MetricCard label="流程模板" value={String(TEMPLATES.length)} />
         <MetricCard label="已发布" value={String(TEMPLATES.filter((t) => t.status === 'published').length)} />
         <MetricCard label="草稿" value={String(TEMPLATES.filter((t) => t.status === 'draft').length)} />
       </div>
-      <div className="flex flex-wrap gap-4">
+      <div className="min-h-0 flex-1 overflow-y-auto">
+      <div role="list" className="flex flex-wrap gap-4">
         {TEMPLATES.map((tpl) => (
           <div
+            role="listitem"
             key={tpl.id}
             className="bg-card border border-border rounded-lg p-4"
             style={{ width: 300 }}
@@ -86,6 +88,7 @@ export function FlowGallery({ onEdit }: { onEdit: (tpl: FlowTemplate) => void })
             )}
           </div>
         ))}
+      </div>
       </div>
       {initiated && (
         <div

@@ -2,7 +2,9 @@
 
 use actix_web::{web, HttpRequest, HttpResponse};
 use serde::{Deserialize, Serialize};
-use sqlx::{AssertSqlSafe, PgPool, Row};
+use sqlx::{PgPool, Row};
+
+use common::sql_dispatch::{fragments_join, DynamicSql, SqlFragment, SqlPart};
 
 /// Provider response
 #[derive(Debug, Serialize, sqlx::FromRow)]
@@ -142,6 +144,13 @@ pub async fn create_provider(
     }
 }
 
+/// SQL 装配失败 → 500（模板/槽位均为编译期常量，正常不可达）。
+fn sql_build_error(e: common::sql_dispatch::SqlBuildError) -> HttpResponse {
+    log::error!("providers update sql build error: {}", e);
+    HttpResponse::InternalServerError()
+        .json(serde_json::json!({"error": "Failed to update provider"}))
+}
+
 /// PUT /api/admin/providers/{id}
 /// Update an existing identity provider.
 pub async fn update_provider(
@@ -158,35 +167,50 @@ pub async fn update_provider(
 
     let provider_id = path.into_inner();
 
-    let mut sets: Vec<&str> = Vec::new();
+    // 子句占位符为编译期常量（$2..$7，`WHERE id = $1` 恒定），运行期仅决定子集
+    let mut clause_sqls: Vec<&'static str> = Vec::new();
     if body.name.is_some() {
-        sets.push("name = $2");
+        clause_sqls.push("name = $2");
     }
     if body.client_id.is_some() {
-        sets.push("client_id = $3");
+        clause_sqls.push("client_id = $3");
     }
     if body.client_secret.is_some() {
-        sets.push("client_secret_encrypted = $4");
+        clause_sqls.push("client_secret_encrypted = $4");
     }
     if body.scopes.is_some() {
-        sets.push("scopes = $5");
+        clause_sqls.push("scopes = $5");
     }
     if body.enabled.is_some() {
-        sets.push("enabled = $6");
+        clause_sqls.push("enabled = $6");
     }
     if body.config.is_some() {
-        sets.push("config = $7");
+        clause_sqls.push("config = $7");
     }
-    if sets.is_empty() {
+    if clause_sqls.is_empty() {
         return HttpResponse::BadRequest()
             .json(serde_json::json!({"error": "No fields to update"}));
     }
-    let sql = format!(
+    let mut set_frags: Vec<SqlFragment> = Vec::with_capacity(clause_sqls.len());
+    for clause in clause_sqls {
+        match DynamicSql::build(clause, &[]) {
+            Ok(s) => set_frags.push(SqlFragment::of(&s)),
+            Err(e) => return sql_build_error(e),
+        }
+    }
+    let sets = match fragments_join(", ", &set_frags) {
+        Ok(s) => s,
+        Err(e) => return sql_build_error(e),
+    };
+    let sql = match DynamicSql::build(
         "UPDATE isahl_auth.identity_providers SET {} WHERE id = $1",
-        sets.join(", ")
-    );
+        &[SqlPart::Fragment(sets)],
+    ) {
+        Ok(s) => s,
+        Err(e) => return sql_build_error(e),
+    };
 
-    let result = sqlx::query(AssertSqlSafe(sql.as_str()))
+    let result = sqlx::query(sql.sql_safe())
         .bind(provider_id)
         .bind(&body.name)
         .bind(&body.client_id)

@@ -1,0 +1,116 @@
+name: alioth-design-directions
+description: "App 级三方向设计生成 — 三份结构互异真实 HTML + 三档截图与布局证据 + 候选评分摘要"
+version: "1.1"
+default_tools: [todo]
+tracks:
+  - name: App 三方向设计
+    steps:
+      - id: "1.1"
+        instruction: >-
+          生成 direction-a — 先读已注入的 source.md（审美、反 slop、Operate 模式、层级、真实内容与三方向结构差异指导）和 flow-plan.json（App 目标、模块、角色、字段与业务事实）。本方向采用硬性结构原型：侧栏多面板工作台（Sidebar Command Workspace）——左侧常驻分组导航使用 flow-plan 中的真实模块入口，顶部显示当前应用或范围；主区同时呈现概览指标、待办或队列、主数据表或列表以及详情区域，中高信息密度、多面板并行、优先扫描与操作。三方向共享同一业务事实，但本方向必须形成独立骨架，不得与另外两方向共用同一模板。用 write_file 写一份独立自包含 HTML 到 Pre-Proc/<ns>/Prototypes/Apps/<app>/design-directions/direction-a.html：样式与脚本全部内联在单文件内，禁止外链、CDN、远程字体、远程图片与网络请求；可见内容必须放在 id 为 root 的元素内，并在加载完成后使其拥有完整子节点（静态 DOM 或同步内联脚本），不要保留遮挡页面的加载遮罩；按 1440×900、768×1024、375×812 三档视口自适应，375 档页面不得横向滚动、不得出现重叠遮挡或文字裁切。内容使用 flow-plan 的真实字段与业务文案，禁止占位文案与编造数据。截图与布局证据由后续门禁自动采集，不要自行运行浏览器或截图命令。输出 completed: true，summary 说明本方向结构要点。
+        tools: [read_file, write_file]
+        schema: {type: object, required: [direction_a_path]}
+        inputs:
+          - "Meta/backend/app-agent/skill-adapters/direction-docs/source.md"
+          - "Pre-Proc/{ns}/Apps/{app}/flow-plan.json"
+        gates:
+          - output_glob: "Pre-Proc/{ns}/Prototypes/Apps/{app}/design-directions/direction-a.html"
+          - program: "bun"
+            args:
+              - "Meta/backend/app-agent/skill-adapters/scripts/capture-direction.ts"
+              - "Pre-Proc/{ns}/Prototypes/Apps/{app}/design-directions/direction-a.html"
+              - "Pre-Proc/{ns}/Prototypes/Apps/{app}/design-directions/evidence-a"
+            timeout_sec: 300
+          - output_glob: "Pre-Proc/{ns}/Prototypes/Apps/{app}/design-directions/evidence-a/desktop.png"
+          - output_glob: "Pre-Proc/{ns}/Prototypes/Apps/{app}/design-directions/evidence-a/tablet.png"
+          - output_glob: "Pre-Proc/{ns}/Prototypes/Apps/{app}/design-directions/evidence-a/mobile.png"
+          - output_glob: "Pre-Proc/{ns}/Prototypes/Apps/{app}/design-directions/evidence-a/layout-desktop.json"
+            require_json_pointer: "/ready"
+            require_json_equals: true
+          - output_glob: "Pre-Proc/{ns}/Prototypes/Apps/{app}/design-directions/evidence-a/layout-tablet.json"
+            require_json_pointer: "/ready"
+            require_json_equals: true
+          - output_glob: "Pre-Proc/{ns}/Prototypes/Apps/{app}/design-directions/evidence-a/layout-mobile.json"
+            require_json_pointer: "/ready"
+            require_json_equals: true
+      - id: "1.2"
+        instruction: >-
+          生成 direction-b — 先读已注入的 source.md 与 flow-plan.json，共享同一业务事实但必须形成独立骨架。本方向采用硬性结构原型：顶栏聚焦流程（Top-bar Focus Flow）——顶部横向导航承载全局入口，主区为单列聚焦任务流，按队列 → 记录或详情 → 操作结果顺序推进；少并排、强步骤感与明确下一步，整体视觉语言与 direction-a 明显不同。不得复制 direction-a 的骨架后只改配色或字体。用 write_file 写一份独立自包含 HTML 到 Pre-Proc/<ns>/Prototypes/Apps/<app>/design-directions/direction-b.html：样式与脚本全部内联在单文件内，禁止外链、CDN、远程字体、远程图片与网络请求；可见内容必须放在 id 为 root 的元素内，并在加载完成后使其拥有完整子节点（静态 DOM 或同步内联脚本），不要保留遮挡页面的加载遮罩；按 1440×900、768×1024、375×812 三档视口自适应，375 档页面不得横向滚动、不得出现重叠遮挡或文字裁切。内容使用 flow-plan 的真实字段与业务文案，禁止占位文案与编造数据。截图与布局证据由后续门禁自动采集，不要自行运行浏览器或截图命令。输出 completed: true，summary 说明本方向结构要点。
+        tools: [read_file, write_file]
+        schema: {type: object, required: [direction_b_path]}
+        inputs:
+          - "Meta/backend/app-agent/skill-adapters/direction-docs/source.md"
+          - "Pre-Proc/{ns}/Apps/{app}/flow-plan.json"
+        gates:
+          - output_glob: "Pre-Proc/{ns}/Prototypes/Apps/{app}/design-directions/direction-b.html"
+          - program: "bun"
+            args:
+              - "Meta/backend/app-agent/skill-adapters/scripts/capture-direction.ts"
+              - "Pre-Proc/{ns}/Prototypes/Apps/{app}/design-directions/direction-b.html"
+              - "Pre-Proc/{ns}/Prototypes/Apps/{app}/design-directions/evidence-b"
+            timeout_sec: 300
+          - output_glob: "Pre-Proc/{ns}/Prototypes/Apps/{app}/design-directions/evidence-b/desktop.png"
+          - output_glob: "Pre-Proc/{ns}/Prototypes/Apps/{app}/design-directions/evidence-b/tablet.png"
+          - output_glob: "Pre-Proc/{ns}/Prototypes/Apps/{app}/design-directions/evidence-b/mobile.png"
+          - output_glob: "Pre-Proc/{ns}/Prototypes/Apps/{app}/design-directions/evidence-b/layout-desktop.json"
+            require_json_pointer: "/ready"
+            require_json_equals: true
+          - output_glob: "Pre-Proc/{ns}/Prototypes/Apps/{app}/design-directions/evidence-b/layout-tablet.json"
+            require_json_pointer: "/ready"
+            require_json_equals: true
+          - output_glob: "Pre-Proc/{ns}/Prototypes/Apps/{app}/design-directions/evidence-b/layout-mobile.json"
+            require_json_pointer: "/ready"
+            require_json_equals: true
+      - id: "1.3"
+        instruction: >-
+          生成 direction-c — 先读已注入的 source.md 与 flow-plan.json，共享同一业务事实但必须形成独立骨架。本方向采用硬性结构原型：主从分栏查询台（Master–Detail Workbench）——左侧筛选项与高密度主清单或主表，右侧固定详情检查器承载选中记录的完整字段与动作，支持快速切换记录与批量操作；信息密度高、扫描紧凑，结构签名与 direction-a、direction-b 明显不同。不得复制其他方向的骨架后只改配色或字体。用 write_file 写一份独立自包含 HTML 到 Pre-Proc/<ns>/Prototypes/Apps/<app>/design-directions/direction-c.html：样式与脚本全部内联在单文件内，禁止外链、CDN、远程字体、远程图片与网络请求；可见内容必须放在 id 为 root 的元素内，并在加载完成后使其拥有完整子节点（静态 DOM 或同步内联脚本），不要保留遮挡页面的加载遮罩；按 1440×900、768×1024、375×812 三档视口自适应，375 档页面不得横向滚动、不得出现重叠遮挡或文字裁切。内容使用 flow-plan 的真实字段与业务文案，禁止占位文案与编造数据。截图与布局证据由后续门禁自动采集，不要自行运行浏览器或截图命令。输出 completed: true，summary 说明本方向结构要点。
+        tools: [read_file, write_file]
+        schema: {type: object, required: [direction_c_path]}
+        inputs:
+          - "Meta/backend/app-agent/skill-adapters/direction-docs/source.md"
+          - "Pre-Proc/{ns}/Apps/{app}/flow-plan.json"
+        gates:
+          - output_glob: "Pre-Proc/{ns}/Prototypes/Apps/{app}/design-directions/direction-c.html"
+          - program: "bun"
+            args:
+              - "Meta/backend/app-agent/skill-adapters/scripts/capture-direction.ts"
+              - "Pre-Proc/{ns}/Prototypes/Apps/{app}/design-directions/direction-c.html"
+              - "Pre-Proc/{ns}/Prototypes/Apps/{app}/design-directions/evidence-c"
+            timeout_sec: 300
+          - output_glob: "Pre-Proc/{ns}/Prototypes/Apps/{app}/design-directions/evidence-c/desktop.png"
+          - output_glob: "Pre-Proc/{ns}/Prototypes/Apps/{app}/design-directions/evidence-c/tablet.png"
+          - output_glob: "Pre-Proc/{ns}/Prototypes/Apps/{app}/design-directions/evidence-c/mobile.png"
+          - output_glob: "Pre-Proc/{ns}/Prototypes/Apps/{app}/design-directions/evidence-c/layout-desktop.json"
+            require_json_pointer: "/ready"
+            require_json_equals: true
+          - output_glob: "Pre-Proc/{ns}/Prototypes/Apps/{app}/design-directions/evidence-c/layout-tablet.json"
+            require_json_pointer: "/ready"
+            require_json_equals: true
+          - output_glob: "Pre-Proc/{ns}/Prototypes/Apps/{app}/design-directions/evidence-c/layout-mobile.json"
+            require_json_pointer: "/ready"
+            require_json_equals: true
+      - id: "1.4"
+        instruction: >-
+          评审并立即写入候选摘要。先逐个用 inspect_image 读取 Pre-Proc/<ns>/Prototypes/Apps/<app>/design-directions/evidence-a/desktop.png、evidence-b/desktop.png、evidence-c/desktop.png（三个调用都使用完整上述前缀路径）。再读每个方向 layout-desktop.json、layout-tablet.json、layout-mobile.json；不要重复读取 HTML 或其它文件。依据已注入 source.md 与 flow-plan.json，对每个方向独立给出 task_fit、hierarchy、craft、usability 四项 0 到 25 整数分。hard_gate_pass 仅当三档截图和 ready=true 布局齐全、desktop 真实可读、内容非占位且无严重破版/遮挡/横向溢出时为 true，否则 false 并写具体理由。随后必须立即用 write_file 写 Pre-Proc/<ns>/Prototypes/Apps/<app>/design-directions/direction-candidates.json，禁止只输出文字总结或只返回 JSON 而不写文件。即使截图不可读或全部 hard_gate_pass=false 也必须写候选文件。顶层 policy_version 为字符串 1.0，directions 恰好三项，顺序 direction-a、direction-b、direction-c；每项仅含 id、draft、screenshot、hard_gate_pass、scores、rationale 六字段。draft 为相对 App 原型目录的 design-directions/direction-a.html 等，screenshot 为相对 App 原型目录的 design-directions/evidence-a/desktop.png 等；scores 含 task_fit、hierarchy、craft、usability 四个整数；rationale 非空。写完文件后输出 completed: true 和 direction_candidates 路径。
+        tools: [read_file, inspect_image, write_file]
+        schema: {type: object, required: [direction_candidates]}
+        inputs:
+          - "Meta/backend/app-agent/skill-adapters/direction-docs/source.md"
+          - "Pre-Proc/{ns}/Apps/{app}/flow-plan.json"
+        gates:
+          - output_glob: "Pre-Proc/{ns}/Prototypes/Apps/{app}/design-directions/direction-candidates.json"
+            require_json_pointer: "/policy_version"
+            require_json_equals: "1.0"
+          - output_glob: "Pre-Proc/{ns}/Prototypes/Apps/{app}/design-directions/direction-candidates.json"
+            require_json_pointer: "/directions/0/id"
+            require_json_equals: "direction-a"
+          - output_glob: "Pre-Proc/{ns}/Prototypes/Apps/{app}/design-directions/direction-candidates.json"
+            require_json_pointer: "/directions/1/id"
+            require_json_equals: "direction-b"
+          - output_glob: "Pre-Proc/{ns}/Prototypes/Apps/{app}/design-directions/direction-candidates.json"
+            require_json_pointer: "/directions/2/id"
+            require_json_equals: "direction-c"
+source:
+  skill: "Meta/backend/app-agent/skill-adapters/direction-docs/source.md"
+  content_sha256: 761e950987f5a4bac62a1a45bd4164e946958505ee5bffa0e9fee72a97e813b8
+  # 来源文档为 AppAgent-owned direction-docs/source.md；内容变更须同步重记 SHA-256。

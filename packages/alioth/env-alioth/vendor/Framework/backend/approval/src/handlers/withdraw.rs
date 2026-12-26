@@ -25,8 +25,11 @@ use super::approve_reject::{publish_approval_completed, update_lifecycle_status}
 use super::notify::{instance_title, notify_user};
 use common::messaging::MessagingService;
 
-/// 当前生命周期桥状态码（无桥 → None）
-async fn current_status(pool: &PgPool, instance_id: i64) -> Result<Option<String>, ApiError> {
+/// 当前生命周期桥状态码（无桥 → None）；terminate 复用（pub(crate) 单源）
+pub(crate) async fn current_status(
+    pool: &PgPool,
+    instance_id: i64,
+) -> Result<Option<String>, ApiError> {
     sqlx::query_scalar::<_, Option<String>>(
         r#"SELECT s.code FROM isahl."zc_id_lifecycle_r_primary-status" ls
            JOIN isahl."zc_id_stus-approve" s ON s.id = ls.ref_right
@@ -42,14 +45,15 @@ async fn current_status(pool: &PgPool, instance_id: i64) -> Result<Option<String
 
 /// 是否 admin UA 成员（所有权豁免）——判据唯一实现 = `common::permissions::is_admin_user`
 /// （有效 UA 集含派生与时效；此前本处自写 SQL 只查直派 + `deleted_at`，漏 `expires_at`）。
-async fn is_admin(pool: &PgPool, user_id: i64) -> bool {
+pub(crate) async fn is_admin(pool: &PgPool, user_id: i64) -> bool {
     common::permissions::is_admin_user(pool, user_id)
         .await
         .unwrap_or(false)
 }
 
-/// 收集撤回级联集合：fk_previous 前向链 + 每个链成员的同节点 pending 兄弟
-async fn collect_cascade(pool: &PgPool, root_id: i64) -> Result<Vec<i64>, ApiError> {
+/// 收集撤回/终止级联集合：fk_previous 前向链 + 每个链成员的同节点 pending 兄弟
+/// （terminate 复用；pub(crate) 单源）
+pub(crate) async fn collect_cascade(pool: &PgPool, root_id: i64) -> Result<Vec<i64>, ApiError> {
     let mut members: Vec<i64> = Vec::new();
     let mut seen: HashSet<i64> = HashSet::new();
     let mut frontier = vec![root_id];

@@ -1,9 +1,0 @@
-{
-  "schema": 1,
-  "note": "DB 变更扩散通道裁决（ENVIRONMENT_SPEC §6.11，2026-08-27）前的存量 legacy SQL 基线——裁决后这些文件放行但禁止新增同类；文件删除时须同步移除条目（check-db-diffusion-channel.ts warn）。唯一扩散通道：dev 一次性执行 → backup-ddl 快照 → reset-db/namespace-db sync。应用侧迁移目录已随 remove-ddl-migration-residue 全部删除（本基线不再含该类条目）。",
-  "updated_at": "2026-09-24",
-  "legacy_files": [
-    "scripts/db/seed-ngac-test.sql",
-    "scripts/db/seed-storage-config.sql"
-  ]
-}

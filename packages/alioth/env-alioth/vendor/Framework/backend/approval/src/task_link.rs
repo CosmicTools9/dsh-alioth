@@ -316,16 +316,10 @@ pub(crate) async fn maybe_create_node_task(
     .flatten();
     match pending_id {
         Some(pid) => {
-            sqlx::query(
-                r#"INSERT INTO isahl."zc_id_lifecycle_r_primary-status" (id, ref_left, ref_right, created_by_id)
-                   VALUES (isahl.gen_next_uid(260), $1, $2, $3)"#,
-            )
-            .bind(task_id)
-            .bind(pid)
-            .bind(SYSTEM_USER_ID)
-            .execute(pool)
-            .await
-            .map_err(|e| ApiError::Database(e.to_string()))?;
+            // 主状态写唯一实现（restore-aware）：软删行仍占 ref_left 键位，复活而非裸 INSERT
+            crud::audit_outbox::upsert_primary_status(pool, task_id, pid, Some(SYSTEM_USER_ID))
+                .await
+                .map_err(|e| ApiError::Database(e.to_string()))?;
         }
         None => {
             common::telemetry::warn!(

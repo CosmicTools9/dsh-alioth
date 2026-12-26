@@ -119,36 +119,42 @@ async fn setup_fixtures(pool: &PgPool) {
 
 async fn cleanup_fixtures(pool: &PgPool) {
     let ids = [APPR_NEW];
-    sqlx::query(r#"DELETE FROM isahl."zc_id_deta-opinion" WHERE fk_list = ANY($1)"#)
-        .bind(&ids[..])
-        .execute(pool)
-        .await
-        .ok();
-    sqlx::query(r#"DELETE FROM isahl."zc_id_lifecycle_r_primary-status" WHERE ref_left = ANY($1)"#)
-        .bind(&ids[..])
-        .execute(pool)
-        .await
-        .ok();
-    sqlx::query(r#"DELETE FROM isahl."zc_id_oper-approve" WHERE id = ANY($1)"#)
-        .bind(&ids[..])
-        .execute(pool)
-        .await
-        .ok();
-    sqlx::query("DELETE FROM isahl_auth.identity_verifications WHERE id = $1")
-        .bind(IDV_NEW)
-        .execute(pool)
-        .await
-        .ok();
-    sqlx::query(r#"DELETE FROM isahl."zc_id_empl-natural" WHERE id = $1"#)
-        .bind(SUBJ_NEW)
-        .execute(pool)
-        .await
-        .ok();
-    sqlx::query("DELETE FROM isahl_auth.auth_users WHERE id = $1")
-        .bind(USER_NEW)
-        .execute(pool)
-        .await
-        .ok();
+    ::common::testing::cleanup_exec!(
+        pool,
+        r#"DELETE FROM isahl."zc_id_deta-opinion" WHERE fk_list = ANY($1)"#,
+        &ids[..]
+    )
+    .ok();
+    ::common::testing::cleanup_exec!(
+        pool,
+        r#"DELETE FROM isahl."zc_id_lifecycle_r_primary-status" WHERE ref_left = ANY($1)"#,
+        &ids[..]
+    )
+    .ok();
+    ::common::testing::cleanup_exec!(
+        pool,
+        r#"DELETE FROM isahl."zc_id_oper-approve" WHERE id = ANY($1)"#,
+        &ids[..]
+    )
+    .ok();
+    ::common::testing::cleanup_exec!(
+        pool,
+        "DELETE FROM isahl_auth.identity_verifications WHERE id = $1",
+        IDV_NEW
+    )
+    .ok();
+    ::common::testing::cleanup_exec!(
+        pool,
+        r#"DELETE FROM isahl."zc_id_empl-natural" WHERE id = $1"#,
+        SUBJ_NEW
+    )
+    .ok();
+    ::common::testing::cleanup_exec!(
+        pool,
+        "DELETE FROM isahl_auth.auth_users WHERE id = $1",
+        USER_NEW
+    )
+    .ok();
 }
 
 async fn run_handler(pool: &PgPool) {

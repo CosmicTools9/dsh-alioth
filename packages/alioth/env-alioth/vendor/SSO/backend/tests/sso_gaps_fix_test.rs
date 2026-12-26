@@ -418,49 +418,181 @@ async fn register_accepts_unverified_email() {
 }
 
 // ── P2：SCIM Groups PATCH ─────────────────────────────────────────────────────
+#[tokio::test]
+async fn scim_groups_replace_restores_soft_deleted_members() {
+    let pool = setup_pool().await;
+    common::setup_schema(&pool).await.ok();
 
-async fn ensure_ngac_schema(pool: &PgPool) {
-    // 幂等补 ngac 表（与 sso_functional_coverage_test 同源；共享测试库并发安全）
-    sqlx::query(
-        "CREATE TABLE IF NOT EXISTS isahl_auth.ngac_policy_class (
-            id BIGINT DEFAULT isahl.gen_next_zuid() NOT NULL, o_name TEXT, description TEXT,
-            created_at TIMESTAMPTZ DEFAULT NOW() NOT NULL, updated_at TIMESTAMPTZ DEFAULT NOW() NOT NULL,
-            CONSTRAINT ngac_policy_class_pkey PRIMARY KEY (id))",
+    std::env::set_var("SCIM_BEARER_TOKEN", "gaps-test-scim-token");
+
+    let app = test::init_service(
+        App::new()
+            .app_data(web::Data::new(pool.clone()))
+            .service(web::scope("/scim/v2").configure(gateway_sso::scim::configure)),
     )
-    .execute(pool)
-    .await
-    .ok();
-    sqlx::query(
-        "CREATE TABLE IF NOT EXISTS isahl_auth.ngac_user_attribute (
-            id BIGINT DEFAULT isahl.gen_next_zuid() NOT NULL, o_name TEXT, fk_policy_class BIGINT NOT NULL,
-            ancestor_ids BIGINT[] DEFAULT '{}', children_ids BIGINT[] DEFAULT '{}', property JSONB DEFAULT '{}',
-            created_at TIMESTAMPTZ DEFAULT NOW() NOT NULL, updated_at TIMESTAMPTZ DEFAULT NOW() NOT NULL,
-            created_by_id BIGINT, updated_by_id BIGINT, deleted_at TIMESTAMPTZ,
-            CONSTRAINT ngac_user_attribute_pkey PRIMARY KEY (id))",
+    .await;
+
+    // 确保 default policy class 存在（create_group 依赖）
+    let existing: Option<i64> = sqlx::query_scalar(
+        "SELECT id FROM isahl_auth.ngac_policy_class WHERE o_name = 'default' LIMIT 1",
     )
-    .execute(pool)
+    .fetch_optional(&pool)
     .await
-    .ok();
-    sqlx::query(
-        "CREATE TABLE IF NOT EXISTS isahl_auth.ngac_user_rr_attribute (
-            id BIGINT DEFAULT isahl.gen_next_zuid() NOT NULL, created_at TIMESTAMPTZ DEFAULT NOW() NOT NULL,
-            updated_at TIMESTAMPTZ DEFAULT NOW() NOT NULL, created_by_id BIGINT, updated_by_id BIGINT, o_name TEXT,
-            fk_user BIGINT, fk_user_attribute BIGINT, assigned_at TIMESTAMPTZ DEFAULT NOW(), expires_at TIMESTAMPTZ,
-            conditions JSONB DEFAULT '{}', deleted_at TIMESTAMPTZ,
-            CONSTRAINT ngac_user_rr_attribute_pkey PRIMARY KEY (id),
-            CONSTRAINT ngac_user_rr_attribute_fk_user_fkey FOREIGN KEY (fk_user) REFERENCES isahl_auth.auth_users(id) ON DELETE CASCADE,
-            CONSTRAINT ngac_user_rr_attribute_fk_user_attribute_fkey FOREIGN KEY (fk_user_attribute) REFERENCES isahl_auth.ngac_user_attribute(id) ON DELETE CASCADE)",
+    .unwrap();
+    if existing.is_none() {
+        sqlx::query("INSERT INTO isahl_auth.ngac_policy_class (o_name) VALUES ('default')")
+            .execute(&pool)
+            .await
+            .expect("insert default policy class");
+    }
+
+    let user_a = create_test_user(&pool, "scim_put_a").await;
+    let user_b = create_test_user(&pool, "scim_put_b").await;
+    let group_name = format!("gaps-put-group-{}", uuid::Uuid::new_v4().simple());
+    let auth_header = ("Authorization", "Bearer gaps-test-scim-token");
+
+    // 1. create_group：同一成员重复出现走 upsert（幂等，不产生重复行）
+    let req = test::TestRequest::post()
+        .uri("/scim/v2/Groups")
+        .insert_header(auth_header)
+        .set_json(json!({
+            "displayName": group_name,
+            "members": [
+                {"value": user_a.to_string()},
+                {"value": user_a.to_string()},
+                {"value": user_b.to_string()}
+            ]
+        }))
+        .to_request();
+    let resp = test::call_service(&app, req).await;
+    assert_eq!(resp.status().as_u16(), 201, "create group must succeed");
+    let body: serde_json::Value = test::read_body_json(resp).await;
+    let group_id: i64 = body["id"]
+        .as_str()
+        .expect("group id string")
+        .parse()
+        .expect("group id i64");
+
+    let binding_ids: Vec<(i64, i64)> = sqlx::query_as(
+        "SELECT fk_user, id FROM isahl_auth.ngac_user_rr_attribute \
+         WHERE fk_user_attribute = $1 ORDER BY fk_user",
     )
-    .execute(pool)
+    .bind(group_id)
+    .fetch_all(&pool)
     .await
-    .ok();
+    .expect("member rows");
+    assert_eq!(binding_ids.len(), 2, "duplicate member must collapse");
+    let id_a = binding_ids
+        .iter()
+        .find(|(u, _)| *u == user_a)
+        .map(|(_, id)| *id)
+        .expect("row for user_a");
+    let id_b = binding_ids
+        .iter()
+        .find(|(u, _)| *u == user_b)
+        .map(|(_, id)| *id)
+        .expect("row for user_b");
+
+    // 2. replace_group 仅保留 A：A 恢复为同一有效行，B 软删（行保留）
+    let put = |members: serde_json::Value| {
+        test::TestRequest::put()
+            .uri(&format!("/scim/v2/Groups/{}", group_id))
+            .insert_header(auth_header)
+            .set_json(json!({"displayName": group_name, "members": members}))
+            .to_request()
+    };
+    let resp = test::call_service(&app, put(json!([{"value": user_a.to_string()}]))).await;
+    assert_eq!(resp.status().as_u16(), 201, "replace group must succeed");
+    let body: serde_json::Value = test::read_body_json(resp).await;
+    let returned: Vec<String> = body["members"]
+        .as_array()
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|m| m["value"].as_str().map(|s| s.to_string()))
+                .collect()
+        })
+        .unwrap_or_default();
+    assert_eq!(returned, vec![user_a.to_string()]);
+
+    let (a_id, a_active): (i64, bool) = sqlx::query_as(
+        "SELECT id, deleted_at IS NULL FROM isahl_auth.ngac_user_rr_attribute \
+         WHERE fk_user = $1 AND fk_user_attribute = $2",
+    )
+    .bind(user_a)
+    .bind(group_id)
+    .fetch_one(&pool)
+    .await
+    .expect("row a after replace");
+    assert_eq!(a_id, id_a, "retained member keeps same row id");
+    assert!(a_active, "retained member stays active");
+    let (b_id, b_deleted): (i64, bool) = sqlx::query_as(
+        "SELECT id, deleted_at IS NOT NULL FROM isahl_auth.ngac_user_rr_attribute \
+         WHERE fk_user = $1 AND fk_user_attribute = $2",
+    )
+    .bind(user_b)
+    .bind(group_id)
+    .fetch_one(&pool)
+    .await
+    .expect("row b after replace");
+    assert_eq!(b_id, id_b, "removed member row kept for soft delete");
+    assert!(b_deleted, "removed member must be soft-deleted");
+
+    // 3. replace_group 重新加入 B：恢复同一软删行
+    let resp = test::call_service(
+        &app,
+        put(json!([
+            {"value": user_a.to_string()},
+            {"value": user_b.to_string()}
+        ])),
+    )
+    .await;
+    assert_eq!(resp.status().as_u16(), 201, "replace re-add must succeed");
+    let (b_id, b_active): (i64, bool) = sqlx::query_as(
+        "SELECT id, deleted_at IS NULL FROM isahl_auth.ngac_user_rr_attribute \
+         WHERE fk_user = $1 AND fk_user_attribute = $2",
+    )
+    .bind(user_b)
+    .bind(group_id)
+    .fetch_one(&pool)
+    .await
+    .expect("row b after re-add");
+    assert_eq!(b_id, id_b, "re-added member restores same row id");
+    assert!(b_active, "re-added member must be active");
+
+    // 4. replace_group 仅保留 B：A 被软删
+    let resp = test::call_service(&app, put(json!([{"value": user_b.to_string()}]))).await;
+    assert_eq!(resp.status().as_u16(), 201, "replace drop A must succeed");
+    let (a_id, a_deleted): (i64, bool) = sqlx::query_as(
+        "SELECT id, deleted_at IS NOT NULL FROM isahl_auth.ngac_user_rr_attribute \
+         WHERE fk_user = $1 AND fk_user_attribute = $2",
+    )
+    .bind(user_a)
+    .bind(group_id)
+    .fetch_one(&pool)
+    .await
+    .expect("row a after drop");
+    assert_eq!(a_id, id_a, "dropped member row kept for soft delete");
+    assert!(a_deleted, "dropped member must be soft-deleted");
+
+    // 清理
+    sqlx::query("DELETE FROM isahl_auth.ngac_user_rr_attribute WHERE fk_user_attribute = $1")
+        .bind(group_id)
+        .execute(&pool)
+        .await
+        .ok();
+    sqlx::query("DELETE FROM isahl_auth.ngac_user_attribute WHERE id = $1")
+        .bind(group_id)
+        .execute(&pool)
+        .await
+        .ok();
+    delete_user(&pool, user_a).await;
+    delete_user(&pool, user_b).await;
 }
 
 #[tokio::test]
 async fn scim_groups_patch_lifecycle() {
     let pool = setup_pool().await;
     common::setup_schema(&pool).await.ok();
-    ensure_ngac_schema(&pool).await;
 
     std::env::set_var("SCIM_BEARER_TOKEN", "gaps-test-scim-token");
 

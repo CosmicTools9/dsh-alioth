@@ -21,6 +21,12 @@ macro_rules! biz_leaf_fixture {
         /// 清场（按 id）。
         const DELETE_FIXTURE_ROW_SQL: &str =
             concat!(r#"DELETE FROM isahl.""#, $table, r#"" WHERE id = $1"#);
+        /// 回读 notice（叶写路径 MUST 允许 notice，否则迁移会静默丢展示名）。
+        const LEAF_NOTICE_SQL: &str = concat!(
+            r#"SELECT notice FROM isahl.""#,
+            $table,
+            r#"" WHERE id = $1"#
+        );
     };
 }
 
@@ -40,6 +46,15 @@ async fn is_leaf_table_accepts_real_leaf() {
 #[tokio::test]
 async fn is_leaf_table_rejects_internal_node() {
     let pool = connect_test_db().await;
+    // 内部节点判定依赖继承视图。视图缺席时守卫退化为「表存在即放行」，本断言不适用。
+    let (has_view,): (bool,) =
+        sqlx::query_as("SELECT to_regclass('isahl.devv_inherits_view') IS NOT NULL")
+            .fetch_one(&pool)
+            .await
+            .expect("探测继承视图失败");
+    if !has_view {
+        return;
+    }
     let d = SchemaRepository::new(pool);
     assert!(!d.is_leaf_table("zc_id_lifecycle").await.unwrap());
     assert!(!d.is_leaf_table("zc_id_storage").await.unwrap());
@@ -91,6 +106,12 @@ async fn create_in_leaf_persists_binding() {
     assert_eq!(row.0, Some(111_111_111_111_111_111));
     assert_eq!(row.1, Some(222_222_222_222_222_222));
     assert_eq!(row.2, Some(333_333_333_333_333_333));
+    let notice: Option<String> = sqlx::query_scalar(LEAF_NOTICE_SQL)
+        .bind(new_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(notice.as_deref(), Some("__test_ontology_dispatcher__"));
 
     sqlx::query(DELETE_FIXTURE_ROW_SQL)
         .bind(new_id)
@@ -107,12 +128,45 @@ async fn list_leaf_returns_paginated_rows() {
     assert!(rows.len() <= 5);
 }
 
+/// 继承视图缺席（极旧快照 / 骨架库）时，叶写判决 MUST 仍可判定：
+/// 旧实现无条件查 `isahl_meta.meta_collections` ⇒ `relation does not exist` ⇒ 门户写径全体 400
+/// （2026-11-25 批注 b00fe411「上传扫描件报错」根因）。
+///
+/// 本用例在平台库与 namespace 库两形态下都成立：视图在时按继承面判决；
+/// 视图缺席时退化为「表存在即放行 / 不存在即拒」。
 #[tokio::test]
-async fn rejects_non_leaf_table() {
+async fn leaf_verdict_tolerates_absent_inheritance_view() {
     let pool = connect_test_db().await;
+    let (has_view,): (bool,) =
+        sqlx::query_as("SELECT to_regclass('isahl.devv_inherits_view') IS NOT NULL")
+            .fetch_one(&pool)
+            .await
+            .expect("探测继承视图失败");
     let d = SchemaRepository::new(pool);
-    let res = d
-        .create_in_leaf("zc_id_lifecycle", (None, None, None), AliothLeaf::new(), 1)
-        .await;
-    assert!(res.is_err());
+    if has_view {
+        assert!(
+            !d.is_leaf_table("zc_id_lifecycle").await.unwrap(),
+            "非叶内部节点 MUST 被拒"
+        );
+        assert!(
+            d.is_leaf_table(TEST_BIZ_LEAF).await.unwrap(),
+            "{} 仍为叶表",
+            TEST_BIZ_LEAF
+        );
+        assert!(
+            !d.is_leaf_table("zc_id_category").await.unwrap(),
+            "有子表的表 MUST 被拒（无 carry 豁免）"
+        );
+    } else {
+        assert!(
+            d.is_leaf_table("zc_id_category").await.unwrap(),
+            "视图缺席：表存在即放行"
+        );
+        assert!(
+            !d.is_leaf_table("zc_id_no_such_table_for_leaf_test")
+                .await
+                .unwrap(),
+            "视图缺席：不存在的表 MUST 判不可写"
+        );
+    }
 }

@@ -30,6 +30,11 @@ pub struct DmnRule {
     pub output: Vec<String>,
     /// PRIORITY 优先级（正整数，越小越优先；None = 按行序）
     pub priority: Option<i64>,
+    /// 稳定规则 id（change `add-dmn-decision-provenance`；None = 存量规则未声明 ⇒ 依据链 missing）
+    pub rule_id: Option<String>,
+    /// 规则前提的依据引用（premise source refs；空 = 未声明 ⇒ 依据链 missing）。
+    /// `rules_explanation`（dmn_assist 生成的说明）是**人类可读说明，不是证据**，MUST NOT 填入本字段。
+    pub premise_refs: Vec<String>,
 }
 
 /// timeline.dmn JSON → 运行时视图；结构非法返回 None（调用方按 legacy 容错）
@@ -94,6 +99,16 @@ pub fn parse_dmn(value: &serde_json::Value) -> Option<DmnTable> {
                 None => Vec::new(),
             },
             priority: r.get("priority").and_then(|p| p.as_i64()),
+            rule_id: r.get("ruleId").and_then(|v| v.as_str()).map(str::to_string),
+            premise_refs: r
+                .get("premiseRefs")
+                .and_then(|v| v.as_array())
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(|v| v.as_str().map(str::to_string))
+                        .collect()
+                })
+                .unwrap_or_default(),
         })
         .collect();
     Some(DmnTable {
@@ -126,6 +141,89 @@ pub fn evaluate_dmn<F>(
 where
     F: Fn(&str, &serde_json::Map<String, serde_json::Value>) -> Result<bool, String>,
 {
+    evaluate_dmn_inner(table, ctx, eval).0
+}
+
+/// 命中决策 + **依据链**（change `add-dmn-decision-provenance`）：resolved = 参与最终输出的
+/// 命中行下标（Violation ⇒ 空）。消费方（advance 审计面）据此披露命中规则与依据；
+/// 存量规则缺依据 ⇒ `provenance_status = missing`（不得伪造来源）。
+pub fn evaluate_dmn_with_provenance<F>(
+    table: &DmnTable,
+    ctx: &serde_json::Map<String, serde_json::Value>,
+    eval: F,
+) -> (DmnDecision, DmnProvenance)
+where
+    F: Fn(&str, &serde_json::Map<String, serde_json::Value>) -> Result<bool, String>,
+{
+    let (decision, resolved) = evaluate_dmn_inner(table, ctx, eval);
+    let provenance = DmnProvenance::build(table, &decision, &resolved);
+    (decision, provenance)
+}
+
+/// 决策依据链（证据面）。`rules_explanation`（dmn_assist 生成说明）是人类可读文本，
+/// **MUST NOT 被标记为证据来源**（不进入本结构的任何字段）。
+#[derive(Debug, Clone, PartialEq)]
+pub struct DmnProvenance {
+    pub hit_policy: String,
+    /// 参与最终输出的命中行数（Violation ⇒ 0）
+    pub hit_count: usize,
+    /// 命中行已声明的 rule_id（未声明者不虚构，见 `status`）
+    pub hit_rule_ids: Vec<String>,
+    /// 命中行 premise_refs 的保序并集
+    pub premise_refs: Vec<String>,
+    /// `complete` = 全部命中行带 rule_id 且 premise_refs 非空；`missing` = 存量缺依据；
+    /// `violation` = 求值 fail-closed
+    pub status: &'static str,
+}
+
+impl DmnProvenance {
+    fn build(table: &DmnTable, decision: &DmnDecision, resolved: &[usize]) -> Self {
+        let mut hit_rule_ids = Vec::new();
+        let mut premise_refs = Vec::new();
+        let mut complete = !resolved.is_empty();
+        for &ri in resolved {
+            let Some(rule) = table.rules.get(ri) else {
+                continue;
+            };
+            match &rule.rule_id {
+                Some(id) => hit_rule_ids.push(id.clone()),
+                None => complete = false,
+            }
+            if rule.premise_refs.is_empty() {
+                complete = false;
+            }
+            for r in &rule.premise_refs {
+                if !premise_refs.contains(r) {
+                    premise_refs.push(r.clone());
+                }
+            }
+        }
+        let status = if matches!(decision, DmnDecision::Violation(_)) {
+            "violation"
+        } else if complete {
+            "complete"
+        } else {
+            "missing"
+        };
+        Self {
+            hit_policy: table.hit_policy.clone(),
+            hit_count: resolved.len(),
+            hit_rule_ids,
+            premise_refs,
+            status,
+        }
+    }
+}
+
+/// 求值内核：返回 (决策, 参与最终输出的命中行下标)。Violation 各分支下标为空。
+fn evaluate_dmn_inner<F>(
+    table: &DmnTable,
+    ctx: &serde_json::Map<String, serde_json::Value>,
+    eval: F,
+) -> (DmnDecision, Vec<usize>)
+where
+    F: Fn(&str, &serde_json::Map<String, serde_json::Value>) -> Result<bool, String>,
+{
     struct Hit {
         index: usize,
         priority: i64,
@@ -144,13 +242,16 @@ where
                 }
                 Err(err) => {
                     let col = table.inputs.get(ci).map(String::as_str).unwrap_or("");
-                    return DmnDecision::Violation(format!(
-                        "规则 {} 列「{}」表达式「{}」求值失败：{}",
-                        ri + 1,
-                        col,
-                        expr,
-                        err
-                    ));
+                    return (
+                        DmnDecision::Violation(format!(
+                            "规则 {} 列「{}」表达式「{}」求值失败：{}",
+                            ri + 1,
+                            col,
+                            expr,
+                            err
+                        )),
+                        Vec::new(),
+                    );
                 }
             }
         }
@@ -163,8 +264,9 @@ where
         }
     }
     if hits.is_empty() {
-        return DmnDecision::Violation(
-            "决策表无规则命中（fail-closed，不静默走默认边）".to_string(),
+        return (
+            DmnDecision::Violation("决策表无规则命中（fail-closed，不静默走默认边）".to_string()),
+            Vec::new(),
         );
     }
 
@@ -179,18 +281,27 @@ where
     };
 
     match table.hit_policy.as_str() {
-        "FIRST" => DmnDecision::Output(hits[0].route.clone(), 1),
+        "FIRST" => (
+            DmnDecision::Output(hits[0].route.clone(), 1),
+            vec![hits[0].index],
+        ),
         "UNIQUE" => {
             if hits.len() > 1 {
                 let set =
                     distinct_of(&hits.iter().map(|h| &h.route).collect::<Vec<_>>()).join(" / ");
-                DmnDecision::Violation(format!(
-                    "UNIQUE 策略下 {} 条规则命中（输出集：{}）",
-                    hits.len(),
-                    set
-                ))
+                (
+                    DmnDecision::Violation(format!(
+                        "UNIQUE 策略下 {} 条规则命中（输出集：{}）",
+                        hits.len(),
+                        set
+                    )),
+                    Vec::new(),
+                )
             } else {
-                DmnDecision::Output(hits[0].route.clone(), 1)
+                (
+                    DmnDecision::Output(hits[0].route.clone(), 1),
+                    vec![hits[0].index],
+                )
             }
         }
         "PRIORITY" => {
@@ -200,33 +311,52 @@ where
             if top.len() > 1 {
                 let distinct = distinct_of(&top.iter().map(|h| &h.route).collect::<Vec<_>>());
                 if distinct.len() > 1 {
-                    return DmnDecision::Violation(format!(
-                        "PRIORITY 策略下优先级 {min_p} 有 {} 条命中且输出不同（{}）",
-                        top.len(),
-                        distinct.join(" / ")
-                    ));
+                    return (
+                        DmnDecision::Violation(format!(
+                            "PRIORITY 策略下优先级 {min_p} 有 {} 条命中且输出不同（{}）",
+                            top.len(),
+                            distinct.join(" / ")
+                        )),
+                        Vec::new(),
+                    );
                 }
-                return DmnDecision::Output(distinct[0].clone(), top.len());
+                return (
+                    DmnDecision::Output(distinct[0].clone(), top.len()),
+                    top.iter().map(|h| h.index).collect(),
+                );
             }
-            DmnDecision::Output(top[0].route.clone(), 1)
+            (
+                DmnDecision::Output(top[0].route.clone(), 1),
+                vec![top[0].index],
+            )
         }
         "COLLECT" => {
             let agg = table.aggregation.as_deref().unwrap_or("list");
             let outputs: Vec<&String> = hits.iter().map(|h| &h.route).collect();
+            let all_hit_indices: Vec<usize> = hits.iter().map(|h| h.index).collect();
             match agg {
-                "list" => DmnDecision::Outputs(distinct_of(&outputs), hits.len()),
-                "count" => DmnDecision::Output(hits.len().to_string(), hits.len()),
+                "list" => (
+                    DmnDecision::Outputs(distinct_of(&outputs), hits.len()),
+                    all_hit_indices,
+                ),
+                "count" => (
+                    DmnDecision::Output(hits.len().to_string(), hits.len()),
+                    all_hit_indices,
+                ),
                 "sum" | "min" | "max" => {
                     let mut nums: Vec<f64> = Vec::with_capacity(outputs.len());
                     for (i, out) in outputs.iter().enumerate() {
                         match out.parse::<f64>() {
                             Ok(n) => nums.push(n),
                             Err(_) => {
-                                return DmnDecision::Violation(format!(
-                                    "COLLECT aggregation={agg} 规则 {} 输出「{}」非数值",
-                                    hits[i].index + 1,
-                                    out
-                                ))
+                                return (
+                                    DmnDecision::Violation(format!(
+                                        "COLLECT aggregation={agg} 规则 {} 输出「{}」非数值",
+                                        hits[i].index + 1,
+                                        out
+                                    )),
+                                    Vec::new(),
+                                )
                             }
                         }
                     }
@@ -241,25 +371,37 @@ where
                     } else {
                         format!("{r}")
                     };
-                    DmnDecision::Output(out, hits.len())
+                    (DmnDecision::Output(out, hits.len()), all_hit_indices)
                 }
-                other => DmnDecision::Violation(format!(
-                    "COLLECT 非法聚合方式「{other}」（须 list/count/sum/min/max）"
-                )),
+                other => (
+                    DmnDecision::Violation(format!(
+                        "COLLECT 非法聚合方式「{other}」（须 list/count/sum/min/max）"
+                    )),
+                    Vec::new(),
+                ),
             }
         }
         "ANY" => {
             let distinct = distinct_of(&hits.iter().map(|h| &h.route).collect::<Vec<_>>());
             if distinct.len() > 1 {
                 let set = distinct.join(" / ");
-                DmnDecision::Violation(format!("ANY 策略下命中规则输出不一致（{set}）"))
+                (
+                    DmnDecision::Violation(format!("ANY 策略下命中规则输出不一致（{set}）")),
+                    Vec::new(),
+                )
             } else {
-                DmnDecision::Output(distinct[0].clone(), hits.len())
+                (
+                    DmnDecision::Output(distinct[0].clone(), hits.len()),
+                    hits.iter().map(|h| h.index).collect(),
+                )
             }
         }
-        other => DmnDecision::Violation(format!(
-            "非法命中策略「{other}」（须 UNIQUE/FIRST/ANY/PRIORITY/COLLECT）"
-        )),
+        other => (
+            DmnDecision::Violation(format!(
+                "非法命中策略「{other}」（须 UNIQUE/FIRST/ANY/PRIORITY/COLLECT）"
+            )),
+            Vec::new(),
+        ),
     }
 }
 
@@ -314,6 +456,8 @@ mod tests {
                         .collect(),
                     output: vec![output.to_string()],
                     priority: None,
+                    rule_id: None,
+                    premise_refs: Vec::new(),
                 })
                 .collect(),
         }
@@ -406,11 +550,15 @@ mod tests {
                     cells: vec![Some("amount >= 10000".into())],
                     output: vec!["big".into()],
                     priority: Some(9),
+                    rule_id: None,
+                    premise_refs: Vec::new(),
                 },
                 DmnRule {
                     cells: vec![None],
                     output: vec!["small".into()],
                     priority: Some(1),
+                    rule_id: None,
+                    premise_refs: Vec::new(),
                 },
             ],
         };
@@ -434,11 +582,15 @@ mod tests {
                     cells: vec![Some("amount >= 10000".into())],
                     output: vec!["big".into()],
                     priority: None,
+                    rule_id: None,
+                    premise_refs: Vec::new(),
                 },
                 DmnRule {
                     cells: vec![None],
                     output: vec!["small".into()],
                     priority: None,
+                    rule_id: None,
+                    premise_refs: Vec::new(),
                 },
             ],
         };
@@ -460,11 +612,15 @@ mod tests {
                     cells: vec![Some("amount >= 10000".into())],
                     output: vec!["big".into()],
                     priority: Some(5),
+                    rule_id: None,
+                    premise_refs: Vec::new(),
                 },
                 DmnRule {
                     cells: vec![None],
                     output: vec!["small".into()],
                     priority: Some(5),
+                    rule_id: None,
+                    premise_refs: Vec::new(),
                 },
             ],
         };
@@ -491,16 +647,22 @@ mod tests {
                     cells: vec![None],
                     output: vec!["go-a".into()],
                     priority: None,
+                    rule_id: None,
+                    premise_refs: Vec::new(),
                 },
                 DmnRule {
                     cells: vec![None],
                     output: vec!["go-b".into()],
                     priority: None,
+                    rule_id: None,
+                    premise_refs: Vec::new(),
                 },
                 DmnRule {
                     cells: vec![None],
                     output: vec!["go-a".into()],
                     priority: None,
+                    rule_id: None,
+                    premise_refs: Vec::new(),
                 },
             ],
         };
@@ -522,16 +684,22 @@ mod tests {
                     cells: vec![None],
                     output: vec!["10".into()],
                     priority: None,
+                    rule_id: None,
+                    premise_refs: Vec::new(),
                 },
                 DmnRule {
                     cells: vec![None],
                     output: vec!["30".into()],
                     priority: None,
+                    rule_id: None,
+                    premise_refs: Vec::new(),
                 },
                 DmnRule {
                     cells: vec![None],
                     output: vec!["20".into()],
                     priority: None,
+                    rule_id: None,
+                    premise_refs: Vec::new(),
                 },
             ],
         };
@@ -562,11 +730,15 @@ mod tests {
                     cells: vec![None],
                     output: vec!["10".into()],
                     priority: None,
+                    rule_id: None,
+                    premise_refs: Vec::new(),
                 },
                 DmnRule {
                     cells: vec![None],
                     output: vec!["abc".into()],
                     priority: None,
+                    rule_id: None,
+                    premise_refs: Vec::new(),
                 },
             ],
         };
@@ -587,6 +759,8 @@ mod tests {
                 cells: vec![Some("amount >= 1000".into())],
                 output: vec!["go-a".into(), "big".into()],
                 priority: None,
+                rule_id: None,
+                premise_refs: Vec::new(),
             }],
         };
         let ctx = {
@@ -637,5 +811,75 @@ mod tests {
             vec!["go-a".to_string(), "big".to_string()]
         );
         assert_eq!(t.rules[0].priority, Some(3));
+    }
+
+    // ── 依据链（change add-dmn-decision-provenance）──────────────────────
+
+    /// parse 读入 ruleId/premiseRefs；缺省 = None/空（存量形态 ⇒ 依据链 missing）。
+    #[test]
+    fn parse_dmn_reads_provenance_keys() {
+        let json = serde_json::json!({
+            "hitPolicy": "FIRST",
+            "inputs": [{"name": "code"}],
+            "rules": [
+                {"match": [""], "output": "go", "ruleId": "R1",
+                 "premiseRefs": ["诉求原文：金额≥1万走大额", "制度：差旅办法§3"]}
+            ]
+        });
+        let t = parse_dmn(&json).expect("parse 失败");
+        assert_eq!(t.rules[0].rule_id.as_deref(), Some("R1"));
+        assert_eq!(t.rules[0].premise_refs.len(), 2);
+    }
+
+    /// 依据链三态：全依据命中 ⇒ complete；存量缺依据 ⇒ missing（零虚构）；Violation ⇒ violation。
+    #[test]
+    fn provenance_complete_missing_and_violation() {
+        let with_refs = DmnTable {
+            hit_policy: "FIRST".into(),
+            inputs: vec!["code".into()],
+            outputs: Vec::new(),
+            aggregation: None,
+            rules: vec![DmnRule {
+                cells: vec![Some("code == 'C1'".into())],
+                output: vec!["go-a".into()],
+                priority: None,
+                rule_id: Some("R1".into()),
+                premise_refs: vec!["依据A".into()],
+            }],
+        };
+        let (_, p) = evaluate_dmn_with_provenance(&with_refs, &c1_ctx(), stub_eval);
+        assert_eq!(p.status, "complete");
+        assert_eq!(p.hit_rule_ids, vec!["R1"]);
+        assert_eq!(p.premise_refs, vec!["依据A"]);
+        assert_eq!(p.hit_count, 1);
+
+        // 存量缺依据（无 ruleId / premise_refs 空）⇒ missing；不虚构 id 与来源
+        let legacy = DmnTable {
+            hit_policy: "FIRST".into(),
+            inputs: vec!["code".into()],
+            outputs: Vec::new(),
+            aggregation: None,
+            rules: vec![DmnRule {
+                cells: vec![Some("code == 'C1'".into())],
+                output: vec!["go-a".into()],
+                priority: None,
+                rule_id: None,
+                premise_refs: Vec::new(),
+            }],
+        };
+        let (_, p2) = evaluate_dmn_with_provenance(&legacy, &c1_ctx(), stub_eval);
+        assert_eq!(p2.status, "missing");
+        assert!(p2.hit_rule_ids.is_empty());
+        assert!(p2.premise_refs.is_empty());
+
+        // 无命中（fail-closed Violation）⇒ violation 态、零命中计数
+        let no_match_ctx = {
+            let mut m = serde_json::Map::new();
+            m.insert("code".into(), serde_json::json!("NOPE"));
+            m
+        };
+        let (_, p3) = evaluate_dmn_with_provenance(&with_refs, &no_match_ctx, stub_eval);
+        assert_eq!(p3.status, "violation");
+        assert_eq!(p3.hit_count, 0);
     }
 }

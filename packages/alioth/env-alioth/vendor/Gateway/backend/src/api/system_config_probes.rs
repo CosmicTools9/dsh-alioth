@@ -42,11 +42,8 @@ impl ProviderProbe for LlmProbe {
             Err(e) => return ProbeOutcome::fail(format!("[服务构建] {e}")),
         };
         match service.verify().await {
-            // 成功 message = 模型名（FE 以 i18n 模板渲染；空模型名时 FE 走通用成功文案）
-            Ok(()) => {
-                let model = settings.get("model").and_then(|v| v.as_str()).unwrap_or("");
-                ProbeOutcome::ok(model)
-            }
+            // 成功 message = 实际被探测的模型名（= 生产默认档 flash_model）
+            Ok(()) => ProbeOutcome::ok(service.config().flash_model.clone()),
             Err(e) => {
                 common::telemetry::warn!("LLM 连通性探测失败: {e}");
                 ProbeOutcome::fail(format!("[连接验证] {e}"))

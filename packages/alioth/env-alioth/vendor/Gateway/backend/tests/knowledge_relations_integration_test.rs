@@ -28,12 +28,35 @@ async fn seed_chain(pool: &PgPool) -> (i64, i64) {
     .fetch_one(pool)
     .await
     .expect("test 库须有 common-section 种子行");
-    let b: i64 = sqlx::query_scalar(
+    // 适航条文 = **行业域知识**，归 AVIC ns 级种子（Framework/seed/seed-knowledge.sql 只含
+    // 财/税/法；见其文件头层级判据）⇒ 平台参考测试库（aliothstudio_test）按设计无 caac 行
+    // （2026-11-11 实测：final9-15 该段被 SKIP 掩盖，直跑报 RowNotFound）。此处自建最小
+    // 夹具（TEST- 前缀，cleanup 清理），使本用例不依赖任何 ns 数据面。
+    const FIXTURE_CODE: &str = "TEST-KREL-CAAC-ARTICLE";
+    let b: i64 = match sqlx::query_scalar(
         r#"SELECT id FROM isahl."zc_id_stan-air-caac-article" WHERE deleted_at IS NULL ORDER BY id LIMIT 1"#,
     )
-    .fetch_one(pool)
+    .fetch_optional(pool)
     .await
-    .expect("test 库须有 caac 条文种子行");
+    .expect("查 caac 条文")
+    {
+        Some(id) => id,
+        // 坐标三列 MUST 声明（lifecycle 叶表写入契约 §6.12）：按 code 运行期解析，
+        // 禁硬编码 ZUID；类列 _f_/_t_ 由 dk_function 派生源驱动（§4.3.3）。
+        None => sqlx::query_scalar(
+            r#"INSERT INTO isahl."zc_id_stan-air-caac-article"
+                   (notice, code, dk_scene, dk_factor, dk_function)
+               SELECT '知识关系两跳夹具（TEST 前缀，可清理）', $1,
+                      (SELECT id FROM isahl.zc_id_scene    WHERE code = 'JC'    AND deleted_at IS NULL),
+                      (SELECT id FROM isahl.zc_id_factor   WHERE code = 'FTA'   AND deleted_at IS NULL),
+                      (SELECT id FROM isahl.zc_id_function WHERE code = '↑_NA' AND deleted_at IS NULL)
+               RETURNING id"#,
+        )
+        .bind(FIXTURE_CODE)
+        .fetch_one(pool)
+        .await
+        .expect("创建 caac 条文夹具"),
+    };
 
     sqlx::query(
         r#"INSERT INTO isahl."zc_id_contract_rr_law" (code, ref_left, ref_right)
@@ -61,14 +84,21 @@ async fn seed_chain(pool: &PgPool) -> (i64, i64) {
 }
 
 async fn cleanup(pool: &PgPool) {
-    let _ = sqlx::query(r#"DELETE FROM isahl."zc_id_contract_rr_law" WHERE code = $1"#)
-        .bind(CODE_CONTRACT_BRIDGE)
-        .execute(pool)
-        .await;
-    let _ = sqlx::query(r#"DELETE FROM isahl."zc_id_standard_rr_reference" WHERE code = $1"#)
-        .bind(CODE_REFERENCE_BRIDGE)
-        .execute(pool)
-        .await;
+    let _ = ::common::testing::cleanup_exec!(
+        pool,
+        r#"DELETE FROM isahl."zc_id_contract_rr_law" WHERE code = $1"#,
+        CODE_CONTRACT_BRIDGE
+    );
+    let _ = ::common::testing::cleanup_exec!(
+        pool,
+        r#"DELETE FROM isahl."zc_id_standard_rr_reference" WHERE code = $1"#,
+        CODE_REFERENCE_BRIDGE
+    );
+    // 自建 caac 条文夹具（见 seed_chain）：桥行删净后清理，避免残留影响投影对账。
+    let _ = ::common::testing::cleanup_exec!(
+        pool,
+        r#"DELETE FROM isahl."zc_id_stan-air-caac-article" WHERE code = 'TEST-KREL-CAAC-ARTICLE'"#
+    );
 }
 
 async fn send(pool: &PgPool, body: Value) -> (u16, Value) {

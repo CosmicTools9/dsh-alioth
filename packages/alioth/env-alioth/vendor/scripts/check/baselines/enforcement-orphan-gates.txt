@@ -1,0 +1,38 @@
+# 门禁反向归属孤儿基线（零提及门禁冻结集；ratchet，只减不增）
+# 再生：bun scripts/check/check-spec-enforcement-declaration.ts --dump-orphans > scripts/check/baselines/enforcement-orphan-gates.txt
+# 规约引用：openspec/specs/spec-enforcement-substrate/spec.md（门禁反向归属）
+T2-ns-schema-drift
+a2ui-basic-components
+a2ui-live-browser
+ai-chat-tool-surface
+avic-dead-buttons
+avic-native-dialog
+backup-ddl-ns-mode-tests
+baseline-truth-direction
+commit-type-prefix
+exclude-dirs-single-source
+exclude-dirs-single-source-full
+git-env-isolation
+isahl-ddl-judge-tests
+local-secrets-exempt-tests
+meta-full-list
+migrate-legacy-weights-tests
+model-decision-cards
+ns-mount-face-decoupling
+ns-name-single-source
+ns-schema-face-ns
+reset-db-health-scope-tests
+rust-clippy-ns
+schema-face-check-tests
+secrets-staged
+seed-sql-report
+snapshot-retention-tests
+sources-envelope-unwrap
+sources-envelope-unwrap-full
+sql-identifier-quote
+stage-config-usage
+substrate-single-entry
+tree-collapse
+vite-optimize-deps
+workspace-members-closure
+wz-product-writer

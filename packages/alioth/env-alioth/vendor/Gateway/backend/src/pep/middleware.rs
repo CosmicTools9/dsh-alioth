@@ -40,7 +40,6 @@
 use super::audit::{resolve_audit_subject, spawn_audit_event, AuditSpawn};
 use super::cache::{ProbeOutcome, VersionProbe};
 use super::jwt::{decode_jwt_token, TEST_SSO_JWT_PUBLIC_KEY};
-use super::pdp_client::call_pdp_remote;
 use super::resource_map::{map_resource, method_to_action, platform_resource_registry};
 use super::session::is_session_active;
 use crate::epp::Decision as AuditDecision;
@@ -129,18 +128,6 @@ impl NgacEnforcer {
         // 客户端（ngac_client=None），持有有效 JWT 即放行；此前构造空 URL 客户端使
         // decide/list 必网络失败 → fail-close 全量 403，standalone fail-open 失效。
         let has_pdp_endpoint = !sso_service_url.trim().is_empty();
-        // dev 降级开关显式化（flag-dev-ngac-fail-open）：NGAC_FAIL_OPEN=true 时
-        // PEP 完全跳过 PDP 且注入全量列授权 ⇒ **本进程 NGAC 授权不生效**。
-        // 启动即告警一次（构造点 = 进程级单例），避免把 dev 语义误读为生产越权
-        // （2026-09-15 WZ 验证实证：外部账号可读平台端点的唯一原因是该开关）。
-        if std::env::var("NGAC_FAIL_OPEN")
-            .unwrap_or_default()
-            .eq_ignore_ascii_case("true")
-        {
-            warn!(
-                "NGAC_FAIL_OPEN=true — PEP 跳过 PDP 并注入全量列授权：本进程 NGAC 授权不生效（dev 语义）；生产环境 MUST NOT 启用"
-            );
-        }
         // tighten-pdp-decision-surface B：探针 pool 直查（与 self.pool 同源）
         let probe_pool = pool.clone();
         Self {
@@ -333,11 +320,13 @@ where
             // 生产/release 常规构建不启用 → 认证绕过代码不被编译（SECURITY_SPEC §1）。
             #[cfg(feature = "e2e-test-mode")]
             if std::env::var("E2E_TEST_MODE").unwrap_or_default() == "true" {
-                let request_context =
+                let mut request_context =
                     RequestContext::with_username(1, "e2e-admin@alioth.test", "e2e-admin");
+                // 与 standalone 分支同义：e2e 测试形态无 PDP 客户端，显式标记（D3 单点语义）。
+                request_context.ngac_standalone = true;
                 req.extensions_mut().insert(request_context);
                 req.extensions_mut().insert(1i64);
-                // 无 PDP 形态：注入显式全量列授权（与 standalone/FAIL_OPEN 交付语义一致），
+                // 无 PDP 形态：注入显式全量列授权（与 standalone/e2e 交付语义一致），
                 // 使「header 缺失」恒为异常信号（crud 对缺失 fail-closed）
                 req.headers_mut().insert(
                     actix_web::http::header::HeaderName::from_static("x-authorized-columns"),
@@ -605,10 +594,11 @@ where
                 return Ok(response.map_into_left_body());
             }
 
-            // Resolve resource using registry (falls back to map_resource for unknown routes)
+            // Resolve resource using registry (falls back to map_resource for unknown routes).
+            // PEP 映射单源 = resolve_path：最长前缀规则优先，未命中回退实体解析（ngac-decision-chain）。
             let resolved = resource_registry
                 .as_ref()
-                .and_then(|r| r.resolve(req.path()));
+                .and_then(|r| r.resolve_path(req.path()));
             let resource = resolved
                 .as_ref()
                 .map(|r| r.resource.clone())
@@ -705,121 +695,258 @@ where
                 user_id_str, resource, action
             );
 
-            // NGAC_FAIL_OPEN 判定提前到 PDP 判定之前：fail-open 下列表端点同样
-            // 跳过 PDP（与 decide 路径一致，消除 standalone/fail-open 下列表恒 403），
-            // 按 §2.7 降级为不注入 visible_ids（None → crud 无 RLS 约束）。
-            let fail_open = std::env::var("NGAC_FAIL_OPEN")
-                .unwrap_or_default()
-                .eq_ignore_ascii_case("true");
             // 版本探针（remove-ngac-pep-decision-cache）：决策不缓存——权限立即
             // 生效为硬性要求，每次请求现查 PDP；探针仅服务列级缓存（ColumnCache，
             // association 派生、版本化 ≤2s）失效。探针失败 → 本请求列授权绕过
-            // 缓存直查（不服务陈旧条目）。无 PDP 客户端（standalone/FAIL_OPEN/e2e）不探针。
+            // 缓存直查（不服务陈旧条目）。无 PDP 客户端（standalone/e2e）不探针。
             let column_cache_bypass = match &ngac_client {
-                Some(_client) if !fail_open => matches!(
+                Some(_client) => matches!(
                     version_probe.ensure_fresh(&column_cache).await,
                     ProbeOutcome::Unavailable
                 ),
                 _ => false,
             };
 
-            // 开发环境：NGAC_FAIL_OPEN=true 时完全跳过 PDP 调用，消除 SSO 依赖
-            if fail_open {
-                debug!(
-                    "NGAC_FAIL_OPEN: skipping PDP for user={} resource={}",
-                    user_id_str, resource
-                );
-                // 无 PDP 形态：注入显式全量列授权（与 standalone/e2e 交付语义一致），
-                // 使「header 缺失」恒为异常信号（crud 对缺失 fail-closed）
-                req.headers_mut().insert(
-                    actix_web::http::header::HeaderName::from_static("x-authorized-columns"),
-                    actix_web::http::header::HeaderValue::from_static("*"),
-                );
-                req.extensions_mut().insert(request_context);
-                let response =
-                    AuditScope::actor_scope(audit_subject.clone(), svc.call(req)).await?;
-                return Ok(response.map_into_left_body());
-            }
-
             // 正常 PDP 路径
             let ngac_client = match &ngac_client {
                 Some(client) => client,
                 None => {
-                    error!("No NGAC client configured for PDP decision");
-                    return Ok(req.into_response(
-                        HttpResponse::InternalServerError()
-                            .json(serde_json::json!({
-                                "error": "Internal server error",
-                                "reason": "PDP decision service unavailable"
-                            }))
-                            .map_into_right_body(),
-                    ));
+                    // standalone 交付形态（NGAC_SPEC §「standalone 模式说明」）：无 PDP
+                    // 客户端（`sso_service_url` 空）⇒ PDP 固化为 fail-open——持有效 JWT
+                    // 即放行，不发起 `/api/ngac/decide`（该形态下不产生 NGAC 决策审计）。
+                    // 注入显式全量列授权，使「header 缺失」恒为异常信号（crud 对缺失 fail-closed）。
+                    debug!(
+                        "standalone (no PDP client): JWT-only access for user={}",
+                        user_id_str
+                    );
+                    // 交付形态标记单点写：无 PDP 客户端 = standalone（add-resource-read-standalone D3）。
+                    // 下游严格 helper 据此放行且不探针；remote 分支保持 false。
+                    request_context.ngac_standalone = true;
+                    req.headers_mut().insert(
+                        actix_web::http::header::HeaderName::from_static("x-authorized-columns"),
+                        actix_web::http::header::HeaderValue::from_static("*"),
+                    );
+                    req.extensions_mut().insert(request_context);
+                    let response =
+                        AuditScope::actor_scope(audit_subject.clone(), svc.call(req)).await?;
+                    return Ok(response.map_into_left_body());
                 }
             };
 
-            // 行级可见性（仅 collection read 需要）与资源级决策是两次**输入互相独立**的
-            // PDP 调用 → 并发发起（合并语义与错误优先级与串行版逐字一致，仅省一次往返等待）。
-            let list_req = resolved.as_ref().and_then(|r| {
-                (r.resource_id == 0 && action == "read").then(|| ngac_contract::PdpListRequest {
-                    user_id: user_id_i64,
-                    resource_type: r.type_name.clone(),
-                    action: action.to_string(),
+            // 行级可见性与资源级决策由同一次 evaluation 请求承载；SSO 内部并发求值，
+            // Gateway 的合并语义与错误优先级保持不变。
+            // 类型清单单源 = ResourceRegistry::derived_read_types：collection read = 主类型；
+            // derived read（/{collection}/{suffix}，resolve 派生位）= 主类型 + ns 注册表声明的
+            // enrich 锚（Q4 同口径；change add-pep-derived-read-list-injection）。
+            // 类型清单单源 = ResourceRegistry::resolve 派生位（本文件 MUST NOT 复刻 URL 形状）：
+            // - collection read / derived read（`resource_id == 0`）⇒ 主类型（+声明锚）；
+            // - 子资源读 `/{collection}/{id}/{suffix}`（id 数字 + 有子段）⇒ **仅** enrich 锚
+            //   （主类型行级访问由资源级 `decide` 覆盖，重复 list 只会多一次往返）。
+            let list_types: Vec<String> = match (resource_registry.as_ref(), resolved.as_ref()) {
+                (Some(reg), Some(r)) if r.resource_id == 0 && action == "read" => {
+                    reg.derived_read_types(r)
+                }
+                (Some(reg), Some(r)) if action == "read" => reg.enriched_read_types(r),
+                _ => Vec::new(),
+            };
+            let column_cache_key = resolved.as_ref().and_then(|r| {
+                (action == "read").then(|| {
+                    super::cache::ColumnCache::make_key(user_id_i64, &r.type_name, is_service_token)
                 })
             });
-            let decide_fut = call_pdp_remote(ngac_client, &token, user_id_i64, &resource, action);
-            let (list_outcome, decide_outcome) = match &list_req {
-                Some(list_req) => {
-                    let (list_res, decide_res) =
-                        tokio::join!(ngac_client.list(list_req, &token), decide_fut);
-                    (Some(list_res), decide_res)
+            let cached_columns = column_cache_key.as_ref().and_then(|key| {
+                if column_cache_bypass {
+                    None
+                } else {
+                    column_cache.get(key)
                 }
-                None => (None, decide_fut.await),
+            });
+            let request_columns = column_cache_key.is_some() && cached_columns.is_none();
+            // 属权点查表参映射（change narrow-ngac-ownership-hot-path）：组合根注册表
+            // （含 ns 接线）对 SSO 不可见 ⇒ 随请求携带本请求涉及的 type→table；
+            // 空映射 = 旧行为（SSO 自有注册表 → NULL 回退）。仅携带 `zc_id_` 前缀条目
+            // （`lifecycle_own_res` 白名单面；非 zc_id 表——如 meta_collections——由
+            // SSO 自有注册表/NULL 解析，避免逐请求告警噪音），SSO 侧全量校验为准。
+            let mut resource_tables = std::collections::HashMap::new();
+            if let Some(reg) = resource_registry.as_ref() {
+                let mut attach = |type_name: &str| {
+                    if let Some(table) = reg.table_for_type(type_name) {
+                        if table.starts_with("zc_id_") {
+                            resource_tables.insert(type_name.to_string(), table.to_string());
+                        }
+                    }
+                };
+                if let Some(r) = resolved.as_ref() {
+                    attach(&r.type_name);
+                }
+                for list_type in &list_types {
+                    attach(list_type);
+                }
+            }
+            let evaluation_req = ngac_contract::PdpEvaluateRequest {
+                user_id: user_id_i64,
+                decision: ngac_contract::CheckItem {
+                    resource: resource.clone(),
+                    action: action.to_string(),
+                },
+                list_types: list_types.clone(),
+                columns: request_columns,
+                resource_tables,
             };
+            let (list_outcomes, decide_outcome, evaluation_columns) =
+                match ngac_client.evaluate(&evaluation_req, &token).await {
+                    Ok(evaluation)
+                        if evaluation.lists.len() != list_types.len()
+                            || evaluation.list_errors.len() != list_types.len() =>
+                    {
+                        (
+                            Vec::new(),
+                            Err(PdpError::InvalidResponse(
+                                "incomplete evaluation lists".to_string(),
+                            )),
+                            None,
+                        )
+                    }
+                    Ok(evaluation) => {
+                        let mut errors = evaluation.list_errors.into_iter();
+                        let lists = evaluation
+                            .lists
+                            .into_iter()
+                            .map(|response| match errors.next().flatten() {
+                                Some(e) => Err(PdpError::NetworkError(e)),
+                                None => Ok(response),
+                            })
+                            .collect();
+                        let columns = if request_columns {
+                            Some(match evaluation.columns_error {
+                                Some(e) => Err(PdpError::NetworkError(e)),
+                                None => evaluation.columns.ok_or_else(|| {
+                                    PdpError::InvalidResponse("columns missing".to_string())
+                                }),
+                            })
+                        } else {
+                            None
+                        };
+                        (lists, Ok(evaluation.decision), columns)
+                    }
+                    Err(e) => (Vec::new(), Err(PdpError::NetworkError(e.to_string())), None),
+                };
 
-            // visible_ids=None = admin 全量（NGAC_SPEC §6.2）：不注入 header /
-            // 不设置 RLS——crud 侧缺失 = 无约束（全表）。
-            // Some([]) = 显式空授权 → 注入 `none`（恒假谓词零行）。
-            // Some(ids) = 行级过滤集。
-            let visible_ids = match list_outcome {
-                None => None,
-                Some(Ok(list_resp)) if list_resp.permitted => list_resp.visible_ids,
-                Some(_) => {
-                    // PDP list 调用失败或 permitted=false → fail-close：
-                    // 缺失 header 在 crud 侧 = 无约束（全表），不得静默放行
-                    warn!(
-                        "NGAC list check failed/denied for user={} type={} action={}",
-                        user_id_str,
-                        resolved
-                            .as_ref()
-                            .map(|r| r.type_name.as_str())
-                            .unwrap_or_default(),
-                        action
-                    );
-                    return Ok(req.into_response(
-                        HttpResponse::Forbidden()
-                            .json(serde_json::json!({
-                                "error": "Access denied",
-                                "reason": "List permission check failed or denied"
-                            }))
-                            .map_into_right_body(),
-                    ));
-                }
+            // 逐类型语义（NGAC_SPEC §6.2）：None = admin 全量（不写键、不注入 header——
+            // crud 侧缺失 = 无约束）；Some([]) = 显式空授权 → `none`（恒假谓词零行）；
+            // Some(ids) = 行级过滤集。任一类型失败/拒绝 → fail-close 403（求值先于
+            // decide 结果——与单类型版错误优先级逐字一致，缺失 header 在 crud 侧 =
+            // 无约束（全表），不得静默放行）。
+            let mut visible_pairs: Vec<(String, Vec<i64>)> = Vec::with_capacity(list_types.len());
+            // 派生语义位（permitted=false ⇒ 空集键，非 403）：derived read 与「子资源读仅锚」
+            // 同口径——锚零可见行 = 聚合输入为空（200），不是拒绝。
+            let derived_read = match resolved.as_ref() {
+                Some(r) => r.derived_read || r.has_trailing_segments,
+                None => false,
             };
+            // 主类型名（`x-visible-ids` 头只镜像主类型；子资源读形态无主类型 list ⇒ 永不注入头）。
+            let primary_type: Option<String> = resolved.as_ref().map(|r| r.type_name.clone());
+            // 主类型可见集独立捕获（判据 = 类型==主类型，**非** 列表首位——子资源读形态
+            // 首位是锚）：头只镜像主类型，混合态（主 None + 锚 Some）下锚集合 MUST NOT
+            // 冒充头（头与 map 解耦，fix-pep-derived-read-deny-empty-set）。
+            let mut primary_ids: Option<Vec<i64>> = None;
+            for (resource_type, list_res) in list_types.iter().zip(list_outcomes) {
+                let is_primary = primary_type.as_deref() == Some(resource_type.as_str());
+                match list_res {
+                    Ok(list_resp) if list_resp.permitted => {
+                        if let Some(ids) = list_resp.visible_ids {
+                            if is_primary {
+                                primary_ids = Some(ids.clone());
+                            }
+                            visible_pairs.push((resource_type.clone(), ids));
+                        }
+                    }
+                    Ok(_) => {
+                        // PDP list 明确拒绝（permitted=false = 主体对该类型零可见行，
+                        // NGAC_SPEC §6.2）。derived read ⇒ 写行级空集（fail-close 零行，
+                        // 非 403——Q9 响应形状稳定；fix-pep-derived-read-deny-empty-set）；
+                        // collection read ⇒ 维持现状 403（CRUD 面一致）。403 亦由
+                        // decide 拒绝与下方基础设施失败承担。
+                        if derived_read {
+                            if is_primary {
+                                primary_ids = Some(Vec::new());
+                            }
+                            warn!(
+                                "NGAC list denied (empty set injected) for user={} type={} action={}",
+                                user_id_str, resource_type, action
+                            );
+                            visible_pairs.push((resource_type.clone(), Vec::new()));
+                        } else {
+                            warn!(
+                                "NGAC list check failed/denied for user={} type={} action={}",
+                                user_id_str, resource_type, action
+                            );
+                            return Ok(req.into_response(
+                                HttpResponse::Forbidden()
+                                    .json(serde_json::json!({
+                                        "error": "Access denied",
+                                        "reason": "List permission check failed or denied"
+                                    }))
+                                    .map_into_right_body(),
+                            ));
+                        }
+                    }
+                    Err(e) => {
+                        // 基础设施失败（网络 / PDP 非 2xx）⇒ fail-close 403：
+                        // 缺失 header 在 crud 侧 = 无约束（全表），不得静默放行
+                        warn!(
+                            "NGAC list check failed for user={} type={} action={} err={}",
+                            user_id_str, resource_type, action, e
+                        );
+                        return Ok(req.into_response(
+                            HttpResponse::Forbidden()
+                                .json(serde_json::json!({
+                                    "error": "Access denied",
+                                    "reason": "List permission check failed or denied"
+                                }))
+                                .map_into_right_body(),
+                        ));
+                    }
+                }
+            }
 
             // 义务随判决下发（wire-obligations-into-pep-audit）：审计行落
             // obligations_triggered——与 SSO 决策审计同源对称（§2.6）。
             let decide_outcome = decide_outcome.map(|resp| (resp.permitted, resp.obligations));
             match decide_outcome {
                 Ok((true, obligations)) => {
-                    if let (Some(visible), Some(resolved)) = (visible_ids, resolved.as_ref()) {
+                    // 逐类型写入可见集（derived read 多类型：键缺失 = Unrestricted，
+                    // ns 面向后兼容）；x-visible-ids 头只镜像主类型显式集
+                    //（None ⇒ 无头；空集 ⇒ `none`；crud seam parse_visible_ids 单类型
+                    //消费；ns 计算端点消费 map，不消费 header）。
+                    for (resource_type, ids) in &visible_pairs {
                         request_context
-                            .set_visible_resource_ids(resolved.type_name.clone(), visible.clone());
+                            .set_visible_resource_ids(resource_type.clone(), ids.clone());
+                    }
+                    // 判决参数装配（add-ngac-decision-params）：ns 组合根钉死参数
+                    // （注册表声明单源）⊕ PDP params 载荷位（预留）；类型化合并单源 =
+                    // ngac_decision::params；每请求即时装配零缓存（撤销下一请求生效）
+                    {
+                        let mut params = ngac_decision::params::DecisionParams::default();
+                        if let (Some(rr), Some(res)) =
+                            (resource_registry.as_ref(), resolved.as_ref())
+                        {
+                            let pins = rr.pinned_row_filters_for(&res.type_name);
+                            params.row_scope =
+                                ngac_decision::params::DecisionParams::merge_row_scope(
+                                    params.row_scope,
+                                    pins,
+                                );
+                        }
+                        request_context.set_decision_params(params);
+                    }
+                    if let Some(primary_ids) = &primary_ids {
                         // 空集必须注入显式 `none` 标记——crud 解析为 Some([]) →
                         // 恒假谓词零行；header 缺失在 crud 侧为无约束，不能作为空权限信号
-                        let header_val = if visible.is_empty() {
+                        let header_val = if primary_ids.is_empty() {
                             "none".to_string()
                         } else {
-                            visible
+                            primary_ids
                                 .iter()
                                 .map(|i| i.to_string())
                                 .collect::<Vec<_>>()
@@ -865,6 +992,8 @@ where
                                 &token,
                                 &mut req,
                                 column_cache_bypass,
+                                cached_columns,
+                                evaluation_columns,
                             )
                             .await;
                         }
@@ -902,7 +1031,7 @@ where
                 }
                 Err(e) => {
                     error!("PDP check failed: {}", e);
-                    // fail_open 已在上方短路；此处为 fail-close（生产语义）
+                    // PDP 不可用即 fail-close（生产语义）
                     warn!("PDP unavailable, denying access (fail-close)");
                     Ok(req.into_response(
                         HttpResponse::Forbidden()
@@ -919,16 +1048,13 @@ where
 }
 
 impl<S> NgacEnforcerService<S> {
-    /// 列级授权注入：调 SSO /api/ngac/pdp/columns，将授权列集合写入 x-authorized-columns header。
+    /// 列级授权注入：消费 evaluation 中的列判定并写入 x-authorized-columns header。
     ///
     /// 缓存（ColumnCache TTL 60s）避免每请求调 PDP。`["*"]`（通配/无列级策略）→ 注入显式 `*`
     /// （crud 侧视为全量，防与 fail-closed 叠加回归）；空集合/columns 失败 → 注入 `none`
-    /// （fail-closed，敏感列全裁）；无 PDP 客户端（standalone/FAIL_OPEN/e2e）→ 注入 `*`。
+    /// （fail-closed，敏感列全裁）；无 PDP 客户端（standalone/e2e）→ 注入 `*`。
     /// `bypass_cache`：版本探针失败时跳过缓存读写（不服务陈旧条目、不把故障期
     /// 的 fail-closed 空授权写入缓存毒化后续请求，fix-ngac-decision-consistency D4）。
-    ///
-    /// 参数（8）：缓存句柄、PDP 客户端、主体、资源类型、令牌类型、令牌、请求、绕缓存位——
-    /// 均为互不重叠的独立输入（无自然聚合体），按 documented exemption 处置。
     #[allow(clippy::too_many_arguments)]
     async fn inject_authorized_columns(
         column_cache: &std::sync::Arc<super::cache::ColumnCache>,
@@ -939,46 +1065,44 @@ impl<S> NgacEnforcerService<S> {
         auth_token: &str,
         req: &mut ServiceRequest,
         bypass_cache: bool,
+        cached: Option<Vec<String>>,
+        evaluation: Option<Result<ngac_contract::PdpColumnsResponse, PdpError>>,
     ) {
         let cache_key =
             super::cache::ColumnCache::make_key(user_id, resource_type, is_service_token);
-        let cached = if bypass_cache {
-            None
-        } else {
-            column_cache.get(&cache_key)
-        };
         let cols: Vec<String> = if let Some(cols) = cached {
             cols
         } else {
-            let cols = match ngac_client {
-                None => {
-                    // 无 PDP 客户端（standalone / NGAC_FAIL_OPEN / e2e-test-mode）
-                    // → 注入 `*`（PDP 未介入时维持全量，与 NGAC_SPEC §5.5.2 降级语义一致）
-                    vec!["*".to_string()]
-                }
-                Some(client) => {
-                    let request = ngac_contract::PdpColumnsRequest {
-                        user_id,
-                        resource_type: resource_type.to_string(),
-                    };
-                    match client.columns(&request, auth_token).await {
-                        Ok(resp) if resp.permitted => resp.columns,
-                        Ok(_) => {
-                            // 不允许 → fail-closed：空授权（敏感列全裁）
-                            vec![]
-                        }
-                        Err(e) => {
-                            // PDP columns 调用失败 → fail-closed `none`（敏感列全裁）+ warn，
-                            // 不阻断主请求（与 NGAC_SPEC §5.5.2：columns 失败注入 none）
-                            common::telemetry::warn!(
-                                "NGAC columns check failed for user={} type={}: {} — fail-closed none",
-                                user_id,
-                                resource_type,
-                                e
-                            );
-                            vec![]
-                        }
+            let evaluated = match evaluation {
+                Some(result) => Some(result),
+                None => match ngac_client {
+                    None => None,
+                    Some(client) => {
+                        let request = ngac_contract::PdpColumnsRequest {
+                            user_id,
+                            resource_type: resource_type.to_string(),
+                        };
+                        Some(
+                            client
+                                .columns(&request, auth_token)
+                                .await
+                                .map_err(|e| PdpError::NetworkError(e.to_string())),
+                        )
                     }
+                },
+            };
+            let cols = match evaluated {
+                None => vec!["*".to_string()],
+                Some(Ok(resp)) if resp.permitted => resp.columns,
+                Some(Ok(_)) => vec![],
+                Some(Err(e)) => {
+                    common::telemetry::warn!(
+                        "NGAC columns check failed for user={} type={}: {} — fail-closed none",
+                        user_id,
+                        resource_type,
+                        e
+                    );
+                    vec![]
                 }
             };
             if !bypass_cache {

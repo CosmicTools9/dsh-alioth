@@ -236,40 +236,46 @@ async fn seed(pool: &PgPool, suffix: &str) -> Fixture {
 }
 
 async fn cleanup(pool: &PgPool, f: &Fixture) {
-    let _ = sqlx::query("DELETE FROM isahl_auth.ngac_access_request WHERE fk_user = $1")
-        .bind(f.user_id)
-        .execute(pool)
-        .await;
-    let _ = sqlx::query("DELETE FROM isahl_auth.ngac_user_rr_attribute WHERE fk_user = $1")
-        .bind(f.user_id)
-        .execute(pool)
-        .await;
-    let _ = sqlx::query("DELETE FROM isahl_auth.ngac_association WHERE fk_user_attribute = $1")
-        .bind(f.ua_id)
-        .execute(pool)
-        .await;
-    let _ = sqlx::query(
+    let _ = ::common::testing::cleanup_exec!(
+        pool,
+        "DELETE FROM isahl_auth.ngac_access_request WHERE fk_user = $1",
+        f.user_id
+    );
+    let _ = ::common::testing::cleanup_exec!(
+        pool,
+        "DELETE FROM isahl_auth.ngac_user_rr_attribute WHERE fk_user = $1",
+        f.user_id
+    );
+    let _ = ::common::testing::cleanup_exec!(
+        pool,
+        "DELETE FROM isahl_auth.ngac_association WHERE fk_user_attribute = $1",
+        f.ua_id
+    );
+    let _ = ::common::testing::cleanup_exec!(
+        pool,
         "DELETE FROM isahl_auth.ngac_object_attribute WHERE resource_type=$1 AND fk_resource=0",
-    )
-    .bind(&f.rt)
-    .execute(pool)
-    .await;
-    let _ = sqlx::query("DELETE FROM isahl_auth.ngac_user_attribute WHERE id = $1")
-        .bind(f.ua_id)
-        .execute(pool)
-        .await;
-    let _ = sqlx::query("DELETE FROM isahl_auth.ngac_user_rr_attribute WHERE fk_user = $1")
-        .bind(f.admin_id)
-        .execute(pool)
-        .await;
-    let _ = sqlx::query("DELETE FROM isahl_auth.auth_user_emails WHERE fk_user = ANY($1)")
-        .bind(vec![f.user_id, f.admin_id])
-        .execute(pool)
-        .await;
-    let _ = sqlx::query("DELETE FROM isahl_auth.auth_users WHERE id = ANY($1)")
-        .bind(vec![f.user_id, f.admin_id])
-        .execute(pool)
-        .await;
+        &f.rt
+    );
+    let _ = ::common::testing::cleanup_exec!(
+        pool,
+        "DELETE FROM isahl_auth.ngac_user_attribute WHERE id = $1",
+        f.ua_id
+    );
+    let _ = ::common::testing::cleanup_exec!(
+        pool,
+        "DELETE FROM isahl_auth.ngac_user_rr_attribute WHERE fk_user = $1",
+        f.admin_id
+    );
+    let _ = ::common::testing::cleanup_exec!(
+        pool,
+        "DELETE FROM isahl_auth.auth_user_emails WHERE fk_user = ANY($1)",
+        vec![f.user_id, f.admin_id]
+    );
+    let _ = ::common::testing::cleanup_exec!(
+        pool,
+        "DELETE FROM isahl_auth.auth_users WHERE id = ANY($1)",
+        vec![f.user_id, f.admin_id]
+    );
 }
 
 #[tokio::test]

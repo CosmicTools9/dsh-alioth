@@ -139,7 +139,11 @@ pub async fn ensure_ngac_extension_tables(pool: &PgPool) {
         -- 存量库追加 pre/post 相位列（add-ngac-pre-obligations）：加性，默认 'post' ⇒ 语义不变。
         ALTER TABLE isahl_auth.ngac_obligation
             ADD COLUMN IF NOT EXISTS phase TEXT NOT NULL DEFAULT 'post' CHECK (phase IN ('pre', 'post'))"#,
-        // 权限规范（D-1 org-policy-assets；DDL 概念见 ngac-org-phase-d1-spec §2）。
+        // 属权行点查：DDL 单源 = common::permissions::LIFECYCLE_OWN_RES_FN_DDL
+        // （判定链 PIP 段函数，ensure_ngac_predicate_fns 同清单——快照 DDL 不含，
+        //  运行期/测试期双通道经同一常量补建，避免第二份文本漂移）。
+        common::permissions::LIFECYCLE_OWN_RES_FN_DDL,
+        // 权限规范（D-1 org-policy-assets；表结构见 `openspec/specs/ngac-admin` :: org-policy-admin-surface）。
         // class：draft→in_review→active→retired 状态链 + 新版本链；部分唯一
         // (code WHERE deleted_at IS NULL AND state <> 'retired') 语义由服务层
         // 保证，此处落 (code, version) 全唯一 + state 部分索引
@@ -351,46 +355,60 @@ pub async fn ensure_ngac_extension_tables(pool: &PgPool) {
             CREATE INDEX IF NOT EXISTS idx_auth_user_emails_email
                 ON isahl_auth.auth_user_emails (email);
         END
-        $emails$;
-        -- id 默认全量自愈（fix-sso-id-default-heal）：库被无约束重建后 CREATE IF
-        -- NOT EXISTS 不补既有表的默认值 → INSERT...RETURNING 报 null id（23502）。
-        -- 动态扫描 isahl_auth 全部含 id bigint 且无默认值的关系（relkind r/p，
-        -- 含 ngac_policy_audit_log 父表与存量分区子表）幂等补 gen_next_zuid()——
-        -- ENVIRONMENT_SPEC §6.10 预设 remediation 的进程内 ensure 形态；父表持有
-        -- 默认后，后续 CREATE TABLE ... PARTITION OF 新分区自动复制。显式 id 插入
-        -- 路径不受列默认值影响。
-        DO $iddef$
-        DECLARE t record;
-        BEGIN
-            FOR t IN
-                SELECT c.relname
-                FROM pg_class c
-                JOIN pg_namespace n ON n.oid = c.relnamespace
-                JOIN pg_attribute a ON a.attrelid = c.oid
-                    AND a.attname = 'id' AND NOT a.attisdropped
-                WHERE n.nspname = 'isahl_auth'
-                  AND c.relkind IN ('r', 'p')
-                  AND format_type(a.atttypid, a.atttypmod) = 'bigint'
-                  AND NOT EXISTS (
-                      SELECT 1 FROM pg_attrdef d
-                      WHERE d.adrelid = c.oid AND d.adnum = a.attnum
-                  )
-            LOOP
-                EXECUTE format(
-                    'ALTER TABLE isahl_auth.%I ALTER COLUMN id SET DEFAULT isahl.gen_next_zuid()',
-                    t.relname
-                );
-            END LOOP;
-        END
-        $iddef$;
-        -- SSO 自有审计落库表（F1 管道）；isahl_audit 其余 Gateway 管辖表不批量触碰
-        ALTER TABLE IF EXISTS isahl_audit.audit_events
-            ALTER COLUMN id SET DEFAULT isahl.gen_next_zuid();"#,
+        $emails$;"#,
     ))
     .execute(pool)
     .await
     {
         log::warn!("ensure_ngac_extension_tables: auth_users 自愈失败: {}", e);
+    }
+
+    // 1.55 id 默认全量自愈（**独立 raw_sql**，与 1.5/1.6 隔离）——任一语句失败不得跳过本段。
+    //      背景（2026-10-26 盒上实证）：库被无约束重建后 `CREATE TABLE IF NOT EXISTS` 不会补既有表
+    //      的列默认值 ⇒ `INSERT … RETURNING id` 报 `null value in column "id"`(23502)，SSO 登录
+    //      `POST /api/auth/login` 建会话直接 500。原实现把本段并进 1.5 批次，1.5 内任一语句
+    //      （如 drop index 被约束持有）失败即整批中止，连带跳过补默认 ⇒ 失效。
+    if let Err(e) = sqlx::raw_sql(sqlx::AssertSqlSafe(
+        r#"-- 动态扫描 isahl_auth 全部含 id bigint 且无默认值的关系（relkind r/p，含
+          -- ngac_policy_audit_log 父表与存量分区子表）幂等补 gen_next_zuid()——
+          -- ENVIRONMENT_SPEC §6.10 预设 remediation 的进程内 ensure 形态；父表持有
+          -- 默认后，后续 CREATE TABLE ... PARTITION OF 新分区自动复制。显式 id 插入
+          -- 路径不受列默认值影响。
+          DO $iddef$
+          DECLARE t record;
+          BEGIN
+              FOR t IN
+                  SELECT c.relname
+                  FROM pg_class c
+                  JOIN pg_namespace n ON n.oid = c.relnamespace
+                  JOIN pg_attribute a ON a.attrelid = c.oid
+                      AND a.attname = 'id' AND NOT a.attisdropped
+                  WHERE n.nspname = 'isahl_auth'
+                    AND c.relkind IN ('r', 'p')
+                    AND format_type(a.atttypid, a.atttypmod) = 'bigint'
+                    AND NOT EXISTS (
+                        SELECT 1 FROM pg_attrdef d
+                        WHERE d.adrelid = c.oid AND d.adnum = a.attnum
+                    )
+              LOOP
+                  EXECUTE format(
+                      'ALTER TABLE isahl_auth.%I ALTER COLUMN id SET DEFAULT isahl.gen_next_zuid()',
+                      t.relname
+                  );
+              END LOOP;
+          END
+          $iddef$;
+          -- SSO 自有审计落库表（F1 管道）；isahl_audit 其余 Gateway 管辖表不批量触碰
+          ALTER TABLE IF EXISTS isahl_audit.audit_events
+              ALTER COLUMN id SET DEFAULT isahl.gen_next_zuid();"#,
+    ))
+    .execute(pool)
+    .await
+    {
+        log::warn!(
+            "ensure_ngac_extension_tables: id 默认自愈失败（重启后重试）: {}",
+            e
+        );
     }
 
     // 1.6 auth_users 结构性迁移（openspec/specs/auth-users-schema）：未迁移库 → 目标形态。
@@ -544,24 +562,10 @@ pub async fn ensure_ngac_extension_tables(pool: &PgPool) {
         log::warn!("ensure_ngac_extension_tables: 核心约束自愈失败: {}", e);
     }
 
-    // 4. 基础 access_right 幂等补齐（Gateway seed ACCESS_RIGHTS 同源清单——
-    //    须在唯一索引之后：ON CONFLICT (o_name) 依赖推理目标；test 库重建后
-    //    种子 AR 缺失会破坏 matrix/explain 等既有套件）
-    for right in [
-        "read", "write", "delete", "approve", "admin", "create", "update", "list", "transfer",
-        "cc", "withdraw",
-    ] {
-        if let Err(e) = sqlx::query(
-            "INSERT INTO isahl_auth.ngac_access_right (o_name) VALUES ($1) \
-             ON CONFLICT (o_name) DO NOTHING",
-        )
-        .bind(right)
-        .execute(pool)
-        .await
-        {
-            log::warn!("ensure_ngac_extension_tables: AR {right} 补齐失败: {}", e);
-        }
-    }
+    // 4.（词汇补齐已上收模型级种子——2026-10-12 单源化）基础 access_right 的唯一
+    //    供给 = `Framework/seed/seed-ngac-*.sql`（种子重放链 + Gateway 启动链幂等
+    //    重放）；本函数只做结构自愈（表/触发器/约束），MUST NOT 自持词汇清单副本
+    //    （判据 = scripts/check/check-ngac-seed-vocabulary.ts，push 阶段阻断）。
 
     EXTENSION_TABLES_ENSURED.store(true, Ordering::Relaxed);
 }

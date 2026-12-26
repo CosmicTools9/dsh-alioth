@@ -45,7 +45,7 @@ async fn ensure_org_policy_ddl(pool: &PgPool) {
     .await
     .expect("bootstrap org_policy_class DDL");
     // 早期 bootstrap 建的表可能缺接线列（加性自愈；生产 DDL 已在位时为空转）。
-    // 静态语句（禁运行期拼 SQL——`dynamic-table-name` 门禁 + sqlx `SqlSafeStr` 双约）。
+    // 静态语句（禁运行期拼 SQL——静态分发判据 + sqlx `SqlSafeStr` 双约）。
     sqlx::query(
         "ALTER TABLE isahl_auth.org_policy_class ADD COLUMN IF NOT EXISTS prohibition_template jsonb",
     )

@@ -2,7 +2,6 @@
 //!
 //! POST /auth/me/mfa/init    — 生成 TOTP 密钥 + QR code（首次启用）
 use actix_web::{web, HttpRequest, HttpResponse};
-use base32::Alphabet;
 use serde::{Deserialize, Serialize};
 use sqlx::PgPool;
 
@@ -191,9 +190,9 @@ pub async fn mfa_enable(
         }
     };
 
-    let secret_bytes = match base32::decode(Alphabet::Rfc4648 { padding: false }, &base32_secret) {
-        Some(b) => b,
-        None => {
+    let secret_bytes = match base32::RFC4648_NOPAD.decode(&base32_secret) {
+        Ok(b) => b,
+        Err(_) => {
             return HttpResponse::InternalServerError().json(AuthError {
                 error: "Stored MFA secret is corrupted".to_string(),
             })

@@ -1,7 +1,6 @@
 //! 联系人公共类型
 
 use serde::Serialize;
-use serde_json::Value;
 
 use crud::entity::AliothDbEntity;
 use crud::reference::{Card, HasReferenceJoins, JoinKind, JunctionField, ReferenceJoin};
@@ -10,6 +9,9 @@ use crud::Identifiable;
 /// 单条联系方式：类型 + 值 + 是否默认
 #[derive(Debug, Clone, Serialize)]
 pub struct ContactInfoValue {
+    /// 联系方式行 id（`zc_id_contact_infos.id`，ZUID 字符串）——消息收件人等引用该 id 的调用方使用
+    #[serde(with = "common::serde_zuid::opt")]
+    pub id: Option<i64>,
     /// 类型标记（"email", "telephone", "im", "isahl", "postal", "zipcode"）
     pub kind: String,
     /// 实际联系值
@@ -82,7 +84,7 @@ pub struct ContactsEntity {
     pub avatar_url: Option<String>,
     #[sqlx(default)]
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub _refs: Option<Value>,
+    pub _refs: Option<crud::RefsJson>,
 }
 
 impl Identifiable for ContactsEntity {
@@ -126,7 +128,7 @@ impl HasReferenceJoins for ContactsEntity {
                     }],
                 },
                 target_table: r#"isahl."zc_id_info-email""#,
-                display_fields: &["notice"],
+                display_fields: &["notice", "id"],
             },
             ReferenceJoin {
                 name: "phone",
@@ -144,7 +146,7 @@ impl HasReferenceJoins for ContactsEntity {
                     }],
                 },
                 target_table: r#"isahl."zc_id_info-telephone""#,
-                display_fields: &["notice"],
+                display_fields: &["notice", "id"],
             },
             ReferenceJoin {
                 name: "im",
@@ -162,7 +164,7 @@ impl HasReferenceJoins for ContactsEntity {
                     }],
                 },
                 target_table: r#"isahl."zc_id_info-im""#,
-                display_fields: &["notice"],
+                display_fields: &["notice", "id"],
             },
             ReferenceJoin {
                 name: "department",
@@ -174,7 +176,7 @@ impl HasReferenceJoins for ContactsEntity {
                     order_by: None,
                 },
                 target_table: r#"isahl.zc_id_entity"#,
-                display_fields: &["notice"],
+                display_fields: &["notice", "id"],
             },
             ReferenceJoin {
                 name: "isahl",
@@ -192,7 +194,7 @@ impl HasReferenceJoins for ContactsEntity {
                     }],
                 },
                 target_table: r#"isahl."zc_id_info-isahl""#,
-                display_fields: &["notice"],
+                display_fields: &["notice", "id"],
             },
             ReferenceJoin {
                 name: "postal",
@@ -210,7 +212,7 @@ impl HasReferenceJoins for ContactsEntity {
                     }],
                 },
                 target_table: r#"isahl."zc_id_info-postal""#,
-                display_fields: &["notice"],
+                display_fields: &["notice", "id"],
             },
             ReferenceJoin {
                 name: "zipcode",
@@ -228,7 +230,7 @@ impl HasReferenceJoins for ContactsEntity {
                     }],
                 },
                 target_table: r#"isahl."zc_id_info-zipcode""#,
-                display_fields: &["notice"],
+                display_fields: &["notice", "id"],
             },
         ]
     }

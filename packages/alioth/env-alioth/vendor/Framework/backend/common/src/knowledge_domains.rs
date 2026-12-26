@@ -79,6 +79,12 @@ pub struct KnowledgeTable {
     pub sql_insert: &'static str,
     /// 软删（`deleted_at` 置位）
     pub sql_soft_delete: &'static str,
+    /// 修订链全量（code 命中且未删除；`id, comments` 按 id 升序，供内容哈希判重与锚点校验）
+    pub sql_chain: &'static str,
+    /// 现行条目（code 链尾：`ORDER BY id DESC LIMIT 1`；修订链语义下的「当前版本」）
+    pub sql_current_by_code: &'static str,
+    /// 修订（追加 `fk_previous` 新行指向 $N 传入的现行 id，MUST NOT 改写既有行；列集按形态固化）
+    pub sql_revise: &'static str,
 }
 
 /// `none` → `None`；`"x"` → `Some("x")`（宏声明语法糖）
@@ -162,7 +168,7 @@ macro_rules! sql_insert {
         concat!(
             "INSERT INTO isahl.\"",
             $t,
-            "\" (notice, code, comments, fk_parent, fk_jurisdiction) VALUES ($1, $2, $3, $4, NULL)"
+            "\" (notice, code, comments, fk_parent, fk_jurisdiction) VALUES ($1, $2, $3, $4, $5)"
         )
     };
     (stan_leaf $t:literal) => {
@@ -177,6 +183,31 @@ macro_rules! sql_insert {
             "INSERT INTO isahl.\"",
             $t,
             "\" (notice, code, comments, _t_) VALUES ($1, $2, $3, $4)"
+        )
+    };
+}
+
+/// 修订 = 追加 `fk_previous` 新行（末参 = 现行条目 id）；既有行不动
+macro_rules! sql_revise {
+    (law $t:literal) => {
+        concat!(
+            "INSERT INTO isahl.\"",
+            $t,
+            "\" (notice, code, comments, fk_parent, fk_jurisdiction, fk_previous) VALUES ($1, $2, $3, $4, $5, $6) RETURNING id"
+        )
+    };
+    (stan_leaf $t:literal) => {
+        concat!(
+            "INSERT INTO isahl.\"",
+            $t,
+            "\" (notice, code, comments, fk_parent, _t_, fk_previous) VALUES ($1, $2, $3, $4, $5, $6) RETURNING id"
+        )
+    };
+    (stan_body $t:literal) => {
+        concat!(
+            "INSERT INTO isahl.\"",
+            $t,
+            "\" (notice, code, comments, _t_, fk_previous) VALUES ($1, $2, $3, $4, $5) RETURNING id"
         )
     };
 }
@@ -242,6 +273,17 @@ macro_rules! kt {
                 $t,
                 "\" SET deleted_at = NOW() WHERE id = $1 AND deleted_at IS NULL"
             ),
+            sql_chain: concat!(
+                "SELECT id, comments FROM isahl.\"",
+                $t,
+                "\" WHERE code = $1 AND deleted_at IS NULL ORDER BY id"
+            ),
+            sql_current_by_code: concat!(
+                "SELECT id FROM isahl.\"",
+                $t,
+                "\" WHERE code = $1 AND deleted_at IS NULL ORDER BY id DESC LIMIT 1"
+            ),
+            sql_revise: sql_revise!($shape $t),
         }
     };
 }
@@ -304,6 +346,7 @@ knowledge_domains![
     stan_leaf "zc_id_stan-fin-ifrs-article", "finance", "finance", none, none;
     stan_leaf "zc_id_stan-fin-gaap", "finance", none, "zc_id_stan-fin-gaap-article", leaf;
     stan_leaf "zc_id_stan-fin-gaap-article", "finance", "finance", none, none;
+    stan_body "zc_id_stan-performance", "performance", none, none, none;
     // ── 运营与质量
     stan_body "zc_id_stan-operation", "operation", "operation", none, none;
     stan_body "zc_id_stan-prod_quality", "quality", "quality", none, none;
@@ -353,9 +396,80 @@ pub fn all() -> &'static [KnowledgeTable] {
     KNOWLEDGE_TABLES
 }
 
+/// 种子专管族前缀（唯一声明处）：修订只能走模型中心 / 种子链，
+/// 交换链允许预览但 Resolver / 入库 MUST 拒绝写入。
+///
+/// 消费方（Meta 知识端点）经 [`is_seed_managed`] 取判定，MUST NOT 自持
+/// `zc_id_law-` / `zc_id_stan-fin-` 字面量副本（check-knowledge-domains R2）。
+const SEED_MANAGED_PREFIXES: &[&str] = &["zc_id_law-", "zc_id_stan-fin-"];
+
+/// 是否种子专管族（判定唯一权威 = 本登记册）
+pub fn is_seed_managed(table_code: &str) -> bool {
+    SEED_MANAGED_PREFIXES
+        .iter()
+        .any(|prefix| table_code.starts_with(prefix))
+}
+
 /// 可按入库端点写入的表（`scope = Some`）
 pub fn ingestable() -> impl Iterator<Item = &'static KnowledgeTable> {
     KNOWLEDGE_TABLES.iter().filter(|t| t.scope.is_some())
+}
+
+/// org 归属标注表集（2026-11-18 用户裁决 ?01=C：组织内知识**永久承载于既有域**，不建独立表族）
+///
+/// 标注集 MUST ⊆ [`KNOWLEDGE_TABLES`]（`org_tagged_subset_and_revise_semantics` 测试断言）；
+/// 消费方（ns 维护通道 / 行级可见性过滤 / 统一检索面）经 [`is_org_table`] / [`org_tagged`]
+/// 取标注，MUST NOT 自持第二份清单。Gateway 静态域（`zc_id_docu-accounting` /
+/// `zc_id_file-document`）非登记册成员，其 org 标注在 Gateway ScopeTable 声明处收敛。
+pub const ORG_TAGGED: &[&str] = &["zc_id_stan-operation", "zc_id_stan-prod_quality"];
+
+/// 是否 org 归属标注表
+pub fn is_org_table(table_code: &str) -> bool {
+    ORG_TAGGED.contains(&table_code)
+}
+
+/// org 归属标注表全集（登记册声明序稳定）
+pub fn org_tagged() -> impl Iterator<Item = &'static KnowledgeTable> {
+    KNOWLEDGE_TABLES.iter().filter(|t| is_org_table(t.table))
+}
+
+/// 法域解析单源（law 形态写径共用）：`jurisdiction` 入参 → `zc_id_subj-sovereign.id`。
+///
+/// 模型声明：`zc_id_law.jurisdiction` 的 `reference_config.local_key = fk_jurisdiction`、
+/// `target_table = zc_id_subj-sovereign`（2026-11-23 用户裁决确认目标表）。
+/// - 空 / 空白 ⇒ `Ok(None)`：维持 `fk_jurisdiction` 为 NULL（未提供法域时的既有行为）。
+/// - 纯数字按 id、其余按 code 精确匹配；未登记 ⇒ `Err`（fail-closed，不写垃圾值，
+///   通用 level 词汇 `enterprise`/`organization` 等不是法域，不得写入 bigint 列）。
+/// - 字典行（`zc_id_subj-sovereign`）由模型中心供给，本函数不造行、不回落。
+pub async fn resolve_sovereign_id(
+    pool: &sqlx::PgPool,
+    raw: Option<&str>,
+) -> Result<Option<i64>, String> {
+    let Some(raw) = raw.map(str::trim).filter(|s| !s.is_empty()) else {
+        return Ok(None);
+    };
+    if let Ok(id) = raw.parse::<i64>() {
+        let exists: Option<i64> = sqlx::query_scalar(
+            r#"SELECT id FROM isahl."zc_id_subj-sovereign" WHERE id = $1 AND deleted_at IS NULL"#,
+        )
+        .bind(id)
+        .fetch_optional(pool)
+        .await
+        .map_err(|e| format!("法域 id 查询失败: {e}"))?;
+        return exists
+            .map(Some)
+            .ok_or_else(|| format!("法域 id {raw} 未在 zc_id_subj-sovereign 登记"));
+    }
+    let id: Option<i64> = sqlx::query_scalar(
+        r#"SELECT id FROM isahl."zc_id_subj-sovereign" WHERE code = $1 AND deleted_at IS NULL LIMIT 1"#,
+    )
+    .bind(raw)
+    .fetch_optional(pool)
+    .await
+    .map_err(|e| format!("法域 code 查询失败: {e}"))?;
+    id.map(Some).ok_or_else(|| {
+        format!("法域 code '{raw}' 未在 zc_id_subj-sovereign 登记（字典需模型中心供给）")
+    })
 }
 
 /// 指定域分组内**可下钻的体系行表**（声明序稳定；树形端点消费）
@@ -411,6 +525,9 @@ mod tests {
                 t.sql_head,
                 t.sql_insert,
                 t.sql_soft_delete,
+                t.sql_chain,
+                t.sql_current_by_code,
+                t.sql_revise,
             ] {
                 assert!(
                     sql.contains(t.qualified),
@@ -518,5 +635,52 @@ mod tests {
     fn unknown_table_is_visible() {
         assert!(by_code("zc_id_law-nonexistent").is_none());
         assert!(unknown_table_err("x").to_string().contains("不在登记册"));
+    }
+
+    #[test]
+    fn org_tagged_subset_and_revise_semantics() {
+        // 标注集 ⊆ 登记册，且派生访问器与常量一致
+        let tagged: Vec<&str> = org_tagged().map(|t| t.table).collect();
+        assert_eq!(tagged, ORG_TAGGED, "org 标注集与登记册派生不一致");
+        for code in ORG_TAGGED {
+            assert!(by_code(code).is_some(), "org 标注表未登记: {code}");
+        }
+        for t in org_tagged() {
+            assert!(
+                t.scope.is_some(),
+                "org 标注表必须可维护（入库 scope）: {}",
+                t.table
+            );
+            assert!(
+                t.has_previous,
+                "org 标注表必须有 fk_previous（修订链）: {}",
+                t.table
+            );
+        }
+        // 修订语义：全族 SQL 追加 fk_previous 列（不改写既有行）；现行查询取链尾
+        for t in all() {
+            assert!(
+                t.sql_revise.contains("fk_previous"),
+                "{} sql_revise 缺 fk_previous: {}",
+                t.table,
+                t.sql_revise
+            );
+            assert!(
+                t.sql_current_by_code.contains("ORDER BY id DESC LIMIT 1"),
+                "{} sql_current_by_code 非链尾语义: {}",
+                t.table,
+                t.sql_current_by_code
+            );
+            // 参数个数 = 形态列集（law/stan_leaf 6 参：notice,code,comments,层级列,域列,fk_previous；
+            // stan_body 5 参：notice,code,comments,_t_,fk_previous）
+            let expect = if t.has_parent { 6 } else { 5 };
+            assert_eq!(
+                t.sql_revise.matches('$').count(),
+                expect,
+                "{} sql_revise 参数数: {}",
+                t.table,
+                t.sql_revise
+            );
+        }
     }
 }

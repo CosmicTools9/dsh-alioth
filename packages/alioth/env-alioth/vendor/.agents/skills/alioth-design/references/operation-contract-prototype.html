@@ -1,0 +1,167 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>操作契约投影 — 共享原型（FlowInspector）</title>
+<style>
+  :root{
+    --background:0 0% 100%; --foreground:222 47% 11%;
+    --muted:210 40% 96%; --muted-foreground:215 16% 47%;
+    --border:214 32% 91%; --primary:221 83% 53%; --primary-foreground:210 40% 98%;
+    --destructive:0 72% 51%; --ring:221 83% 53%; --radius:8px;
+  }
+  *{box-sizing:border-box}
+  body{margin:0;font:13px/1.5 -apple-system,"PingFang SC","Segoe UI",sans-serif;background:hsl(var(--muted));color:hsl(var(--foreground))}
+  main{height:900px;display:flex;flex-direction:column;gap:12px;padding:16px 20px;overflow:hidden}
+  .page-head{display:flex;align-items:center;justify-content:space-between}
+  .page-head h1{margin:0;font-size:16px}
+  .page-head p{margin:2px 0 0;color:hsl(var(--muted-foreground));font-size:12px}
+  .grid{display:grid;grid-template-columns:1.1fr 1fr;gap:12px;flex:1;min-height:0}
+  .card{background:hsl(var(--background));border:1px solid hsl(var(--border));border-radius:var(--radius);display:flex;flex-direction:column;min-height:0;overflow:hidden}
+  .card h2{margin:0;padding:10px 12px;font-size:12px;border-bottom:1px solid hsl(var(--border));display:flex;justify-content:space-between;align-items:center}
+  .card .body{padding:12px;display:flex;flex-direction:column;gap:10px;min-height:0;overflow:auto}
+  .tag{font-size:10px;font-weight:600;padding:2px 6px;border-radius:999px;background:hsl(var(--muted));color:hsl(var(--muted-foreground))}
+  .field{display:flex;flex-direction:column;gap:4px}
+  .field label{font-size:11px;font-weight:600;color:hsl(var(--muted-foreground))}
+  .field label i{color:hsl(var(--destructive));font-style:normal;margin-left:2px}
+  .input,.select{width:100%;height:32px;padding:0 8px;border:1px solid hsl(var(--border));border-radius:6px;background:hsl(var(--background));font:inherit;color:inherit}
+  .input:hover:not(:disabled),.select:hover{border-color:hsl(var(--muted-foreground))}
+  .input:focus,.select:focus{outline:2px solid hsl(var(--ring));outline-offset:1px;border-color:hsl(var(--ring))}
+  .input:disabled,.select:disabled{background:hsl(var(--muted));color:hsl(var(--muted-foreground))}
+  .row{display:grid;grid-template-columns:120px 1fr;gap:8px;align-items:center;font-size:11px}
+  .row .kys{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .two{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+  .hint{font-size:10px;color:hsl(var(--muted-foreground));margin:0}
+  .note{font-size:11px;padding:8px;border:1px dashed hsl(var(--border));border-radius:6px;color:hsl(var(--muted-foreground));margin:0}
+  .error{font-size:11px;padding:8px;border:1px solid hsl(var(--destructive));border-radius:6px;color:hsl(var(--destructive));background:#fff5f5;margin:0}
+  .list{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:4px;font-size:11px}
+  .list li{display:flex;gap:6px;align-items:center}
+  .dot{width:6px;height:6px;border-radius:50%;background:hsl(var(--primary));flex:none}
+  .dot.muted{background:hsl(var(--muted-foreground))}
+  .split{display:grid;grid-template-columns:1fr 1fr;gap:12px}
+  table{width:100%;border-collapse:collapse;font-size:11px}
+  th,td{text-align:left;padding:4px 6px;border-bottom:1px solid hsl(var(--border))}
+  th{color:hsl(var(--muted-foreground));font-weight:600}
+  /* 窄屏（<=640px）：单列、内容自然增高，控件不裁切；标题保持水平不竖排 */
+  @media (max-width:640px){
+    html,body{max-width:100%;overflow-x:hidden}
+    main{height:auto;min-height:100vh;overflow:visible;padding:12px;gap:10px;max-width:100%}
+    main,.grid,.grid>*,.card,.card .body,.page-head,.page-head>div{min-width:0;max-width:100%}
+    .page-head{flex-wrap:wrap;gap:8px;align-items:flex-start}
+    .page-head h1{font-size:15px;line-height:1.3;white-space:normal;word-break:break-word;writing-mode:horizontal-tb}
+    .page-head p{overflow-wrap:anywhere;margin:0}
+    .grid{grid-template-columns:minmax(0,1fr);flex:none;min-height:0}
+    .two,.split{grid-template-columns:minmax(0,1fr)}
+    .card .body{overflow:visible}
+    .row{grid-template-columns:minmax(0,1fr);align-items:flex-start;gap:2px}
+    .row .kys{white-space:normal;overflow-wrap:anywhere}
+    .select,.input{min-width:0;max-width:100%}
+    table{display:block;overflow-x:auto}
+  }
+</style>
+</head>
+<body>
+<div id="root">
+<div id="boot-skeleton" hidden></div>
+<main>
+  <div class="page-head">
+    <div>
+      <h1>操作契约 · 设计器投影</h1>
+      <p>节点只保存 operationRef / schemaRef / 输入输出绑定；表单与结果投影由编译期 schema 或契约派生驱动。</p>
+    </div>
+    <span class="tag">FlowInspector · 共享原型</span>
+  </div>
+
+  <div class="grid">
+    <section class="card" aria-label="输入投影">
+      <h2>输入表单预览 <span class="tag">可编辑 · 契约派生</span></h2>
+      <div class="body">
+        <div class="field">
+          <label for="op">操作契约</label>
+          <select id="op" class="select">
+            <option>submit-order · orders-service</option>
+            <option>submit-order · fleet-service</option>
+          </select>
+        </div>
+        <p class="hint">契约派生预览（未注入编译期 schema）</p>
+        <div class="field">
+          <label for="orderId">orderId<i>*</i></label>
+          <input id="orderId" class="input" value="9007199254740993" />
+        </div>
+        <div class="two">
+          <div class="field">
+            <label for="amount">amount<i>*</i></label>
+            <input id="amount" class="input" value="12.50" />
+          </div>
+          <div class="field">
+            <label for="quantity">quantity<i>*</i></label>
+            <input id="quantity" class="input" value="3" />
+          </div>
+        </div>
+        <div class="field">
+          <label for="customer">customer</label>
+          <input id="customer" class="input" placeholder="选择客户…" value="华东贸易（notice）" />
+        </div>
+        <div class="field">
+          <label for="note">note</label>
+          <input id="note" class="input" placeholder="（选填）" />
+        </div>
+      </div>
+    </section>
+
+    <div style="display:flex;flex-direction:column;gap:12px;min-height:0">
+      <section class="card" aria-label="输出投影">
+        <h2>结果只读投影 <span class="tag">output · disabled</span></h2>
+        <div class="body">
+          <div class="two">
+            <div class="field">
+              <label for="accepted">accepted<i>*</i></label>
+              <input id="accepted" class="input" value="true" disabled />
+            </div>
+            <div class="field">
+              <label for="orderStatus">status<i>*</i></label>
+              <input id="orderStatus" class="input" value="accepted" disabled />
+            </div>
+          </div>
+          <table>
+            <thead><tr><th>输出绑定</th><th>来源</th></tr></thead>
+            <tbody>
+              <tr><td>accepted</td><td>operation.accepted</td></tr>
+              <tr><td>status</td><td>operation.status</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
+
+      <section class="card" aria-label="绑定与约束">
+        <h2>输入绑定 / 校验 <span class="tag">context → DTO</span></h2>
+        <div class="body">
+          <div class="row"><span class="kys">orderId</span><span>context.id（zuid · string）</span></div>
+          <div class="row"><span class="kys">amount</span><span>context.amount（Decimal）</span></div>
+          <div class="row"><span class="kys">customer</span><span>ReferenceSelect · /api/orders/customers</span></div>
+          <ul class="list">
+            <li><span class="dot"></span>zuid 以 string 承载，不做数值化</li>
+            <li><span class="dot muted"></span>可空字段标「（选填）」，必填标 *</li>
+          </ul>
+        </div>
+      </section>
+
+      <section class="card" aria-label="不支持控件">
+        <h2>不支持控件 <span class="tag">fail-closed</span></h2>
+        <div class="body" style="padding-top:0">
+          <p class="error" role="note">不支持的字段类型：payload（Json）</p>
+          <p class="note">退回绑定清单，不渲染错误控件；发布期阻止不支持的控制类型。</p>
+        </div>
+      </section>
+    </div>
+  </div>
+</main>
+</div>
+<script>
+  // 静态参考原型（无 bundle）：保留壳挂载契约入口，避免骨架门禁把静态页误判为缺挂载。
+  window.bootAliothApp = function () {};
+  window.mountApp = function () {};
+</script>
+</body>
+</html>

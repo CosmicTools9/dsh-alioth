@@ -13,8 +13,8 @@ pub trait Identifiable {
 /// 敏感列声明——DTO json_path + 物理列 + 可选标量引用表
 ///
 /// `scalar_table` 非空时（如 `zc_id_scal-price`），`_sensitive` 值为标量解析结果
-/// `{ "value": <mark>, "unit": <unit.notice> }`（对齐 DTO 标量值形态，见 common::scalar）；
-/// 为 `None` 时返回物理列裸值。
+/// `{ "value": <mark::text>, "unit": <unit.notice> }`（`value` 为精确文本 JSON string，
+/// 对齐 DTO 标量值形态，见 common::scalar）；为 `None` 时返回物理列裸值。
 pub struct SensitiveColumn {
     /// DTO json_path（前端字段名，如 "price"）
     pub dto: &'static str,
@@ -47,7 +47,14 @@ pub trait AliothDbEntity:
     const ENTITY_NAME: &'static str;
     const SOFT_DELETE: bool = true;
     const HAS_AUDIT: bool = false;
-    const NGAC_RESOURCE_TYPE: &'static str = Self::ENTITY_NAME;
+    /// NGAC 资源类型显式声明（**空串 = 未声明**，按 [`ENTITY_NAME`](Self::ENTITY_NAME) 历史派生
+    /// `ENTITY_NAME.replace('-', "_") + "s"`）。
+    ///
+    /// 非空 = 显式 override：直接采用声明值（`-` → `_` 归一），**不追加 `s`**——用于无法由
+    /// 「实体名 + s」表达的资源（集合名词如 `causal_evidence`、`-ch` 复数如
+    /// `archive_batches`）。哨兵是空串而非「与 ENTITY_NAME 相等」，因此 override 值可以
+    /// 与 ENTITY_NAME 相同。消费点唯一 = `handler::ngac_resource_name`。
+    const NGAC_RESOURCE_TYPE: &'static str = "";
     const SENSITIVE_COLUMNS: &'static [SensitiveColumn] = &[];
     /// Optional coordinate discriminator WHERE clause for entities sharing a DB table.
     /// When set, this raw SQL fragment (without "AND") is appended to every list/get query.
@@ -65,12 +72,14 @@ pub trait AliothDbEntity:
     /// `visible_ids` 绑定顺序（NGAC_SPEC 行级过滤绑定顺序条款）；门禁
     /// `scripts/check/check-entity-row-filter.ts`。默认空 = 不追加（零回归）。
     const ROW_FILTER: &'static str = "";
-    /// 本体坐标声明（回退坐标，REQ-DATA-002）：`X-Alioth-Coord` header 缺失时，
-    /// 通用 CRUD handler 按此声明回填 `dk_*`（见 `handler::resolve_dk_ctx`）。
-    /// 默认不声明 → `dk_*` 保持 NULL（不 fail-closed，兼容无坐标实体）。
-    /// 声明值为坐标 **code**（scene/factor/function 维度 code，如 "YA"/"FBA"/"↓_EE"），
-    /// 运行时经 ontology-binding 按 code 解析 ZUID（BACKEND_FRAMEWORK §7.3.3 2026-08-12
-    /// 裁定：禁硬编码 ZUID；code 跨 dev/pre/prod 稳定）。
+    /// 本体坐标声明（**写径唯一坐标来源**，change forbid-empty-coordinates）：
+    /// 持有 dk 列的实体（lifecycle 叶表）写径 MUST 声明完整三元组，
+    /// 缺失/残缺 → 写入被拒（`handler::resolve_dk_ctx` fail-closed；旧 warn+NULL 与
+    /// 旧请求头坐标旁路已移除——coordinates 不是前端请求数据）。
+    /// 无 dk 列实体不声明即不受影响。声明值为坐标 **code**（scene/factor/function
+    /// 维度 code，如 "YA"/"FBA"/"↓_EE"），运行时经 ontology-binding 按 code 解析 ZUID
+    /// （BACKEND_FRAMEWORK §7.3.3 2026-08-12 裁定：禁硬编码 ZUID；code 跨 dev/pre/prod
+    /// 稳定；坐标语义归模型中心）。
     const DK_SCENE: Option<&'static str> = None;
     const DK_FACTOR: Option<&'static str> = None;
     const DK_FUNCTION: Option<&'static str> = None;

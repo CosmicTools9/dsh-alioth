@@ -90,25 +90,26 @@ async fn live_bridges(pool: &PgPool, subject_id: i64, identity_id: i64) -> i64 {
 
 /// 尾部硬删（桥 → 证照 → 主体），测试库零残留
 async fn cleanup(pool: &PgPool, subject_id: i64, identity_id: i64) {
-    sqlx::query(
+    ::common::testing::cleanup_exec!(
+        pool,
         r#"DELETE FROM isahl."zc_id_entity_rr_identity"
            WHERE ref_left = $1 OR ref_right = $2"#,
+        subject_id,
+        identity_id
     )
-    .bind(subject_id)
-    .bind(identity_id)
-    .execute(pool)
-    .await
     .expect("delete bridges");
-    sqlx::query(r#"DELETE FROM isahl."zc_id_identity" WHERE id = $1"#)
-        .bind(identity_id)
-        .execute(pool)
-        .await
-        .expect("delete identity");
-    sqlx::query(r#"DELETE FROM isahl."zc_id_orga-non-banking-legal" WHERE id = $1"#)
-        .bind(subject_id)
-        .execute(pool)
-        .await
-        .expect("delete subject");
+    ::common::testing::cleanup_exec!(
+        pool,
+        r#"DELETE FROM isahl."zc_id_identity" WHERE id = $1"#,
+        identity_id
+    )
+    .expect("delete identity");
+    ::common::testing::cleanup_exec!(
+        pool,
+        r#"DELETE FROM isahl."zc_id_orga-non-banking-legal" WHERE id = $1"#,
+        subject_id
+    )
+    .expect("delete subject");
 }
 
 /// ① 同 cert_no 连续两次写件 → 恰 1 行活动证照（code == cert_no == identity）+ 恰 1 行活动桥
@@ -326,4 +327,77 @@ async fn cross_subject_reregistration_rejected() {
         .execute(&pool)
         .await
         .expect("delete second subject");
+}
+
+/// ④ 同主体同分类换证号 ⇒ 旧证行与桥**软删留档**（行保留），在册仅新证（2026-11-09 用户裁决）
+#[tokio::test]
+async fn new_cert_retires_previous_and_keeps_history() {
+    let pool = connect_test_db().await;
+    let (subject, notice, _) = create_test_subject(&pool, "hist").await;
+    let category_id = category_id_by_code(&pool, "BUSINESS_LICENSE")
+        .await
+        .expect("category BUSINESS_LICENSE");
+    let cert_a = unique_uscc();
+    let cert_b = unique_uscc();
+    let dname = format!("换证历史-{}", suffix());
+
+    let mut tx = pool.begin().await.expect("begin a");
+    let id_a = write_subject_identity(
+        &mut tx,
+        subject,
+        &notice,
+        0,
+        &cert_a,
+        &dname,
+        category_id,
+        1,
+    )
+    .await
+    .expect("首写证照 A");
+    tx.commit().await.expect("commit a");
+
+    let mut tx = pool.begin().await.expect("begin b");
+    let id_b = write_subject_identity(
+        &mut tx,
+        subject,
+        &notice,
+        0,
+        &cert_b,
+        &dname,
+        category_id,
+        1,
+    )
+    .await
+    .expect("换证号写证照 B");
+    tx.commit().await.expect("commit b");
+
+    assert_ne!(id_a, id_b, "换证号必须新建一行");
+    assert_eq!(
+        live_identities(&pool, &cert_a).await.len(),
+        0,
+        "旧证不得出现在在册面"
+    );
+    assert_eq!(
+        live_identities(&pool, &cert_b).await.len(),
+        1,
+        "在册面只应有新证"
+    );
+    let old_kept: i64 = sqlx::query_scalar(
+        r#"SELECT count(*) FROM isahl."zc_id_identity"
+           WHERE id = $1 AND deleted_at IS NOT NULL"#,
+    )
+    .bind(id_a)
+    .fetch_one(&pool)
+    .await
+    .expect("查旧证留档");
+    assert_eq!(old_kept, 1, "旧证行 MUST 软删留档（保留历史）");
+    assert_eq!(
+        live_bridges(&pool, subject, id_a).await,
+        0,
+        "旧证活动桥应退役"
+    );
+    assert_eq!(live_bridges(&pool, subject, id_b).await, 1, "新证桥应在册");
+
+    cleanup(&pool, subject, id_a).await;
+    cleanup(&pool, subject, id_b).await;
 }

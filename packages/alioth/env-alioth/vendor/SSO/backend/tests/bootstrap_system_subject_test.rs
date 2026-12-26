@@ -147,15 +147,14 @@ async fn json_of(resp: HttpResponse) -> serde_json::Value {
 
 async fn cleanup(pool: &PgPool, restore: SystemRow, boot_subject_id: Option<i64>) {
     // 恢复 system 快照
-    sqlx::query(
+    ::common::testing::cleanup_exec!(
+        pool,
         "UPDATE isahl_auth.auth_users SET entity_table = $1, entity_id = $2, settings = $3 \
          WHERE username = 'system'",
+        restore.0,
+        restore.1,
+        restore.2
     )
-    .bind(restore.0)
-    .bind(restore.1)
-    .bind(restore.2)
-    .execute(pool)
-    .await
     .ok();
     // 本次建联的岗位关联（ref_left ∈ {boot 主体, 改绑目标}）
     let mut lefts: Vec<i64> = Vec::new();
@@ -163,43 +162,43 @@ async fn cleanup(pool: &PgPool, restore: SystemRow, boot_subject_id: Option<i64>
         lefts.push(id);
     }
     lefts.push(ORG_TARGET_ID);
-    sqlx::query(
-        r#"DELETE FROM isahl."zc_id_subj-org_rr_position"
-           WHERE ref_left = ANY($1)
-             AND ref_right IN (SELECT id FROM isahl."zc_id_subj-position" WHERE code = 'POS-SYSTEM-ADMIN')"#,
-    )
-    .bind(&lefts[..])
-    .execute(pool)
-    .await
+    ::common::testing::cleanup_exec!(pool, r#"DELETE FROM isahl."zc_id_subj-org_rr_position"
+       WHERE ref_left = ANY($1)
+         AND ref_right IN (SELECT id FROM isahl."zc_id_subj-position" WHERE code = 'POS-SYSTEM-ADMIN')"#, &lefts[..])
     .ok();
     // fixture 行
-    sqlx::query(r#"DELETE FROM isahl.zc_id_subjects WHERE code = $1"#)
-        .bind(SUBJ_BOOT_CODE)
-        .execute(pool)
-        .await
-        .ok();
-    sqlx::query(r#"DELETE FROM isahl."zc_id_orga-non-banking-legal" WHERE id = $1"#)
-        .bind(ORG_TARGET_ID)
-        .execute(pool)
-        .await
-        .ok();
+    ::common::testing::cleanup_exec!(
+        pool,
+        r#"DELETE FROM isahl.zc_id_subjects WHERE code = $1"#,
+        SUBJ_BOOT_CODE
+    )
+    .ok();
+    ::common::testing::cleanup_exec!(
+        pool,
+        r#"DELETE FROM isahl."zc_id_orga-non-banking-legal" WHERE id = $1"#,
+        ORG_TARGET_ID
+    )
+    .ok();
     // admin fixture
-    sqlx::query("DELETE FROM isahl_auth.ngac_user_rr_attribute WHERE fk_user = $1")
-        .bind(ADMIN_UID)
-        .execute(pool)
-        .await
-        .ok();
+    ::common::testing::cleanup_exec!(
+        pool,
+        "DELETE FROM isahl_auth.ngac_user_rr_attribute WHERE fk_user = $1",
+        ADMIN_UID
+    )
+    .ok();
     // auth_user_emails 入边 FK 无 ON DELETE CASCADE：先删邮箱行再删账号
-    sqlx::query("DELETE FROM isahl_auth.auth_user_emails WHERE fk_user = $1")
-        .bind(ADMIN_UID)
-        .execute(pool)
-        .await
-        .ok();
-    sqlx::query("DELETE FROM isahl_auth.auth_users WHERE id = $1")
-        .bind(ADMIN_UID)
-        .execute(pool)
-        .await
-        .ok();
+    ::common::testing::cleanup_exec!(
+        pool,
+        "DELETE FROM isahl_auth.auth_user_emails WHERE fk_user = $1",
+        ADMIN_UID
+    )
+    .ok();
+    ::common::testing::cleanup_exec!(
+        pool,
+        "DELETE FROM isahl_auth.auth_users WHERE id = $1",
+        ADMIN_UID
+    )
+    .ok();
 }
 
 #[tokio::test]

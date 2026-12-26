@@ -118,22 +118,20 @@ async fn seed_cognition_user_with_grant(pool: &PgPool, suffix: &str) -> Fixture 
     .fetch_one(pool)
     .await
     .expect("insert employee");
-    // 类别字典基表行（`position:` 派生 UA 依据 = 岗位 ck_category → `zc_id_category` **基表行** code；
-    // 子族字典不派生——见 NGAC_SPEC §2.2.3）
+    // 类别字典叶表行（`position:` 派生 UA 依据 = 岗位 ck_category → `zc_id_cate-position` code）
     sqlx::query(
-        "INSERT INTO isahl.zc_id_category (code, notice, created_by_id) \
+        "INSERT INTO isahl.\"zc_id_cate-position\" (code, notice, created_by_id) \
          SELECT 'SR-TEST-CAT', '自审测试类别', 1 \
-         WHERE NOT EXISTS (SELECT 1 FROM isahl.zc_id_category c \
+         WHERE NOT EXISTS (SELECT 1 FROM isahl.\"zc_id_cate-position\" c \
                            WHERE c.code = 'SR-TEST-CAT' \
-                             AND c.tableoid = 'isahl.zc_id_category'::regclass \
                              AND c.deleted_at IS NULL)",
     )
     .execute(pool)
     .await
     .expect("ensure base category");
     let category_id: i64 = sqlx::query_scalar(
-        "SELECT id FROM isahl.zc_id_category WHERE code = 'SR-TEST-CAT' \
-         AND tableoid = 'isahl.zc_id_category'::regclass AND deleted_at IS NULL LIMIT 1",
+        "SELECT id FROM isahl.\"zc_id_cate-position\" WHERE code = 'SR-TEST-CAT' \
+         AND deleted_at IS NULL LIMIT 1",
     )
     .fetch_one(pool)
     .await
@@ -154,7 +152,7 @@ async fn seed_cognition_user_with_grant(pool: &PgPool, suffix: &str) -> Fixture 
     .expect("insert position");
     sqlx::query(
         "INSERT INTO isahl.\"zc_id_subj-post_rr_employee\" (id, notice, ref_left, ref_right, created_by_id)
-         VALUES (isahl.gen_next_uid(312), '任职', $1, $2, 1)",
+         VALUES (isahl.gen_next_uid(396), '任职', $1, $2, 1)",
     )
     .bind(position_id)
     .bind(employee_id)
@@ -165,7 +163,7 @@ async fn seed_cognition_user_with_grant(pool: &PgPool, suffix: &str) -> Fixture 
     let tag_code = format!("VIEW-SR-{}", suffix);
     let tag_id: i64 = sqlx::query_scalar(
         "INSERT INTO isahl.\"zc_id_tags-post_view\" (id, notice, code, created_by_id)
-         VALUES (isahl.gen_next_uid(130), '自审视角', $1, 1) RETURNING id",
+         VALUES (isahl.gen_next_uid(182), '自审视角', $1, 1) RETURNING id",
     )
     .bind(&tag_code)
     .fetch_one(pool)
@@ -173,7 +171,7 @@ async fn seed_cognition_user_with_grant(pool: &PgPool, suffix: &str) -> Fixture 
     .expect("insert view tag");
     let pair_id: i64 = sqlx::query_scalar(
         "INSERT INTO isahl.\"zc_id_subj-post_rr_view\" (id, notice, ref_left, ref_right, created_by_id)
-         VALUES (isahl.gen_next_uid(320), '自审视角绑定', $1, $2, 1) RETURNING id",
+         VALUES (isahl.gen_next_uid(397), '自审视角绑定', $1, $2, 1) RETURNING id",
     )
     .bind(position_id)
     .bind(employee_id)
@@ -182,7 +180,7 @@ async fn seed_cognition_user_with_grant(pool: &PgPool, suffix: &str) -> Fixture 
     .expect("link view pair");
     let _ = sqlx::query(
         "INSERT INTO isahl.\"zc_id_relation-post_view_r_tags\" (id, notice, ref_left, ref_right, created_by_id)
-         VALUES (isahl.gen_next_uid(180), '视角关联行标签', $1, $2, 1)",
+         VALUES (isahl.gen_next_uid(240), '视角关联行标签', $1, $2, 1)",
     )
     .bind(pair_id)
     .bind(tag_id)
@@ -261,54 +259,52 @@ async fn seed_cognition_user_with_grant(pool: &PgPool, suffix: &str) -> Fixture 
 }
 
 async fn cleanup(pool: &PgPool, f: &Fixture) {
-    let _ = sqlx::query(
-        "UPDATE isahl.\"zc_id_subj-post_rr_employee\" SET deleted_at = NOW() WHERE ref_right = $1",
-    )
-    .bind(f.employee_id)
-    .execute(pool)
-    .await;
-    let _ = sqlx::query(
-        "UPDATE isahl.\"zc_id_relation-post_view_r_tags\" SET deleted_at = NOW() WHERE ref_left = $1",
-    )
-    .bind(f.pair_id)
-    .execute(pool)
-    .await;
-    let _ = sqlx::query("DELETE FROM isahl.\"zc_id_subj-post_rr_view\" WHERE id = $1")
-        .bind(f.pair_id)
-        .execute(pool)
-        .await;
-    let _ = sqlx::query(
+    let _ =
+        ::common::testing::cleanup_exec!(pool,
+    "UPDATE isahl.\"zc_id_subj-post_rr_employee\" SET deleted_at = NOW() WHERE ref_right = $1",
+    f.employee_id);
+    let _ = ::common::testing::cleanup_exec!(pool, "UPDATE isahl.\"zc_id_relation-post_view_r_tags\" SET deleted_at = NOW() WHERE ref_left = $1", f.pair_id);
+    let _ = ::common::testing::cleanup_exec!(
+        pool,
+        "DELETE FROM isahl.\"zc_id_subj-post_rr_view\" WHERE id = $1",
+        f.pair_id
+    );
+    let _ = ::common::testing::cleanup_exec!(
+        pool,
         "DELETE FROM isahl_auth.ngac_association WHERE fk_user_attribute IN
          (SELECT id FROM isahl_auth.ngac_user_attribute WHERE o_name = $1)",
-    )
-    .bind(format!("view:{}", f.tag_code))
-    .execute(pool)
-    .await;
-    let _ = sqlx::query("DELETE FROM isahl_auth.ngac_user_attribute WHERE o_name = $1")
-        .bind(format!("view:{}", f.tag_code))
-        .execute(pool)
-        .await;
+        format!("view:{}", f.tag_code)
+    );
+    let _ = ::common::testing::cleanup_exec!(
+        pool,
+        "DELETE FROM isahl_auth.ngac_user_attribute WHERE o_name = $1",
+        format!("view:{}", f.tag_code)
+    );
     // `cogme:0` OA **MUST NOT 删除**：该资源类型是断言语义的一部分（`resource_type == "cogme"`
     // 与 `cogme:0` 决策请求），故为跨测试共享行；旧实现在 cleanup 删除它 ⇒ 兄弟测试的
     // association 目标消失（实测非确定性红：355「cogme 行」/438「派生 read 应放行」）。
     // 共享行由 seed 的 `ON CONFLICT (resource_type, fk_resource) DO UPDATE SET deleted_at = NULL`
     // 幂等复用，无需清理。
-    let _ = sqlx::query("DELETE FROM isahl.\"zc_id_subj-position\" WHERE id = $1")
-        .bind(f.position_id)
-        .execute(pool)
-        .await;
-    let _ = sqlx::query("DELETE FROM isahl.\"zc_id_empl-natural\" WHERE id = $1")
-        .bind(f.employee_id)
-        .execute(pool)
-        .await;
-    let _ = sqlx::query("DELETE FROM isahl_auth.auth_user_emails WHERE fk_user = $1")
-        .bind(f.user_id)
-        .execute(pool)
-        .await;
-    let _ = sqlx::query("DELETE FROM isahl_auth.auth_users WHERE id = $1")
-        .bind(f.user_id)
-        .execute(pool)
-        .await;
+    let _ = ::common::testing::cleanup_exec!(
+        pool,
+        "DELETE FROM isahl.\"zc_id_subj-position\" WHERE id = $1",
+        f.position_id
+    );
+    let _ = ::common::testing::cleanup_exec!(
+        pool,
+        "DELETE FROM isahl.\"zc_id_empl-natural\" WHERE id = $1",
+        f.employee_id
+    );
+    let _ = ::common::testing::cleanup_exec!(
+        pool,
+        "DELETE FROM isahl_auth.auth_user_emails WHERE fk_user = $1",
+        f.user_id
+    );
+    let _ = ::common::testing::cleanup_exec!(
+        pool,
+        "DELETE FROM isahl_auth.auth_users WHERE id = $1",
+        f.user_id
+    );
 }
 
 #[tokio::test]

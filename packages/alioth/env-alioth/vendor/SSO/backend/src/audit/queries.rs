@@ -5,7 +5,9 @@
 
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
-use sqlx::{AssertSqlSafe, PgPool};
+use sqlx::PgPool;
+
+use common::sql_dispatch::{fragments_join, DynamicSql, SqlFragment, SqlPart, StaticSql};
 
 use super::handlers::{AuditEventRecord, DbAuditEvent};
 use crate::epp::AccessEvent;
@@ -95,7 +97,101 @@ pub async fn query_audit_logs(
     let limit = params.limit.unwrap_or(100).min(1000);
     let offset = params.offset.unwrap_or(0);
 
-    let mut query = String::from(
+    // 运行期条件片段：逐条追加 ` AND <pred> = $n`（位序由设施渲染，值经 `.bind` 绑定）
+    let mut segments: Vec<SqlFragment> = Vec::new();
+
+    if params.subject_id.is_some() {
+        let idx = segments.len() as i64 + 1;
+        segments.push(SqlFragment::of(
+            &DynamicSql::build(" AND user_id = ${}", &[SqlPart::Number(idx)])
+                .map_err(|e| AuditQueryError::DatabaseError(e.to_string()))?,
+        ));
+    }
+
+    if params.object_id.is_some() {
+        let idx = segments.len() as i64 + 1;
+        segments.push(SqlFragment::of(
+            &DynamicSql::build(
+                " AND (metadata->>'object_id')::BIGINT = ${}",
+                &[SqlPart::Number(idx)],
+            )
+            .map_err(|e| AuditQueryError::DatabaseError(e.to_string()))?,
+        ));
+    }
+
+    if params.object_type.is_some() {
+        let idx = segments.len() as i64 + 1;
+        segments.push(SqlFragment::of(
+            &DynamicSql::build(
+                " AND metadata->>'object_type' = ${}",
+                &[SqlPart::Number(idx)],
+            )
+            .map_err(|e| AuditQueryError::DatabaseError(e.to_string()))?,
+        ));
+    }
+
+    if params.event_type.is_some() {
+        let idx = segments.len() as i64 + 1;
+        segments.push(SqlFragment::of(
+            &DynamicSql::build(" AND decision = ${}", &[SqlPart::Number(idx)])
+                .map_err(|e| AuditQueryError::DatabaseError(e.to_string()))?,
+        ));
+    }
+
+    if params.operation.is_some() {
+        let idx = segments.len() as i64 + 1;
+        segments.push(SqlFragment::of(
+            &DynamicSql::build(" AND operation = ${}", &[SqlPart::Number(idx)])
+                .map_err(|e| AuditQueryError::DatabaseError(e.to_string()))?,
+        ));
+    }
+
+    if params.success.is_some() {
+        let idx = segments.len() as i64 + 1;
+        segments.push(SqlFragment::of(
+            &DynamicSql::build(
+                " AND metadata->>'success' = ${}::TEXT",
+                &[SqlPart::Number(idx)],
+            )
+            .map_err(|e| AuditQueryError::DatabaseError(e.to_string()))?,
+        ));
+    }
+
+    if params.start_time.is_some() {
+        let idx = segments.len() as i64 + 1;
+        segments.push(SqlFragment::of(
+            &DynamicSql::build(" AND created_at >= ${}", &[SqlPart::Number(idx)])
+                .map_err(|e| AuditQueryError::DatabaseError(e.to_string()))?,
+        ));
+    }
+
+    if params.end_time.is_some() {
+        let idx = segments.len() as i64 + 1;
+        segments.push(SqlFragment::of(
+            &DynamicSql::build(" AND created_at <= ${}", &[SqlPart::Number(idx)])
+                .map_err(|e| AuditQueryError::DatabaseError(e.to_string()))?,
+        ));
+    }
+
+    // 条件片段：无过滤条件时退化为空片段（`WHERE 1=1` 后无追加）
+    let conditions: Option<SqlFragment> = if segments.is_empty() {
+        None
+    } else {
+        Some(
+            fragments_join("", &segments)
+                .map_err(|e| AuditQueryError::DatabaseError(e.to_string()))?,
+        )
+    };
+    let cond_count = segments.len() as i64;
+    let (cond_query_part, cond_count_part) = match &conditions {
+        Some(f) => (SqlPart::Fragment(f.clone()), SqlPart::Fragment(f.clone())),
+        None => (
+            SqlPart::Static(StaticSql::new("")),
+            SqlPart::Static(StaticSql::new("")),
+        ),
+    };
+
+    let query = DynamicSql::build(
         r#"
         SELECT
             id,
@@ -109,76 +205,22 @@ pub async fn query_audit_logs(
             metadata
         FROM isahl_audit.audit_events
         WHERE 1=1
-        "#,
-    );
+        {} ORDER BY created_at DESC LIMIT ${} OFFSET ${}"#,
+        &[
+            cond_query_part,
+            SqlPart::Number(cond_count + 1),
+            SqlPart::Number(cond_count + 2),
+        ],
+    )
+    .map_err(|e| AuditQueryError::DatabaseError(e.to_string()))?;
 
-    let mut count_query = String::from("SELECT COUNT(*) FROM isahl_audit.audit_events WHERE 1=1");
+    let count_query = DynamicSql::build(
+        "SELECT COUNT(*) FROM isahl_audit.audit_events WHERE 1=1{}",
+        &[cond_count_part],
+    )
+    .map_err(|e| AuditQueryError::DatabaseError(e.to_string()))?;
 
-    let mut conditions = Vec::new();
-
-    if params.subject_id.is_some() {
-        let idx = conditions.len() + 1;
-        conditions.push(format!(" AND user_id = ${}", idx));
-        query.push_str(&format!(" AND user_id = ${}", idx));
-        count_query.push_str(&format!(" AND user_id = ${}", idx));
-    }
-
-    if params.object_id.is_some() {
-        let idx = conditions.len() + 1;
-        conditions.push(format!(" AND (metadata->>'object_id')::BIGINT = ${}", idx));
-        query.push_str(&format!(" AND (metadata->>'object_id')::BIGINT = ${}", idx));
-        count_query.push_str(&format!(" AND (metadata->>'object_id')::BIGINT = ${}", idx));
-    }
-
-    if params.object_type.is_some() {
-        let idx = conditions.len() + 1;
-        conditions.push(format!(" AND metadata->>'object_type' = ${}", idx));
-        query.push_str(&format!(" AND metadata->>'object_type' = ${}", idx));
-        count_query.push_str(&format!(" AND metadata->>'object_type' = ${}", idx));
-    }
-
-    if params.event_type.is_some() {
-        let idx = conditions.len() + 1;
-        conditions.push(format!(" AND decision = ${}", idx));
-        query.push_str(&format!(" AND decision = ${}", idx));
-        count_query.push_str(&format!(" AND decision = ${}", idx));
-    }
-
-    if params.operation.is_some() {
-        let idx = conditions.len() + 1;
-        conditions.push(format!(" AND operation = ${}", idx));
-        query.push_str(&format!(" AND operation = ${}", idx));
-        count_query.push_str(&format!(" AND operation = ${}", idx));
-    }
-
-    if params.success.is_some() {
-        let idx = conditions.len() + 1;
-        conditions.push(format!(" AND metadata->>'success' = ${}::TEXT", idx));
-        query.push_str(&format!(" AND metadata->>'success' = ${}::TEXT", idx));
-        count_query.push_str(&format!(" AND metadata->>'success' = ${}::TEXT", idx));
-    }
-
-    if params.start_time.is_some() {
-        let idx = conditions.len() + 1;
-        conditions.push(format!(" AND created_at >= ${}", idx));
-        query.push_str(&format!(" AND created_at >= ${}", idx));
-        count_query.push_str(&format!(" AND created_at >= ${}", idx));
-    }
-
-    if params.end_time.is_some() {
-        let idx = conditions.len() + 1;
-        conditions.push(format!(" AND created_at <= ${}", idx));
-        query.push_str(&format!(" AND created_at <= ${}", idx));
-        count_query.push_str(&format!(" AND created_at <= ${}", idx));
-    }
-
-    query.push_str(&format!(
-        " ORDER BY created_at DESC LIMIT ${}",
-        conditions.len() + 1
-    ));
-    query.push_str(&format!(" OFFSET ${}", conditions.len() + 2));
-
-    let entries = sqlx::query_as::<_, AuditLogEntry>(AssertSqlSafe(query.as_str()))
+    let entries = sqlx::query_as::<_, AuditLogEntry>(query.sql_safe())
         .bind(params.subject_id)
         .bind(params.object_id)
         .bind(&params.object_type)
@@ -193,7 +235,7 @@ pub async fn query_audit_logs(
         .await
         .map_err(|e| AuditQueryError::DatabaseError(e.to_string()))?;
 
-    let total_count = sqlx::query_scalar::<_, i64>(AssertSqlSafe(count_query.as_str()))
+    let total_count = sqlx::query_scalar::<_, i64>(count_query.sql_safe())
         .bind(params.subject_id)
         .bind(params.object_id)
         .bind(&params.object_type)
@@ -304,6 +346,127 @@ impl EventQuery {
     }
 }
 
+/// 组装 `isahl_audit.audit_events` 事件查询：首谓词（`base_pred`，含其 `$1`）后按需追加时间窗谓词，
+/// 尾部 `ORDER BY created_at DESC LIMIT $n`（+ 可选 `OFFSET`）。
+/// 占位符位序 = 首谓词 `$1` → from → to → LIMIT（→ OFFSET），与调用方 `.bind` 顺序一致。
+fn build_audit_events_sql(
+    base_pred: &'static str,
+    has_from: bool,
+    has_to: bool,
+    with_offset: bool,
+) -> Result<DynamicSql, AuditQueryError> {
+    let mut segments: Vec<SqlFragment> = Vec::new();
+    let mut param_count: i64 = 1;
+
+    if has_from {
+        param_count += 1;
+        segments.push(SqlFragment::of(
+            &DynamicSql::build(" AND created_at >= ${}", &[SqlPart::Number(param_count)])
+                .map_err(|e| AuditQueryError::DatabaseError(e.to_string()))?,
+        ));
+    }
+
+    if has_to {
+        param_count += 1;
+        segments.push(SqlFragment::of(
+            &DynamicSql::build(" AND created_at <= ${}", &[SqlPart::Number(param_count)])
+                .map_err(|e| AuditQueryError::DatabaseError(e.to_string()))?,
+        ));
+    }
+
+    let tail = if with_offset {
+        DynamicSql::build(
+            " ORDER BY created_at DESC LIMIT ${} OFFSET ${}",
+            &[
+                SqlPart::Number(param_count + 1),
+                SqlPart::Number(param_count + 2),
+            ],
+        )
+        .map_err(|e| AuditQueryError::DatabaseError(e.to_string()))?
+    } else {
+        DynamicSql::build(
+            " ORDER BY created_at DESC LIMIT ${}",
+            &[SqlPart::Number(param_count + 1)],
+        )
+        .map_err(|e| AuditQueryError::DatabaseError(e.to_string()))?
+    };
+    segments.push(SqlFragment::of(&tail));
+
+    let tail_frag =
+        fragments_join("", &segments).map_err(|e| AuditQueryError::DatabaseError(e.to_string()))?;
+
+    DynamicSql::build(
+        r#"
+        SELECT id, user_id, user_email, object_path, operation, decision,
+               subject_attributes::text[], object_attributes::text[], obligations_triggered,
+               ip_address, user_agent, metadata, created_at
+        FROM isahl_audit.audit_events
+        WHERE {} {}"#,
+        &[
+            SqlPart::Static(StaticSql::new(base_pred)),
+            SqlPart::Fragment(tail_frag),
+        ],
+    )
+    .map_err(|e| AuditQueryError::DatabaseError(e.to_string()))
+}
+
+/// 组装 `isahl_audit.audit_events` 事件检索查询（`list_events` / `search_events` 共用单源）。
+/// 可选谓词按固定序追加，尾部 `ORDER BY created_at DESC LIMIT $n OFFSET $n+1`。
+/// 谓词与 `.bind` 顺序一致：user_id → object_path → operation → decision → from → to → LIMIT → OFFSET。
+pub(crate) fn build_events_search_sql(
+    has_user_id: bool,
+    has_object_path: bool,
+    has_operation: bool,
+    has_decision: bool,
+    has_from: bool,
+    has_to: bool,
+) -> Result<DynamicSql, AuditQueryError> {
+    let mut segments: Vec<SqlFragment> = Vec::new();
+    let mut param_count: i64 = 0;
+
+    macro_rules! cond {
+        ($present:expr, $tpl:literal) => {
+            if $present {
+                param_count += 1;
+                segments.push(SqlFragment::of(
+                    &DynamicSql::build($tpl, &[SqlPart::Number(param_count)])
+                        .map_err(|e| AuditQueryError::DatabaseError(e.to_string()))?,
+                ));
+            }
+        };
+    }
+    cond!(has_user_id, " AND user_id = ${}");
+    cond!(has_object_path, " AND object_path = ${}");
+    cond!(has_operation, " AND operation = ${}");
+    cond!(has_decision, " AND decision = ${}");
+    cond!(has_from, " AND created_at >= ${}");
+    cond!(has_to, " AND created_at <= ${}");
+
+    segments.push(SqlFragment::of(
+        &DynamicSql::build(
+            " ORDER BY created_at DESC LIMIT ${} OFFSET ${}",
+            &[
+                SqlPart::Number(param_count + 1),
+                SqlPart::Number(param_count + 2),
+            ],
+        )
+        .map_err(|e| AuditQueryError::DatabaseError(e.to_string()))?,
+    ));
+    let tail =
+        fragments_join("", &segments).map_err(|e| AuditQueryError::DatabaseError(e.to_string()))?;
+
+    DynamicSql::build(
+        r#"
+        SELECT id, user_id, user_email, object_path, operation, decision,
+               subject_attributes::text[], object_attributes::text[], obligations_triggered,
+               ip_address, user_agent, metadata, created_at
+        FROM isahl_audit.audit_events
+        WHERE 1=1{}"#,
+        &[SqlPart::Fragment(tail)],
+    )
+    .map_err(|e| AuditQueryError::DatabaseError(e.to_string()))
+}
+
 /// Get audit events by user ID
 pub async fn get_events_by_user(
     pool: &PgPool,
@@ -314,35 +477,9 @@ pub async fn get_events_by_user(
 ) -> Result<Vec<AccessEvent>, AuditQueryError> {
     let limit = limit.unwrap_or(100).min(1000);
 
-    let mut query = String::from(
-        r#"
-        SELECT id, user_id, user_email, object_path, operation, decision,
-               subject_attributes::text[], object_attributes::text[], obligations_triggered,
-               ip_address, user_agent, metadata, created_at
-        FROM isahl_audit.audit_events
-        WHERE user_id = $1
-        "#,
-    );
+    let query = build_audit_events_sql("user_id = $1", from.is_some(), to.is_some(), false)?;
 
-    let mut param_count = 1;
-
-    if from.is_some() {
-        param_count += 1;
-        query.push_str(&format!(" AND created_at >= ${}", param_count));
-    }
-
-    if to.is_some() {
-        param_count += 1;
-        query.push_str(&format!(" AND created_at <= ${}", param_count));
-    }
-
-    query.push_str(&format!(
-        " ORDER BY created_at DESC LIMIT ${}",
-        param_count + 1
-    ));
-
-    let mut db_query =
-        sqlx::query_as::<_, DbAuditEvent>(AssertSqlSafe(query.as_str())).bind(user_id);
+    let mut db_query = sqlx::query_as::<_, DbAuditEvent>(query.sql_safe()).bind(user_id);
 
     if let Some(from_time) = from {
         db_query = db_query.bind(from_time);
@@ -372,35 +509,9 @@ pub async fn get_events_by_object(
 ) -> Result<Vec<AccessEvent>, AuditQueryError> {
     let limit = limit.unwrap_or(100).min(1000);
 
-    let mut query = String::from(
-        r#"
-        SELECT id, user_id, user_email, object_path, operation, decision,
-               subject_attributes::text[], object_attributes::text[], obligations_triggered,
-               ip_address, user_agent, metadata, created_at
-        FROM isahl_audit.audit_events
-        WHERE object_path = $1
-        "#,
-    );
+    let query = build_audit_events_sql("object_path = $1", from.is_some(), to.is_some(), false)?;
 
-    let mut param_count = 1;
-
-    if from.is_some() {
-        param_count += 1;
-        query.push_str(&format!(" AND created_at >= ${}", param_count));
-    }
-
-    if to.is_some() {
-        param_count += 1;
-        query.push_str(&format!(" AND created_at <= ${}", param_count));
-    }
-
-    query.push_str(&format!(
-        " ORDER BY created_at DESC LIMIT ${}",
-        param_count + 1
-    ));
-
-    let mut db_query =
-        sqlx::query_as::<_, DbAuditEvent>(AssertSqlSafe(query.as_str())).bind(object_path);
+    let mut db_query = sqlx::query_as::<_, DbAuditEvent>(query.sql_safe()).bind(object_path);
 
     if let Some(from_time) = from {
         db_query = db_query.bind(from_time);
@@ -430,35 +541,9 @@ pub async fn get_events_by_decision(
 ) -> Result<Vec<AccessEvent>, AuditQueryError> {
     let limit = limit.unwrap_or(100).min(1000);
 
-    let mut query = String::from(
-        r#"
-        SELECT id, user_id, user_email, object_path, operation, decision,
-               subject_attributes::text[], object_attributes::text[], obligations_triggered,
-               ip_address, user_agent, metadata, created_at
-        FROM isahl_audit.audit_events
-        WHERE decision = $1
-        "#,
-    );
+    let query = build_audit_events_sql("decision = $1", from.is_some(), to.is_some(), false)?;
 
-    let mut param_count = 1;
-
-    if from.is_some() {
-        param_count += 1;
-        query.push_str(&format!(" AND created_at >= ${}", param_count));
-    }
-
-    if to.is_some() {
-        param_count += 1;
-        query.push_str(&format!(" AND created_at <= ${}", param_count));
-    }
-
-    query.push_str(&format!(
-        " ORDER BY created_at DESC LIMIT ${}",
-        param_count + 1
-    ));
-
-    let mut db_query =
-        sqlx::query_as::<_, DbAuditEvent>(AssertSqlSafe(query.as_str())).bind(decision);
+    let mut db_query = sqlx::query_as::<_, DbAuditEvent>(query.sql_safe()).bind(decision);
 
     if let Some(from_time) = from {
         db_query = db_query.bind(from_time);
@@ -487,34 +572,9 @@ pub async fn get_failed_access_events(
 ) -> Result<Vec<AccessEvent>, AuditQueryError> {
     let limit = limit.unwrap_or(100).min(1000);
 
-    let mut query = String::from(
-        r#"
-        SELECT id, user_id, user_email, object_path, operation, decision,
-               subject_attributes::text[], object_attributes::text[], obligations_triggered,
-               ip_address, user_agent, metadata, created_at
-        FROM isahl_audit.audit_events
-        WHERE decision = 'deny'
-        "#,
-    );
+    let query = build_audit_events_sql("decision = 'deny'", from.is_some(), to.is_some(), false)?;
 
-    let mut param_count = 1;
-
-    if from.is_some() {
-        param_count += 1;
-        query.push_str(&format!(" AND created_at >= ${}", param_count));
-    }
-
-    if to.is_some() {
-        param_count += 1;
-        query.push_str(&format!(" AND created_at <= ${}", param_count));
-    }
-
-    query.push_str(&format!(
-        " ORDER BY created_at DESC LIMIT ${}",
-        param_count + 1
-    ));
-
-    let mut db_query = sqlx::query_as::<_, DbAuditEvent>(AssertSqlSafe(query.as_str()));
+    let mut db_query = sqlx::query_as::<_, DbAuditEvent>(query.sql_safe());
 
     if let Some(from_time) = from {
         db_query = db_query.bind(from_time);
@@ -542,55 +602,16 @@ pub async fn search_events(
     let limit = query.effective_limit();
     let offset = query.offset();
 
-    let mut sql = String::from(
-        r#"
-        SELECT id, user_id, user_email, object_path, operation, decision,
-               subject_attributes::text[], object_attributes::text[], obligations_triggered,
-               ip_address, user_agent, metadata, created_at
-        FROM isahl_audit.audit_events
-        WHERE 1=1
-        "#,
-    );
+    let sql = build_events_search_sql(
+        query.user_id.is_some(),
+        query.object_path.is_some(),
+        query.operation.is_some(),
+        query.decision.is_some(),
+        query.from.is_some(),
+        query.to.is_some(),
+    )?;
 
-    let mut param_count = 0;
-
-    if query.user_id.is_some() {
-        param_count += 1;
-        sql.push_str(&format!(" AND user_id = ${}", param_count));
-    }
-
-    if query.object_path.is_some() {
-        param_count += 1;
-        sql.push_str(&format!(" AND object_path = ${}", param_count));
-    }
-
-    if query.operation.is_some() {
-        param_count += 1;
-        sql.push_str(&format!(" AND operation = ${}", param_count));
-    }
-
-    if query.decision.is_some() {
-        param_count += 1;
-        sql.push_str(&format!(" AND decision = ${}", param_count));
-    }
-
-    if query.from.is_some() {
-        param_count += 1;
-        sql.push_str(&format!(" AND created_at >= ${}", param_count));
-    }
-
-    if query.to.is_some() {
-        param_count += 1;
-        sql.push_str(&format!(" AND created_at <= ${}", param_count));
-    }
-
-    sql.push_str(&format!(
-        " ORDER BY created_at DESC LIMIT ${}",
-        param_count + 1
-    ));
-    sql.push_str(&format!(" OFFSET ${}", param_count + 2));
-
-    let mut db_query = sqlx::query_as::<_, DbAuditEvent>(AssertSqlSafe(sql.as_str()));
+    let mut db_query = sqlx::query_as::<_, DbAuditEvent>(sql.sql_safe());
 
     if let Some(user_id) = query.user_id {
         db_query = db_query.bind(user_id);

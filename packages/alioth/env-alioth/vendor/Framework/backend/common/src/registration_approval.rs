@@ -17,6 +17,8 @@
 
 use sqlx::PgConnection;
 
+use crate::sql_dispatch::{SqlRegistry, StaticSql};
+
 /// 审批通道规格：一个事件 code 决定流程模板、事件叶表、文案模板与账号激活语义
 /// （五要素单源）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -109,7 +111,7 @@ pub struct IntakeResult {
 /// 事件叶表 INSERT 语句（表名静态字面量）。
 ///
 /// 叶表集合编译期闭集 ⇒ 编译期静态分发，MUST NOT 运行期 `format!` 拼表名
-/// （check-dynamic-table-name「表名 MUST 编译期静态分发」）。模板/SLA 绑定列可空：
+/// （静态分发判据「表名 MUST 编译期静态分发」，`proc-align`）。模板/SLA 绑定列可空：
 /// 缺失 ⇒ NULL 降级（Gateway seed 组件启动自愈 + 一致性回填）。
 const EVENT_INSERT_AUTHORIZATION_LEAF: &str = r#"
 INSERT INTO isahl."zc_id_appr-authorization" (
@@ -125,12 +127,22 @@ RETURNING id
 /// 内部注册与外部主体入驻同叶表（映射表声明）⇒ 单条语句服务双通道；
 /// 实名审核通道写入形态不同（结构化 comments 载荷 + `fk_process`，见 SSO `identity.rs`），
 /// 不经本函数。
+/// 事件叶表 → INSERT 语句注册表（键 = 映射表声明的叶表；未登记 ⇒ 调用方显式失败）。
+///
+/// 载体 = `common::sql_dispatch::SqlRegistry`（静态通道单源）；双注册通道同叶表 ⇒ 单条语句服务双通道。
+const EVENT_INSERT_SQL: SqlRegistry<StaticSql> = SqlRegistry {
+    label: "未登记审批事件叶表（通道映射表声明外）",
+    entries: &[(
+        INTERNAL_REGISTRATION_CHANNEL.leaf_table,
+        StaticSql::new(EVENT_INSERT_AUTHORIZATION_LEAF),
+    )],
+};
+
 fn event_insert_sql(leaf_table: &str) -> Option<&'static str> {
-    if leaf_table == INTERNAL_REGISTRATION_CHANNEL.leaf_table {
-        Some(EVENT_INSERT_AUTHORIZATION_LEAF)
-    } else {
-        None
-    }
+    EVENT_INSERT_SQL
+        .get(leaf_table)
+        .ok()
+        .map(|sql| sql.as_str())
 }
 
 /// 注册审批**受理**：审批事件行 + `register-context` 上下文操作行 + 流程归属桥 +
@@ -194,7 +206,7 @@ pub async fn intake(
     // 缺省 NULL（seed 组件启动预置 + 一致性回填）；超时自动驳回由 SLA 监控处理。
     let sla_duration_id: Option<i64> = sqlx::query_scalar(
         r#"SELECT id FROM isahl."zc_id_scal-duration"
-           WHERE o_number = '72h' AND deleted_at IS NULL LIMIT 1"#,
+           WHERE code = 'SLA-REG-72H' AND deleted_at IS NULL LIMIT 1"#,
     )
     .fetch_optional(&mut *conn)
     .await
@@ -208,12 +220,12 @@ pub async fn intake(
         // 坐标三元组（§6.12 声明即必须）：审批叶表继承 even-approve 坐标 JC/FTA/↑_NA
         let (leaf_dk_scene, leaf_dk_factor, leaf_dk_function) =
             ontology_binding::resolve_conn(&mut *conn, ("JC", "FTA", "↑_NA")).await?;
-        let sql = event_insert_sql(channel.leaf_table).ok_or_else(|| {
-            sqlx::Error::Protocol(format!(
+        let Some(sql) = event_insert_sql(channel.leaf_table) else {
+            return Err(sqlx::Error::Protocol(format!(
                 "未登记审批事件叶表（通道映射表声明外）：{}",
                 channel.leaf_table
-            ))
-        })?;
+            )));
+        };
         sqlx::query_scalar(sql)
             .bind(user_id)
             .bind(&approval_notice)
@@ -256,7 +268,7 @@ pub async fn intake(
                 .await?;
                 sqlx::query(
                     "INSERT INTO isahl.zc_id_process_rr_operation (id, ref_left, ref_right, created_by_id)
-                     VALUES (isahl.gen_next_uid(372), $1, $2, $3)",
+                     VALUES (isahl.gen_next_uid(494), $1, $2, $3)",
                 )
                 .bind(flow_id)
                 .bind(new_id)
@@ -268,7 +280,7 @@ pub async fn intake(
         };
         sqlx::query(
             "INSERT INTO isahl.zc_id_operation_rr_event (id, ref_left, ref_right, created_by_id)
-             VALUES (isahl.gen_next_uid(267), $1, $2, $3)",
+             VALUES (isahl.gen_next_uid(329), $1, $2, $3)",
         )
         .bind(ctx_oper)
         .bind(event_id)
@@ -309,7 +321,7 @@ pub async fn intake(
     // 实例↔事件关联（fk_approve 列已物理移除）→ operation_rr_event 桥
     sqlx::query(
         "INSERT INTO isahl.zc_id_operation_rr_event (id, ref_left, ref_right, created_by_id)
-         VALUES (isahl.gen_next_uid(267), $1, $2, $3)",
+         VALUES (isahl.gen_next_uid(329), $1, $2, $3)",
     )
     .bind(instance_id)
     .bind(event_id)

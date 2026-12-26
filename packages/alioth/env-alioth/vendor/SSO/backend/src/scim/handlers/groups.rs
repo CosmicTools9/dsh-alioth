@@ -9,6 +9,28 @@ use crate::scim::models::*;
 
 // ── Group CRUD（映射到 ngac_user_attribute / ngac_user_rr_attribute） ──────────
 
+/// 组内成员指派 upsert（软删行复活）——create_group / replace_group / patch_group 共用
+/// 同一写入语义：有效成员重复写入跳过更新（不改语义、不做无谓写入），软删成员
+/// 重新加入时恢复同一行（`deleted_at = NULL`）。
+pub(super) async fn upsert_group_member(
+    tx: &mut sqlx::PgConnection,
+    fk_user: i64,
+    fk_user_attribute: i64,
+) -> sqlx::Result<()> {
+    sqlx::query(
+        "INSERT INTO isahl_auth.ngac_user_rr_attribute (fk_user, fk_user_attribute, created_at, updated_at) \
+         VALUES ($1, $2, NOW(), NOW()) \
+         ON CONFLICT (fk_user, fk_user_attribute) \
+         DO UPDATE SET deleted_at = NULL, updated_at = NOW() \
+         WHERE ngac_user_rr_attribute.deleted_at IS NOT NULL",
+    )
+    .bind(fk_user)
+    .bind(fk_user_attribute)
+    .execute(&mut *tx)
+    .await?;
+    Ok(())
+}
+
 /// GET /scim/v2/Groups —— list。
 pub async fn list_groups(req: HttpRequest, pool: web::Data<PgPool>) -> HttpResponse {
     if let Err(resp) = require_scim_token(&req) {
@@ -115,15 +137,7 @@ pub async fn create_group(
 
     for m in body.members.iter().flatten() {
         if let Some(uid) = m.value.as_ref().and_then(|v| v.parse::<i64>().ok()) {
-            let _ = sqlx::query(
-                "INSERT INTO isahl_auth.ngac_user_rr_attribute (fk_user, fk_user_attribute, created_at, updated_at) \
-                 VALUES ($1, $2, NOW(), NOW()) \
-                 ON CONFLICT (fk_user, fk_user_attribute) DO NOTHING",
-            )
-            .bind(uid)
-            .bind(attr_id)
-            .execute(&mut *tx)
-            .await;
+            let _ = upsert_group_member(&mut tx, uid, attr_id).await;
         }
     }
 
@@ -204,9 +218,12 @@ pub async fn replace_group(
     .execute(&mut *tx)
     .await;
 
-    // 全量替换 members：先删除现有，再插入请求中的。
+    // 全量替换 members：先软删全部现有成员，再 upsert 请求中的成员——保留成员经
+    // `DO UPDATE SET deleted_at = NULL` 恢复有效，未请求成员保持软删，曾软删成员重新加入亦恢复。
     let _ = sqlx::query(
-        "UPDATE isahl_auth.ngac_user_rr_attribute SET deleted_at = NOW() WHERE fk_user_attribute = $1 AND deleted_at IS NULL",
+        "UPDATE isahl_auth.ngac_user_rr_attribute \
+         SET deleted_at = NOW(), updated_at = NOW() \
+         WHERE fk_user_attribute = $1 AND deleted_at IS NULL",
     )
     .bind(id)
     .execute(&mut *tx)
@@ -214,14 +231,7 @@ pub async fn replace_group(
 
     for m in body.members.iter().flatten() {
         if let Some(uid) = m.value.as_ref().and_then(|v| v.parse::<i64>().ok()) {
-            let _ = sqlx::query(
-                "INSERT INTO isahl_auth.ngac_user_rr_attribute (fk_user, fk_user_attribute, created_at, updated_at) \
-                 VALUES ($1, $2, NOW(), NOW()) ON CONFLICT (fk_user, fk_user_attribute) DO NOTHING",
-            )
-            .bind(uid)
-            .bind(id)
-            .execute(&mut *tx)
-            .await;
+            let _ = upsert_group_member(&mut tx, uid, id).await;
         }
     }
 
@@ -430,16 +440,7 @@ pub async fn patch_group(
         match (p.op.as_str(), &p.members) {
             ("add", Some(ids)) => {
                 for uid in ids {
-                    let _ = sqlx::query(
-                        "INSERT INTO isahl_auth.ngac_user_rr_attribute (fk_user, fk_user_attribute, created_at, updated_at) \
-                         VALUES ($1, $2, NOW(), NOW()) \
-                         ON CONFLICT (fk_user, fk_user_attribute) \
-                         DO UPDATE SET deleted_at = NULL, updated_at = NOW()",
-                    )
-                    .bind(uid)
-                    .bind(id)
-                    .execute(&mut *tx)
-                    .await;
+                    let _ = upsert_group_member(&mut tx, *uid, id).await;
                 }
             }
             ("remove", Some(ids)) => {
@@ -470,16 +471,7 @@ pub async fn patch_group(
                 .execute(&mut *tx)
                 .await;
                 for uid in ids {
-                    let _ = sqlx::query(
-                        "INSERT INTO isahl_auth.ngac_user_rr_attribute (fk_user, fk_user_attribute, created_at, updated_at) \
-                         VALUES ($1, $2, NOW(), NOW()) \
-                         ON CONFLICT (fk_user, fk_user_attribute) \
-                         DO UPDATE SET deleted_at = NULL, updated_at = NOW()",
-                    )
-                    .bind(uid)
-                    .bind(id)
-                    .execute(&mut *tx)
-                    .await;
+                    let _ = upsert_group_member(&mut tx, *uid, id).await;
                 }
             }
             _ => {

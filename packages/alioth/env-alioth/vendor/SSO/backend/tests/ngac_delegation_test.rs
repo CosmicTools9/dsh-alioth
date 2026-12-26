@@ -223,17 +223,13 @@ async fn purge_fixture(pool: &PgPool, suffix: &str) {
            (SELECT id FROM isahl_auth.auth_users WHERE username = ANY($1))",
     ];
     for sql in STEPS {
-        let _ = sqlx::query(sql)
-            .bind(&usernames)
-            .bind(&ua_name)
-            .bind(&rt)
-            .execute(pool)
-            .await;
+        let _ = ::common::testing::cleanup_exec!(pool, sql, &usernames, &ua_name, &rt);
     }
-    let _ = sqlx::query("DELETE FROM isahl_auth.auth_users WHERE username = ANY($1)")
-        .bind(&usernames)
-        .execute(pool)
-        .await;
+    let _ = ::common::testing::cleanup_exec!(
+        pool,
+        "DELETE FROM isahl_auth.auth_users WHERE username = ANY($1)",
+        &usernames
+    );
 }
 
 async fn cleanup(pool: &PgPool, f: &Fixture) {

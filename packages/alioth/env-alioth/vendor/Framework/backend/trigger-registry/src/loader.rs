@@ -8,8 +8,9 @@ use crate::{
     template::{ConfigTriggerTemplate, TriggerHandle, TriggerMetadata, TriggerTemplate},
     Trigger,
 };
+use common::sql_dispatch::{fragment_join, DynamicSql, Ident, SqlPart};
 use serde_json::Value;
-use sqlx::{AssertSqlSafe, PgPool, Row};
+use sqlx::{PgPool, Row};
 use std::collections::HashMap;
 use std::sync::Arc;
 
@@ -203,13 +204,27 @@ impl RegistryLoader {
     ) -> Result<Vec<Arc<dyn Trigger>>, LoaderError> {
         let table = table.unwrap_or("isahl_meta.meta_plugins");
 
-        let sql = format!(
+        // `table` 可含 schema 前缀（`schema.table`）⇒ 逐段经 `Ident` 校验并渲染
+        let table_ref = match table.split_once('.') {
+            Some((schema, name)) => {
+                let schema = Ident::parse(schema).map_err(|e| LoaderError::Db(e.to_string()))?;
+                let name = Ident::parse(name).map_err(|e| LoaderError::Db(e.to_string()))?;
+                fragment_join("{}", ".", &[schema, name])
+                    .map_err(|e| LoaderError::Db(e.to_string()))?
+            }
+            None => {
+                let name = Ident::parse(table).map_err(|e| LoaderError::Db(e.to_string()))?;
+                fragment_join("{}", ".", &[name]).map_err(|e| LoaderError::Db(e.to_string()))?
+            }
+        };
+        let sql = DynamicSql::build(
             r#"SELECT name, applies_to, operations, timing, config
                FROM {}
                WHERE active = TRUE AND deleted_at IS NULL"#,
-            table
-        );
-        let rows = sqlx::query(AssertSqlSafe(&sql[..])).fetch_all(pool).await?;
+            &[SqlPart::Fragment(table_ref)],
+        )
+        .map_err(|e| LoaderError::Db(e.to_string()))?;
+        let rows = sqlx::query(sql.sql_safe()).fetch_all(pool).await?;
 
         let mut templates: Vec<Arc<dyn TriggerTemplate>> = Vec::new();
 

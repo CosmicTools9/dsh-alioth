@@ -396,7 +396,7 @@ pub async fn verify_identity(
             .flatten();
             let sla_duration_id: Option<i64> = sqlx::query_scalar(
                 r#"SELECT id FROM isahl."zc_id_scal-duration"
-                   WHERE o_number = '72h' AND deleted_at IS NULL LIMIT 1"#,
+                   WHERE code = 'SLA-REG-72H' AND deleted_at IS NULL LIMIT 1"#,
             )
             .fetch_optional(pool.get_ref())
             .await

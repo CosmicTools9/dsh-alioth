@@ -32,17 +32,17 @@ fn authed_req(username: &str) -> HttpRequest {
 }
 
 async fn cleanup(pool: &PgPool) {
-    sqlx::query(r#"DELETE FROM isahl."zc_id_prot-llm_config" WHERE code LIKE 'test:audit-%'"#)
-        .execute(pool)
-        .await
-        .ok();
-    sqlx::query(
+    ::common::testing::cleanup_exec!(
+        pool,
+        r#"DELETE FROM isahl."zc_id_prot-llm_config" WHERE code LIKE 'test:audit-%'"#
+    )
+    .ok();
+    ::common::testing::cleanup_exec!(
+        pool,
         r#"DELETE FROM isahl_audit.audit_events
            WHERE user_id = $1 AND operation LIKE 'system_config.%'"#,
+        TEST_USER_ID
     )
-    .bind(TEST_USER_ID)
-    .execute(pool)
-    .await
     .ok();
 }
 

@@ -4,7 +4,7 @@
  * 分层（每层唯一属主）：
  *   · **IO** = `baseline-store`（INV-1 写入归属 / INV-2 读侧归属过滤）——本模块不直接读写文件
  *   · **判定** = 本模块（`partition` 比较 / `rot` 死条目 / `exempts` 冻结豁免表）
- *   · **消费** = `gate-kit.ratchet`（薄 adapter，输出格式逐字不变）+ `check-all.sh`（经 `baseline-freeze` CLI）
+ *   · **消费** = `gate-kit.ratchet`（薄 adapter，输出格式逐字不变）+ `run-gates t1`（经 `baseline-freeze` CLI）
  *
  * 为何单源：迁移前 ≥25 份检查各自 `loadBaseline()`+`filter()`（行语法 ≈11 种）⇒「同一条规约的强制力度
  * 取决于读的是哪份检查」；`baseline-freeze` 又另持一份冻结豁免判定。本模块把两处judgment 收成一份。

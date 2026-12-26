@@ -9,7 +9,14 @@ license.workspace = true
 
 [dependencies]
 llm = { path = "../llm" }
-pdf-extract = { workspace = true }
+# PDF 文本层提取（单一实现 lopdf 0.46；`pdf-extract 0.12` 钉 lopdf 0.42 ⇒ 两代并存，2026-11-13 移除）
+lopdf = { workspace = true }
+zip = { workspace = true }
+quick-xml = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 thiserror = { workspace = true }
+
+# 继承平台根 [workspace.lints.cargo]（cargo 1.100 目录 manifest 裁决，见根 Cargo.toml）。
+[lints]
+workspace = true

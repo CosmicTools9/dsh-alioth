@@ -21,6 +21,15 @@ use sqlx::{PgPool, Row};
 pub async fn load_inheritance_graph_from_db(
     pool: &PgPool,
 ) -> Result<InheritanceGraph, sqlx::Error> {
+    // `isahl_meta` 在 namespace/未来库型中可能整体缺席：此时继承事实直读 pg_catalog。
+    let has_meta: bool =
+        sqlx::query_scalar("SELECT to_regclass('isahl_meta.meta_collections') IS NOT NULL")
+            .fetch_one(pool)
+            .await?;
+    if !has_meta {
+        return InheritanceGraph::from_pg_catalog(pool).await;
+    }
+
     let rows = sqlx::query("SELECT table_name, config FROM isahl_meta.meta_collections")
         .fetch_all(pool)
         .await?;

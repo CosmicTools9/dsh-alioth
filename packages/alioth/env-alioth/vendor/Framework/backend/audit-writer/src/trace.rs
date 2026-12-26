@@ -51,8 +51,8 @@ pub async fn trace_forward(
             chrono::DateTime<chrono::Utc>,
         ),
     >(
-        r#"SELECT id, 'bom-outbound', code, notice, created_at
-           FROM "isahl"."zc_id_bom-outbound"
+        r#"SELECT id, 'task-outbound', code, notice, created_at
+           FROM "isahl"."zc_id_task-outbound"
            WHERE tk_batch_no = $1 AND deleted_at IS NULL
            UNION ALL
            SELECT d.id, 'deta-trade_order', d.code, d.notice, d.created_at

@@ -1,7 +1,8 @@
-//! 门户路径访问权限检查（PEP → PDP）
+//! 门户路径访问权限检查（PDP 裁决面）
 //!
-//! 根据 GATEWAY_DESIGN_SPEC.md §3.3.7：
-//! 前端路由守卫作为 PEP，向 PDP 查询路径级访问权限。
+//! 根据 GATEWAY_DESIGN_SPEC.md §3.3.7（2026-11-10 收敛）：唯一授权面 = 服务端 PEP/PDP。
+//! 本端点只回答「该路径是否允许」；前端守卫不是授权面，仅按本结论裁导航，PDP 不可达时
+//! 前端回退放行且该回退已可观测（`Gateway/frontend/src/lib/check-access.ts`）。
 //!
 //! POST /auth/check-access
 //! { "path": "/apps/wz-external/home" }

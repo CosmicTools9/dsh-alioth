@@ -109,7 +109,7 @@ impl AliothRepository<VersionRecord, CreateVersionRequest, UpdateVersionRequest,
     ) -> Result<Option<VersionRecord>, ApiError> {
         let p = self.generic.pool();
         // PATCH 语义：None = 不变。静态 SQL（COALESCE 哨兵），避动态 SET 子句拼接
-        // （门禁 dynamic-table-name；先例 customer_repository.rs:75 等）。
+        // （静态分发判据；先例 customer_repository.rs:75 等）。
         // 全 None ⇒ 不改动，直接返回当前行。
         if req.notice.is_none()
             && req.code.is_none()

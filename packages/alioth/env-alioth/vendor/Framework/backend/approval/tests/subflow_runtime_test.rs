@@ -191,7 +191,7 @@ fn parent_graph(target: &str, wait: bool) -> Value {
 async fn subflow_without_wait_continues_parent_immediately() {
     let pool = connect_test_db().await;
     setup_test_schema(&pool).await.unwrap();
-    grant_user_access(&pool, USER_ID, "approval-instances", &["approve"])
+    grant_user_access(&pool, USER_ID, "approval_instances", &["approve"])
         .await
         .unwrap();
     let bus: Arc<dyn DomainEventBus> = Arc::new(InMemoryEventBus::new());
@@ -254,7 +254,7 @@ async fn subflow_without_wait_continues_parent_immediately() {
 async fn subflow_missing_target_degrades_to_gate_only() {
     let pool = connect_test_db().await;
     setup_test_schema(&pool).await.unwrap();
-    grant_user_access(&pool, USER_ID, "approval-instances", &["approve"])
+    grant_user_access(&pool, USER_ID, "approval_instances", &["approve"])
         .await
         .unwrap();
     let bus: Arc<dyn DomainEventBus> = Arc::new(InMemoryEventBus::new());
@@ -337,7 +337,7 @@ async fn subflow_missing_target_degrades_to_gate_only() {
 async fn subflow_wait_holds_parent_while_child_runs() {
     let pool = connect_test_db().await;
     setup_test_schema(&pool).await.unwrap();
-    grant_user_access(&pool, USER_ID, "approval-instances", &["approve"])
+    grant_user_access(&pool, USER_ID, "approval_instances", &["approve"])
         .await
         .unwrap();
     let bus: Arc<dyn DomainEventBus> = Arc::new(InMemoryEventBus::new());

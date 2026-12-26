@@ -26,6 +26,8 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
+use common::sql_dispatch::{DynamicSql, Ident, SqlPart};
+use common::sql_vars::scan_vars;
 use sqlx::{AssertSqlSafe, PgPool};
 
 /// 启动种子自检统计
@@ -155,16 +157,21 @@ async fn replay_model_seeds(pool: &PgPool, dir: &PathBuf, stats: &mut StartupSee
             Some(keys) => {
                 let mut created = 0usize;
                 for table in keys.keys() {
-                    let sql = format!(
-                        "CREATE UNIQUE INDEX IF NOT EXISTS \"uq_seed_id_{}\" ON ONLY isahl.\"{}\" (id)",
-                        quote_ident(table),
-                        quote_ident(table)
-                    );
-                    if sqlx::query(AssertSqlSafe(sql.as_str()))
-                        .execute(pool)
-                        .await
-                        .is_ok()
-                    {
+                    // 索引名 = 引号内的 `uq_seed_id_<table>`（整体为单个受转义标识符）；
+                    // 非法标识符/装配失败 ⇒ 跳过该表（与本块「失败已忽略」口径一致）
+                    let index_name = format!("uq_seed_id_{table}");
+                    let (Ok(index_ident), Ok(table_ident)) =
+                        (Ident::parse(&index_name), Ident::parse(table))
+                    else {
+                        continue;
+                    };
+                    let Ok(sql) = DynamicSql::build(
+                        "CREATE UNIQUE INDEX IF NOT EXISTS {} ON ONLY isahl.{} (id)",
+                        &[SqlPart::Ident(index_ident), SqlPart::Ident(table_ident)],
+                    ) else {
+                        continue;
+                    };
+                    if sqlx::query(sql.sql_safe()).execute(pool).await.is_ok() {
                         created += 1;
                     }
                 }
@@ -304,16 +311,70 @@ async fn replay_ns_seeds(pool: &PgPool, dir: &Path, stats: &mut StartupSeedStats
         .collect();
     suite.sort_by_key(|f| f.order);
 
+    // 仲裁索引前置（change fix-seed-bridge-ref-churn-accumulation）：ns 种子若以
+    // `ON CONFLICT (id)` 槽位化 upsert 形态写「无 PK/唯一索引」的桥表（模型种子写入面之外、
+    // align 仲裁索引覆盖不到），缺仲裁器时 ON CONFLICT 直接报错 ⇒ 整文件跳过。
+    // 逐 manifest 目标表建 `uq_seed_id_*`（与 replay_model_seeds 的 meta.json 块同构；
+    // 失败仅告警不阻断——与「单文件失败 WARN」姿态一致）。重建后索引随表消失，本步每启动重建。
+    for file in &suite {
+        for table in file.tables.keys() {
+            let bare = table.split_once('.').map(|(_, n)| n).unwrap_or(table);
+            let index_name = format!("uq_seed_id_{bare}");
+            let (Ok(index_ident), Ok(table_ident)) =
+                (Ident::parse(&index_name), Ident::parse(bare))
+            else {
+                continue;
+            };
+            // 种子清单可能包含当前 ns 库不存在的模型/NGAC 扩展表；目标表不存在时
+            // 建索引必然失败，且没有表也不需要仲裁器。静默跳过，避免每次启动刷 WARN。
+            match sqlx::query_scalar::<_, bool>(
+                "SELECT to_regclass('isahl.' || quote_ident($1)) IS NOT NULL",
+            )
+            .bind(bare)
+            .fetch_one(pool)
+            .await
+            {
+                Ok(true) => {}
+                Ok(false) => continue,
+                Err(e) => {
+                    common::telemetry::warn!(
+                        "ns 种子仲裁索引目标表探测失败（跳过，不阻断）: {} — {}",
+                        index_name,
+                        e
+                    );
+                    continue;
+                }
+            }
+            let Ok(sql) = DynamicSql::build(
+                "CREATE UNIQUE INDEX IF NOT EXISTS {} ON ONLY isahl.{} (id)",
+                &[SqlPart::Ident(index_ident), SqlPart::Ident(table_ident)],
+            ) else {
+                continue;
+            };
+            if let Err(e) = sqlx::query(sql.sql_safe()).execute(pool).await {
+                common::telemetry::warn!(
+                    "ns 种子仲裁索引建立失败（跳过，不阻断）: {} — {}",
+                    index_name,
+                    e
+                );
+            }
+        }
+    }
+
     for file in suite {
         let path = dir.join(&file.file);
-        // psql 变量注入检测（:'name' 语法）：依赖 psql -v 注入（如 AVIC
-        // seed-avic-owner.sql 的 :'isahl_id'），进程内 raw_sql 无法提供变量，
-        // 归脚本链（seed-{ns}-all.sh / start.sh）执行。
+        // 客户端变量占位检测（`:'name'` / `:name` 两形态；单源 = `common::sql_vars::scan_vars`）：
+        // 依赖变量注入的种子（如 AVIC seed-avic-owner.sql 的 :'isahl_id'）进程内 raw_sql
+        // 无法提供变量 ⇒ 归脚本链（seed-{ns}-all.sh / start.sh）执行。
+        // MUST NOT 用朴素子串匹配：含 `'app:' ||` 字面量的文件（seed-{ns}-app-visibility.sql 族）
+        // 会被误判 ⇒ 每次启动被跳过 ⇒ 自愈链断裂。
         if let Ok(content) = std::fs::read_to_string(&path) {
-            if content.contains(":'") {
+            let vars = scan_vars(&content);
+            if !vars.is_empty() {
                 common::telemetry::warn!(
-                    "namespace 种子跳过：{}（含 psql 变量注入 :'var'，归脚本链执行）",
-                    file.file
+                    "namespace 种子跳过：{}（含客户端变量占位 {}，归脚本链执行）",
+                    file.file,
+                    vars.join(", ")
                 );
                 stats.ns_skipped += 1;
                 continue;
@@ -415,11 +476,6 @@ async fn missing_table(pool: &PgPool, tables: &HashMap<String, u64>) -> Option<S
         }
     }
     None
-}
-
-/// 标识符加双引号（表名含连字符；内嵌引号翻倍转义）。
-fn quote_ident(s: &str) -> String {
-    s.replace('"', "\"\"")
 }
 
 /// 声明文件清单文件名（种子目录内；唯一事实源 = `Framework/seed/seed-declaration-files.json`）。

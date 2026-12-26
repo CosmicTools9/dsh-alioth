@@ -1,6 +1,6 @@
 //! 围栏删除的引用清除（逻辑触发器）集成测试。
 //!
-//! 契约：`FenceRepository::delete` MUST 在同一事务内把引用被删围栏的地点 `qk_fence` 置空
+//! 契约：`FenceRepository::delete` MUST 在同一事务内把引用被删围栏的地点 `qk_geofence` 置空
 //! （经继承根 `zc_id_place` 覆盖全部地点叶表），并 MUST 只影响指向该围栏的地点。
 //!
 //! 背景：原 DB 触发器 `trg_clear_place_fence_ref` 挂在非叶表 `zc_id_geom-circle`，
@@ -9,6 +9,7 @@
 //!
 //! 依赖：test 库存在 isahl 几何叶表 / `zc_id_stor-plc-division` / 坐标三元组绑定。
 
+use common::sql_dispatch::{DynamicSql, SqlPart, StaticSql};
 use common::testing::connect_test_db;
 use crud::repository::AliothRepository;
 use identity_org::repository::FenceRepository;
@@ -40,7 +41,7 @@ const LEAVES: &[(&str, &str)] = &[
 ];
 
 /// 建一条围栏叶表行，返回 id。
-async fn insert_fence(pool: &PgPool, leaf: &str, geom: &str, code: &str) -> i64 {
+async fn insert_fence(pool: &PgPool, leaf: &str, geom: &'static str, code: &str) -> i64 {
     // 三叶表静态 INSERT 头（表名/列名编译期固化；geom 为测试常量 SQL 片段）
     macro_rules! fence_insert_sql {
         ($leaf:literal, $col:literal) => {
@@ -55,13 +56,16 @@ async fn insert_fence(pool: &PgPool, leaf: &str, geom: &str, code: &str) -> i64 
             )
         };
     }
-    let sql = match leaf {
-        "zc_id_geog-circle" => format!(fence_insert_sql!("zc_id_geog-circle", "circle"), geom),
-        "zc_id_geog-area" => format!(fence_insert_sql!("zc_id_geog-area", "box"), geom),
-        "zc_id_geog-polygon" => format!(fence_insert_sql!("zc_id_geog-polygon", "polygon"), geom),
+    let template = match leaf {
+        "zc_id_geog-circle" => fence_insert_sql!("zc_id_geog-circle", "circle"),
+        "zc_id_geog-area" => fence_insert_sql!("zc_id_geog-area", "box"),
+        "zc_id_geog-polygon" => fence_insert_sql!("zc_id_geog-polygon", "polygon"),
         other => panic!("未知围栏叶表: {other}"),
     };
-    sqlx::query_scalar(sqlx::AssertSqlSafe(sql.as_str()))
+    // geom = 测试常量几何表达式（`&'static str`）；模板 `{}` 由设施经 StaticSql 槽位填充
+    let sql = DynamicSql::build(template, &[SqlPart::Static(StaticSql::new(geom))])
+        .expect("build fence insert sql");
+    sqlx::query_scalar(sql.sql_safe())
         .bind(code)
         .bind(format!("围栏删除测试 {code}"))
         .fetch_one(pool)
@@ -69,14 +73,14 @@ async fn insert_fence(pool: &PgPool, leaf: &str, geom: &str, code: &str) -> i64 
         .expect("insert fence")
 }
 
-/// 建一个绑定了 `qk_fence` 的地点（叶表 zc_id_stor-plc-division），返回 id。
+/// 建一个绑定了 `qk_geofence` 的地点（叶表 zc_id_stor-plc-division），返回 id。
 async fn insert_place(pool: &PgPool, fence_id: i64, code: &str) -> i64 {
     let (dk_scene, dk_factor, dk_function) = ontology_binding::resolve(pool, ("TX", "FJA", "↓_GG"))
         .await
         .expect("resolve place coords");
     sqlx::query_scalar(
         r#"INSERT INTO isahl."zc_id_stor-plc-division"
-           (code, notice, created_by_id, dk_scene, dk_factor, dk_function, qk_fence)
+           (code, notice, created_by_id, dk_scene, dk_factor, dk_function, qk_geofence)
            VALUES ($1, $2, 1, $3, $4, $5, $6) RETURNING id"#,
     )
     .bind(code)
@@ -91,11 +95,11 @@ async fn insert_place(pool: &PgPool, fence_id: i64, code: &str) -> i64 {
 }
 
 async fn place_fence(pool: &PgPool, place_id: i64) -> Option<i64> {
-    sqlx::query_scalar(r#"SELECT qk_fence FROM isahl."zc_id_place" WHERE id = $1"#)
+    sqlx::query_scalar(r#"SELECT qk_geofence FROM isahl."zc_id_stor-plc-division" WHERE id = $1"#)
         .bind(place_id)
         .fetch_one(pool)
         .await
-        .expect("read place qk_fence")
+        .expect("read place qk_geofence")
 }
 
 #[tokio::test]
@@ -136,7 +140,7 @@ async fn fence_delete_clears_place_ref() {
         assert_eq!(
             place_fence(&pool, bound).await,
             None,
-            "{leaf}: 围栏删除后地点 qk_fence 未清除（悬空引用）"
+            "{leaf}: 围栏删除后地点 qk_geofence 未清除（悬空引用）"
         );
         assert_eq!(
             place_fence(&pool, keeper).await,

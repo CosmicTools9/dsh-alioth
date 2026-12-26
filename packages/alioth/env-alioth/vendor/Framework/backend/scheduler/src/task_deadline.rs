@@ -200,15 +200,13 @@ impl TaskDeadlineHandler {
         .map(|r| r.rows_affected())
         .unwrap_or(0);
         if updated == 0 {
-            let _ = sqlx::query(
-                r#"INSERT INTO isahl."zc_id_lifecycle_r_primary-status"
-                   (id, ref_left, ref_right, created_by_id)
-                   VALUES (isahl.gen_next_uid(260), $1, $2, $3)"#,
+            // restore-aware：软删行占位时复活而非裸 INSERT（撞 ref_left 唯一键）
+            let _ = crud::audit_outbox::upsert_primary_status_raw(
+                &self.pool,
+                task_id,
+                overdue_id,
+                Some(common::SYSTEM_USER_ID),
             )
-            .bind(task_id)
-            .bind(overdue_id)
-            .bind(common::SYSTEM_USER_ID)
-            .execute(&self.pool)
             .await;
         }
         common::telemetry::info!("[task-deadline] 任务 {} 到期迁移 TASK-OVERDUE", task_id);

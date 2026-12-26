@@ -25,8 +25,16 @@ pub async fn find_first_approve_node_tx(
         .ok_or_else(|| ApiError::Internal(format!("{flow_code} 流程未种子（seed 缺失）")))?;
 
     let start_id: Option<i64> = sqlx::query_scalar(
-        r#"SELECT ref_right FROM "isahl"."zc_id_process_rr_operation"
-           WHERE ref_left = $1 AND deleted_at IS NULL ORDER BY id LIMIT 1"#,
+        // 只认指向**存活 operation 行**的桥：模型重建/重复种子会留下指向已删 operation 的
+        // 孤儿桥（2026-11-25 WZ 实测 FLOW-CONTRACT 4 条），按 id 取首条会选到孤儿并误报
+        // 「无审批节点」。
+        r#"SELECT rro.ref_right
+             FROM "isahl"."zc_id_process_rr_operation" rro
+             JOIN "isahl"."zc_id_operation" o
+               ON o.id = rro.ref_right AND o.deleted_at IS NULL
+            WHERE rro.ref_left = $1 AND rro.deleted_at IS NULL
+            -- 必须显式选 NODE-START：桥行 id 顺序不保证 start 排首（WZ 实测 END 桥更小）
+            ORDER BY (o.code = 'NODE-START') DESC, rro.id LIMIT 1"#,
     )
     .bind(flow_id)
     .fetch_optional(&mut **tx)
@@ -52,8 +60,12 @@ pub async fn find_first_approve_node_tx(
             return Ok(cur);
         }
         let next: Option<serde_json::Value> = sqlx::query_scalar(
-            r#"SELECT "next-ops" FROM "isahl"."zc_id_process_rr_operation"
-               WHERE ref_left = $1 AND ref_right = $2 AND deleted_at IS NULL LIMIT 1"#,
+            r#"SELECT rro."next-ops"
+                 FROM "isahl"."zc_id_process_rr_operation" rro
+                 JOIN "isahl"."zc_id_operation" o
+                   ON o.id = rro.ref_right AND o.deleted_at IS NULL
+                WHERE rro.ref_left = $1 AND rro.ref_right = $2 AND rro.deleted_at IS NULL
+                LIMIT 1"#,
         )
         .bind(flow_id)
         .bind(cur)

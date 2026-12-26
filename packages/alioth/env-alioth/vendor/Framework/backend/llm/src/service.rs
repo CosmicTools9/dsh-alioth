@@ -2,9 +2,10 @@
 //!
 //! Internally it holds a `Box<dyn LlmBackend>` selected by `LlmProvider` and
 //! applies per-request timeouts and parameter overrides.
+// Specs: openspec/specs/llm-provider-code-resolution/spec.md, openspec/specs/llm-capability-routing/spec.md, openspec/specs/llm-model-tier-routing/spec.md
 use super::backends::{
-    build_backend, BackendError, CompletionRequest, CompletionResponse, LlmBackend,
-    StreamToolCallOutcome,
+    build_backend, BackendError, ChatMessage, CompletionRequest, CompletionResponse, ImageContent,
+    LlmBackend, StreamToolCallOutcome, WebTools,
 };
 use super::types::{
     GenerationParams, LlmProvider, LlmResponse, LlmServiceConfig, ModelRole, ToolCall,
@@ -17,6 +18,41 @@ use std::time::Duration;
 /// Backends produce `BackendError`; we expose it as `LlmError` so the
 /// rest of the codebase doesn't have to import the backend module.
 pub type LlmError = BackendError;
+
+/// 富请求：完整控制服务端 web 工具、富历史（CoT/工具/服务端工具回传）、标题与图像。
+///
+/// 与既有 `generate_*` 便捷方法互补：便捷方法只表达「文本输入 → 文本输出」，
+/// 而 web tools（`deepseek_web_search`/`deepseek_read_url`）、`title`、多轮 CoT 回传
+/// 需要结构化请求/响应。`web_tools` 与 `tools` **互斥**（上游对同请求同声明返回 400）。
+#[derive(Debug, Clone, Default)]
+pub struct RichRequest {
+    pub system: Option<String>,
+    /// 富历史（含 `reasoning_content` / 工具调用 / `server_tool_calls`）；空 = 单轮
+    pub history: Vec<ChatMessage>,
+    pub prompt: String,
+    /// 客户端函数工具；`web_tools` 非空时 MUST 为空
+    pub tools: Vec<ToolDefinition>,
+    pub web_tools: WebTools,
+    pub title: bool,
+    pub temperature: Option<f64>,
+    pub max_tokens: Option<u64>,
+    pub reasoning_effort: Option<String>,
+    /// 思考模式控制（`enabled|disabled`）；None = 走配置默认。
+    pub thinking: Option<String>,
+    pub response_format: Option<String>,
+    /// Responses `text.format`（json_schema 等）；与 `response_format` 互斥，非空时优先。
+    pub response_schema: Option<serde_json::Value>,
+    /// 终端用户标识（内容安全归因 / KV 缓存隔离）
+    pub user_tag: Option<String>,
+    /// `latest_reminder` 消息内容（`<date>,<weekday>,<location>,<platform>,<language>`）
+    pub reminder: Option<String>,
+    /// 工具严格模式（Chat beta：`tools[].strict`）
+    pub strict_tools: bool,
+    /// Chat Prefix Completion（beta：最后一条 assistant 消息作为前缀）
+    pub prefix_completion: bool,
+    pub model_override: Option<String>,
+    pub images: Vec<ImageContent>,
+}
 
 pub struct LlmService {
     backend: Box<dyn LlmBackend>,
@@ -38,8 +74,10 @@ impl LlmService {
             config.model.clone(),
             config.flash_model.clone(),
             config.timeout_seconds,
+            config.protocol,
+            config.provider_params.clone(),
         )?;
-        let vision_backend = Self::build_vision_backend(config.timeout_seconds);
+        let vision_backend = Self::build_vision_backend(&config);
         Ok(Self {
             backend,
             config,
@@ -66,31 +104,55 @@ impl LlmService {
     }
 
     /// 独立视觉后端：LLM_VISION_PROVIDER / LLM_VISION_API_KEY / LLM_VISION_BASE_URL /
-    /// LLM_MODEL_VISION（缺省跟随主 provider / 主 key / provider 默认地址 / flash 档）。
-    /// API key 全缺时返回 None（inspect_image 回退主 backend）。
-    fn build_vision_backend(timeout_seconds: u64) -> Option<Box<dyn LlmBackend>> {
-        let provider = std::env::var("LLM_VISION_PROVIDER")
-            .ok()
-            .and_then(|s| s.parse().ok())
-            .unwrap_or_else(LlmProvider::from_env);
+    /// LLM_MODEL_VISION（缺省跟随主配置 provider / key / base_url / flash 档）。
+    ///
+    /// 关键点：DB 装配（`llm::assist::build_llm_service`）只把 DeepSeek 配置交给
+    /// `LlmServiceConfig`，进程 env 可能完全没有 `LLM_*`。此时此前实现退回 env ⇒ vision
+    /// backend 为 None 或打到错误 provider；现在缺省继承主配置，DeepSeek 主配置自然得到
+    /// `deepseek-flash` + DeepSeek base_url + 同一 API key。
+    fn build_vision_backend(config: &LlmServiceConfig) -> Option<Box<dyn LlmBackend>> {
+        // 与 from_env 同口径：已设置但未登记 MUST 可见（warn），MUST NOT 静默用 DeepSeek 形状
+        // 打视觉 base_url。
+        let provider: LlmProvider = match std::env::var("LLM_VISION_PROVIDER") {
+            Ok(raw) if !raw.trim().is_empty() => match raw.parse() {
+                Ok(provider) => provider,
+                Err(_) => {
+                    log::warn!(
+                        "LLM_VISION_PROVIDER='{raw}' 未登记——回退主 provider（{}）",
+                        config.provider.as_str()
+                    );
+                    config.provider.clone()
+                }
+            },
+            _ => config.provider.clone(),
+        };
         let api_key = std::env::var("LLM_VISION_API_KEY")
             .ok()
             .filter(|k| !k.is_empty())
-            .or_else(|| std::env::var("LLM_API_KEY").ok().filter(|k| !k.is_empty()))?;
+            .or_else(|| Some(config.api_key.clone()).filter(|k| !k.is_empty()))?;
+        // 视觉 provider 与主 provider 相同时沿用主 base_url（OpenAI 兼容网关/私有部署的
+        // base_url 不能丢）；切换 provider 时用该 provider 的默认地址。
         let base_url = std::env::var("LLM_VISION_BASE_URL")
             .ok()
+            .or_else(|| {
+                (provider == config.provider)
+                    .then(|| config.base_url.clone())
+                    .flatten()
+            })
             .or_else(|| Some(provider.default_base_url().to_string()));
         let model = std::env::var("LLM_MODEL_VISION")
             .ok()
             .filter(|m| !m.is_empty())
-            .unwrap_or_else(|| provider.default_flash_model().to_string());
+            .unwrap_or_else(|| config.flash_model.clone());
         match build_backend(
             provider,
             api_key,
             base_url,
             model.clone(),
             model,
-            timeout_seconds,
+            config.timeout_seconds,
+            crate::types::LlmProtocol::ChatCompletions,
+            serde_json::Value::Null,
         ) {
             Ok(b) => Some(b),
             Err(e) => {
@@ -457,6 +519,163 @@ impl LlmService {
         (stream, outcome_slot)
     }
 
+    /// `generate_stream_with_tools` 的历史消息变体（add-chat-reasoning-stream）：
+    /// 多轮历史 + 空工具数组时请求体与 `generate_stream_detailed_with_history_meta`
+    /// 等价，但 outcome 槽位携带完整 [`StreamToolCallOutcome`]（含 `reasoning_content`）。
+    /// 供需要展示 CoT 的消费方（AppAgent harness）在不改 backend trait 的前提下取思考内容。
+    #[allow(clippy::too_many_arguments)]
+    #[allow(clippy::type_complexity)]
+    pub fn generate_stream_with_tools_history<'a>(
+        &'a self,
+        system: Option<&str>,
+        history: &[(String, String)],
+        prompt: &str,
+        tools: &[ToolDefinition],
+        temperature: Option<f64>,
+        max_tokens: Option<u64>,
+        reasoning_effort: Option<&str>,
+        response_format: Option<&str>,
+        model_override: Option<&str>,
+    ) -> (
+        futures_util::stream::BoxStream<'a, Result<String, LlmError>>,
+        std::sync::Arc<std::sync::Mutex<Option<StreamToolCallOutcome>>>,
+    ) {
+        let mut req = match self.build_request(
+            system,
+            prompt,
+            tools,
+            temperature,
+            max_tokens,
+            reasoning_effort,
+            response_format,
+            model_override,
+        ) {
+            Ok(r) => r,
+            Err(e) => {
+                return (
+                    futures_util::stream::once(async move { Err(e) }).boxed(),
+                    std::sync::Arc::new(std::sync::Mutex::new(None)),
+                );
+            }
+        };
+        req.history = history.to_vec();
+        let timeout = self.config.timeout_seconds;
+        let backend = &self.backend;
+        let (inner, outcome_slot) = backend.complete_stream_tools_meta(req);
+        let stream =
+            futures_util::stream::unfold((inner, timeout), |(mut inner, timeout)| async move {
+                match tokio::time::timeout(std::time::Duration::from_secs(timeout), inner.next())
+                    .await
+                {
+                    Ok(Some(item)) => Some((item, (inner, timeout))),
+                    Ok(None) => None,
+                    Err(_) => Some((
+                        Err(LlmError::Timeout(timeout)),
+                        (futures_util::stream::empty().boxed(), timeout),
+                    )),
+                }
+            })
+            .boxed();
+        (stream, outcome_slot)
+    }
+
+    /// 富生成（非流式）：返回完整响应元数据（CoT / 服务端工具调用 / 引用 / 标题）。
+    pub async fn complete_rich(&self, r: RichRequest) -> Result<CompletionResponse, LlmError> {
+        let req = self.build_rich_request(r)?;
+        self.complete_with_timeout(req).await
+    }
+
+    /// 富生成（流式）：文本增量流 + 完整 outcome 槽位（流消费完读槽位）。
+    #[allow(clippy::type_complexity)]
+    pub fn complete_rich_stream<'a>(
+        &'a self,
+        r: RichRequest,
+    ) -> (
+        futures_util::stream::BoxStream<'a, Result<String, LlmError>>,
+        std::sync::Arc<std::sync::Mutex<Option<StreamToolCallOutcome>>>,
+    ) {
+        let req = match self.build_rich_request(r) {
+            Ok(req) => req,
+            Err(e) => {
+                return (
+                    futures_util::stream::once(async move { Err(e) }).boxed(),
+                    std::sync::Arc::new(std::sync::Mutex::new(None)),
+                )
+            }
+        };
+        let timeout = self.config.timeout_seconds;
+        let backend = &self.backend;
+        let (inner, slot) = backend.complete_stream_tools_meta(req);
+        let stream =
+            futures_util::stream::unfold((inner, timeout), |(mut inner, timeout)| async move {
+                match tokio::time::timeout(std::time::Duration::from_secs(timeout), inner.next())
+                    .await
+                {
+                    Ok(Some(item)) => Some((item, (inner, timeout))),
+                    Ok(None) => None,
+                    Err(_) => Some((
+                        Err(LlmError::Timeout(timeout)),
+                        (futures_util::stream::empty().boxed(), timeout),
+                    )),
+                }
+            })
+            .boxed();
+        (stream, slot)
+    }
+
+    /// 传输协议（DeepSeek 三形态；其它 provider 恒 Chat Completions）。
+    pub fn protocol(&self) -> super::types::LlmProtocol {
+        self.config.protocol
+    }
+
+    fn build_rich_request(&self, r: RichRequest) -> Result<CompletionRequest, LlmError> {
+        // 上游规则：服务端 web 工具与函数工具 MUST NOT 同请求（400）
+        if r.web_tools.any() && !r.tools.is_empty() {
+            return Err(BackendError::Config(
+                "web_tools 与函数工具互斥：DeepSeek 不允许同一请求同时声明 \
+                 deepseek_web_search/deepseek_read_url 与 function 工具"
+                    .into(),
+            ));
+        }
+        if r.web_tools.builtin_web_search {
+            if r.web_tools.any() {
+                return Err(BackendError::Config(
+                    "builtin web_search 与 deepseek_web_search/deepseek_read_url 互斥（上游 400）"
+                        .into(),
+                ));
+            }
+            if self.config.protocol != super::types::LlmProtocol::Responses {
+                return Err(BackendError::Config(
+                    "builtin web_search 仅 responses 协议支持（LLM_PROTOCOL=responses）".into(),
+                ));
+            }
+        }
+        let mut req = self.build_request_base(
+            r.system.as_deref(),
+            &r.prompt,
+            &r.tools,
+            r.temperature,
+            r.max_tokens,
+            r.reasoning_effort.as_deref(),
+            r.response_format.as_deref(),
+            r.model_override.as_deref(),
+            &self.config.generation_params,
+        )?;
+        req.history_rich = r.history;
+        req.web_tools = r.web_tools;
+        req.title = r.title;
+        req.images = r.images;
+        if r.thinking.is_some() {
+            req.thinking = r.thinking;
+        }
+        req.response_schema = r.response_schema;
+        req.user_tag = r.user_tag;
+        req.reminder = r.reminder;
+        req.strict_tools = r.strict_tools;
+        req.prefix_completion = r.prefix_completion;
+        Ok(req)
+    }
+
     /// 与 `generate_with_system_preamble` 参数一致，供需要用量统计的调用方（如预算治理）使用。
     #[allow(clippy::too_many_arguments)]
     pub async fn generate_detailed(
@@ -661,12 +880,41 @@ impl LlmService {
         &self.config
     }
 
+    /// 连通性探测 MUST 打生产默认档（Flash），MUST NOT 只探旗舰模型：
+    /// 探测通过需代表默认路由（`flash_model`）真实可用。
     pub async fn verify(&self) -> Result<(), LlmError> {
-        self.backend.verify().await
+        self.backend.verify_model(&self.config.flash_model).await
+    }
+
+    /// FIM（Fill In the Middle，beta）：在 `prompt` 与 `suffix` 之间补全。
+    /// 仅 DeepSeek 支持（非 DeepSeek backend 返回 `Config` 错误）。
+    pub async fn fim(
+        &self,
+        prompt: &str,
+        suffix: Option<&str>,
+        max_tokens: u64,
+    ) -> Result<String, LlmError> {
+        self.backend.fim(prompt, suffix, max_tokens).await
+    }
+
+    /// DeepSeek 工具型 API（OCR / ASR / TTS / Search / Fetch / Files）。
+    /// 仅 provider = DeepSeek 可用；其它 provider MUST 继续走各自既有链路。
+    pub fn deepseek_tools(&self) -> Result<super::deepseek_tools::DeepSeekTools, LlmError> {
+        if self.config.provider != LlmProvider::DeepSeek {
+            return Err(BackendError::Config(format!(
+                "DeepSeek 工具 API 仅 provider=deepseek 可用（当前 {}）",
+                self.config.provider.as_str()
+            )));
+        }
+        super::deepseek_tools::DeepSeekTools::new(
+            &self.config.api_key,
+            self.config.base_url.as_deref(),
+            self.config.timeout_seconds,
+        )
     }
 
     /// 按角色生成（角色模型 + 角色参数；显式参数优先）。
-    /// 角色见 [`ModelRole`]；roles 表缺失时回退 default（config.model + 全局参数）。
+    /// 角色见 [`ModelRole`]；roles 表缺失时回退 default（config.flash_model + 全局参数）。
     pub async fn generate_for_role(
         &self,
         role: ModelRole,
@@ -704,12 +952,12 @@ impl LlmService {
         Ok(resp.text.unwrap_or_default())
     }
 
-    /// 角色绑定解析：roles 表 → (模型, 参数)；缺失角色回退 default。
+    /// 角色绑定解析：roles 表 → (模型, 参数)；缺失角色回退默认档（flash_model + 全局参数）。
     fn role_binding(&self, role: ModelRole) -> (String, GenerationParams) {
         match self.config.roles.get(&role) {
             Some(r) => (r.model.clone(), r.generation_params.clone()),
             None => (
-                self.config.model.clone(),
+                self.config.flash_model.clone(),
                 self.config.generation_params.clone(),
             ),
         }
@@ -727,9 +975,10 @@ impl LlmService {
         response_format: Option<&str>,
         model_override: Option<&str>,
     ) -> Result<CompletionRequest, LlmError> {
+        // 默认档（常规任务）= Flash 模型；旗舰 config.model 仅由角色/显式 override 选择
         let model = model_override
             .map(|s| s.to_string())
-            .unwrap_or_else(|| self.config.model.clone());
+            .unwrap_or_else(|| self.config.flash_model.clone());
         self.build_request_base(
             system,
             prompt,
@@ -780,10 +1029,12 @@ impl LlmService {
         let thinking = params.thinking.clone();
         let service_tier = params.service_tier.clone();
         let reasoning_split = params.reasoning_split;
+        let safety_check = params.safety_check.clone();
 
+        // 默认档（常规任务）= Flash 模型；旗舰 config.model 仅由角色/显式 override 选择
         let model = model
             .map(|s| s.to_string())
-            .unwrap_or_else(|| self.config.model.clone());
+            .unwrap_or_else(|| self.config.flash_model.clone());
 
         // top_p 按 provider 约束修正：kimi API 仅接受 0.95（1.0 报 400
         // 「only 0.95 is allowed」）——AppAgent provider fallback 到 kimi 时
@@ -808,7 +1059,16 @@ impl LlmService {
             thinking,
             service_tier,
             reasoning_split,
+            safety_check,
             images: vec![],
+            history_rich: vec![],
+            web_tools: crate::backends::WebTools::default(),
+            title: false,
+            user_tag: None,
+            reminder: None,
+            response_schema: None,
+            strict_tools: false,
+            prefix_completion: false,
         })
     }
 
@@ -849,6 +1109,8 @@ impl LlmService {
             // 分类判断：仅瞬态错误等待重试
             let should_retry = match &last_err {
                 BackendError::Transport(_) | BackendError::Timeout(_) => true,
+                // 上游已受理但生成失败（200 + error / 流内 error 帧）是瞬态
+                BackendError::Upstream(_) => true,
                 BackendError::RateLimit(reset) if *reset < 20 => true,
                 _ => false,
             };
@@ -951,6 +1213,12 @@ mod tests {
                 tool_calls: resp.tool_calls.clone(),
                 usage: resp.usage,
                 finish_reason: resp.finish_reason.clone(),
+                reasoning_content: resp.reasoning_content.clone(),
+                server_tool_calls: resp.server_tool_calls.clone(),
+                annotations: resp.annotations.clone(),
+                title: resp.title.clone(),
+                usage_details: resp.usage_details.clone(),
+                server_tool_events: Vec::new(),
             };
             if let Ok(mut slot) = slot.lock() {
                 *slot = Some(outcome);
@@ -976,6 +1244,8 @@ mod tests {
             max_retries: 0,
             generation_params: crate::types::GenerationParams::default(),
             roles: std::collections::HashMap::new(),
+            protocol: Default::default(),
+            provider_params: serde_json::Value::Null,
         };
         LlmService::from_backends(Box::new(backend), config, None)
     }
@@ -1004,6 +1274,11 @@ mod tests {
                 }),
                 finish_reason: None,
                 raw: serde_json::json!({}),
+                reasoning_content: None,
+                server_tool_calls: None,
+                annotations: vec![],
+                title: None,
+                usage_details: Default::default(),
             }]),
             captured: captured.clone(),
         };
@@ -1053,6 +1328,11 @@ mod tests {
                 }),
                 finish_reason: None,
                 raw: serde_json::json!({}),
+                reasoning_content: None,
+                server_tool_calls: None,
+                annotations: vec![],
+                title: None,
+                usage_details: Default::default(),
             }]),
             captured: captured.clone(),
         };
@@ -1076,6 +1356,11 @@ mod tests {
                 usage: None,
                 finish_reason: None,
                 raw: serde_json::json!({}),
+                reasoning_content: None,
+                server_tool_calls: None,
+                annotations: vec![],
+                title: None,
+                usage_details: Default::default(),
             }]),
             captured: captured.clone(),
         };
@@ -1100,6 +1385,11 @@ mod tests {
                 usage: None,
                 finish_reason: None,
                 raw: serde_json::json!({}),
+                reasoning_content: None,
+                server_tool_calls: None,
+                annotations: vec![],
+                title: None,
+                usage_details: Default::default(),
             }]),
             captured: Arc::new(Mutex::new(Vec::new())),
         };
@@ -1122,6 +1412,11 @@ mod tests {
                 usage: None,
                 finish_reason: None,
                 raw: serde_json::json!({}),
+                reasoning_content: None,
+                server_tool_calls: None,
+                annotations: vec![],
+                title: None,
+                usage_details: Default::default(),
             }]),
             captured: Arc::new(Mutex::new(Vec::new())),
         };
@@ -1166,6 +1461,11 @@ mod tests {
                 usage: None,
                 finish_reason: None,
                 raw: serde_json::json!({}),
+                reasoning_content: None,
+                server_tool_calls: None,
+                annotations: vec![],
+                title: None,
+                usage_details: Default::default(),
             }]),
             captured: captured.clone(),
         };
@@ -1199,7 +1499,7 @@ mod tests {
 
     #[tokio::test]
     async fn generate_stream_detailed_none_uses_defaults() {
-        // 全 None：回退 generation_params 默认（temperature=1.0）+ config.model
+        // 全 None：回退 generation_params 默认（temperature=1.0）+ 默认档 config.flash_model
         let captured = Arc::new(Mutex::new(Vec::new()));
         let backend = MockBackend {
             responses: Mutex::new(vec![CompletionResponse {
@@ -1208,6 +1508,11 @@ mod tests {
                 usage: None,
                 finish_reason: None,
                 raw: serde_json::json!({}),
+                reasoning_content: None,
+                server_tool_calls: None,
+                annotations: vec![],
+                title: None,
+                usage_details: Default::default(),
             }]),
             captured: captured.clone(),
         };
@@ -1220,8 +1525,67 @@ mod tests {
 
         let captured = captured.lock().unwrap();
         assert_eq!(captured[0].temperature, 1.0);
-        assert_eq!(captured[0].model, "mock-model");
+        assert_eq!(captured[0].model, "mock-flash");
         assert!(captured[0].system.is_none());
+    }
+
+    #[tokio::test]
+    async fn verify_probes_flash_model_not_flagship() {
+        struct VerifyBackend {
+            seen: Arc<Mutex<Option<String>>>,
+        }
+        #[async_trait]
+        impl LlmBackend for VerifyBackend {
+            fn provider_name(&self) -> &'static str {
+                "verify-capture"
+            }
+            async fn complete(
+                &self,
+                _req: CompletionRequest,
+            ) -> Result<CompletionResponse, BackendError> {
+                Ok(CompletionResponse {
+                    text: Some("pong".into()),
+                    tool_calls: vec![],
+                    usage: None,
+                    finish_reason: None,
+                    raw: serde_json::json!({}),
+                    reasoning_content: None,
+                    server_tool_calls: None,
+                    annotations: vec![],
+                    title: None,
+                    usage_details: Default::default(),
+                })
+            }
+            fn default_model(&self) -> &str {
+                "flagship-model"
+            }
+            async fn verify_model(&self, model: &str) -> Result<(), BackendError> {
+                *self.seen.lock().unwrap() = Some(model.to_string());
+                Ok(())
+            }
+        }
+        let seen = Arc::new(Mutex::new(None));
+        let config = LlmServiceConfig {
+            provider: LlmProvider::DeepSeek,
+            api_key: "k".to_string(),
+            model: "flagship-model".to_string(),
+            flash_model: "flash-model".to_string(),
+            base_url: Some("http://localhost:9".to_string()),
+            timeout_seconds: 5,
+            max_retries: 0,
+            generation_params: crate::types::GenerationParams::default(),
+            roles: std::collections::HashMap::new(),
+            protocol: Default::default(),
+            provider_params: serde_json::Value::Null,
+        };
+        let svc =
+            LlmService::from_backends(Box::new(VerifyBackend { seen: seen.clone() }), config, None);
+        svc.verify().await.expect("verify ok");
+        assert_eq!(
+            seen.lock().unwrap().as_deref(),
+            Some("flash-model"),
+            "连通性探测 MUST 打生产默认档（flash_model）"
+        );
     }
 
     #[tokio::test]
@@ -1237,6 +1601,8 @@ mod tests {
             max_retries: 0,
             generation_params: crate::types::GenerationParams::default(),
             roles: std::collections::HashMap::new(),
+            protocol: Default::default(),
+            provider_params: serde_json::Value::Null,
         };
         let svc = LlmService {
             backend: Box::new(HangingBackend),
@@ -1264,6 +1630,8 @@ mod tests {
             max_retries: 0,
             generation_params: crate::types::GenerationParams::default(),
             roles,
+            protocol: Default::default(),
+            provider_params: serde_json::Value::Null,
         };
         (
             LlmService {
@@ -1276,6 +1644,11 @@ mod tests {
                             usage: None,
                             finish_reason: None,
                             raw: serde_json::json!({}),
+                            reasoning_content: None,
+                            server_tool_calls: None,
+                            annotations: vec![],
+                            title: None,
+                            usage_details: Default::default(),
                         },
                         CompletionResponse {
                             text: Some("ok".to_string()),
@@ -1283,6 +1656,11 @@ mod tests {
                             usage: None,
                             finish_reason: None,
                             raw: serde_json::json!({}),
+                            reasoning_content: None,
+                            server_tool_calls: None,
+                            annotations: vec![],
+                            title: None,
+                            usage_details: Default::default(),
                         },
                     ]),
                     captured: captured.clone(),
@@ -1359,6 +1737,28 @@ mod tests {
         assert_eq!(captured[0].system.as_deref(), Some("sys"));
     }
 
+    #[test]
+    fn vision_backend_inherits_service_api_key_without_env() {
+        // DB 装配路径：key/base/model 只在 LlmServiceConfig 中，进程 env 可为空。
+        // build_vision_backend 缺省继承主配置，否则 inspect_image 会退回主 backend
+        // 或落到错误 provider。此处只验证 vision backend 能被构造（不发网络请求）。
+        let config = LlmServiceConfig {
+            provider: LlmProvider::DeepSeek,
+            api_key: "sk-test".to_string(),
+            model: "deepseek-v4-pro".to_string(),
+            flash_model: "deepseek-flash".to_string(),
+            base_url: Some("https://api.deepseek.com".to_string()),
+            timeout_seconds: 5,
+            max_retries: 0,
+            generation_params: crate::types::GenerationParams::default(),
+            roles: std::collections::HashMap::new(),
+            protocol: Default::default(),
+            provider_params: serde_json::Value::Null,
+        };
+        let svc = LlmService::new(config).expect("service builds");
+        assert!(svc.vision_backend.is_some());
+    }
+
     #[tokio::test]
     async fn inspect_image_uses_vision_role_and_attaches_image() {
         use crate::backends::ImageContent;
@@ -1375,6 +1775,8 @@ mod tests {
         let img = ImageContent {
             mime: "image/png".to_string(),
             data: vec![1, 2, 3],
+            url: None,
+            detail: None,
         };
         svc.inspect_image(&img, "看到什么?").await.unwrap();
         let captured = captured.lock().unwrap();
@@ -1404,6 +1806,8 @@ mod tests {
             &ImageContent {
                 mime: "image/jpeg".to_string(),
                 data: vec![9],
+                url: None,
+                detail: None,
             },
             "q",
         )
@@ -1425,8 +1829,8 @@ mod tests {
             .await
             .unwrap();
         let captured = captured.lock().unwrap();
-        assert_eq!(captured[0].model, "mock-model");
-        assert_eq!(captured[1].model, "mock-model");
+        assert_eq!(captured[0].model, "mock-flash");
+        assert_eq!(captured[1].model, "mock-flash");
     }
 
     #[tokio::test]
@@ -1446,6 +1850,11 @@ mod tests {
                 }),
                 finish_reason: Some("tool_calls".into()),
                 raw: serde_json::json!({}),
+                reasoning_content: None,
+                server_tool_calls: None,
+                annotations: vec![],
+                title: None,
+                usage_details: Default::default(),
             }]),
             captured: captured.clone(),
         };
@@ -1490,6 +1899,11 @@ mod tests {
                 usage: None,
                 finish_reason: Some("stop".into()),
                 raw: serde_json::json!({}),
+                reasoning_content: None,
+                server_tool_calls: None,
+                annotations: vec![],
+                title: None,
+                usage_details: Default::default(),
             }]),
             captured: Arc::new(Mutex::new(Vec::new())),
         };
@@ -1505,5 +1919,26 @@ mod tests {
         let outcome = slot.as_ref().expect("流结束槽位必须被填充");
         assert!(outcome.tool_calls.is_empty(), "纯文本流必须零 tool_calls");
         assert_eq!(outcome.finish_reason.as_deref(), Some("stop"));
+    }
+
+    /// 工具型 API 仅 provider=DeepSeek：其它 provider MUST fail-closed（不改各自链路）。
+    #[tokio::test]
+    async fn deepseek_tools_rejected_for_non_deepseek_provider() {
+        let svc = LlmService::new(LlmServiceConfig {
+            provider: LlmProvider::Kimi,
+            api_key: "test-key".to_string(),
+            model: "k3-256k".to_string(),
+            flash_model: "kimi-for-coding".to_string(),
+            base_url: Some("http://127.0.0.1:9".to_string()),
+            timeout_seconds: 2,
+            max_retries: 0,
+            generation_params: GenerationParams::default(),
+            roles: Default::default(),
+            protocol: Default::default(),
+            provider_params: serde_json::Value::Null,
+        })
+        .expect("kimi backend 构造（无网络）");
+        let err = svc.deepseek_tools().err().expect("非 DeepSeek 必须拒绝");
+        assert!(matches!(err, BackendError::Config(_)), "{err:?}");
     }
 }

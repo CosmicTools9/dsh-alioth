@@ -2,7 +2,7 @@
 //!
 //! 覆盖 `zc_id_stor-traffic_line_rr_stop`（ref_left=线路 id, ref_right=place id）：
 //! - `GET /traffic-lines/{id}/stops` — 按 `over-seq` 升序返回 stops
-//!   （place 名称/编码/坐标（qk_fence→geom-circle 圆心）+ ck_category code/notice）
+//!   （place 名称/编码/坐标（叶表 qk_geofence→geom-circle 圆心）+ ck_category code/notice）
 //! - `PUT /traffic-lines/{id}/stops` — 单事务全量替换：`over-seq` = 数组下标
 //!   （0=起点，count-1=终点）；place/category 存在性校验；旧行软删后按序插入
 //!
@@ -12,7 +12,9 @@ use actix_web::{web, HttpRequest, HttpResponse};
 use common::context::require_auth;
 use common::data::ApiResponse;
 use common::permissions::require_resource_access;
+use common::sql_dispatch::{DynamicSql, SqlFragment, SqlPart};
 use common::AliothError as ApiError;
+use crud::reference::{build_refs_select_suffix_for, Card, JoinKind, ReferenceJoin};
 use serde::Deserialize;
 use sqlx::PgPool;
 
@@ -31,7 +33,19 @@ pub struct ReplaceStopsRequest {
     pub stops: Vec<StopInput>,
 }
 
-/// stops 列表行：桥 id / place id / 名称 / 编码 / 坐标 / over-seq / ck_category / 类目 code+notice
+/// stops 行的类目引用声明——显示值经框架引用设施渲染进 `_refs.category`（禁手写 `c.code/c.notice` 解析）。
+pub const STOP_CATEGORY_REF: &[ReferenceJoin] = &[ReferenceJoin {
+    name: "category",
+    card: Card::ToOne,
+    kind: JoinKind::Forward {
+        local_fk: "ck_category",
+        target_key: "id",
+    },
+    target_table: r#"isahl."zc_id_cate-traffic""#,
+    display_fields: &["notice", "code"],
+}];
+
+/// stops 列表行：桥 id / place id / 名称 / 编码 / 坐标 / over-seq / ck_category / `_refs`（含类目 code+notice）
 #[allow(clippy::type_complexity)]
 type StopRow = (
     i64,
@@ -42,8 +56,7 @@ type StopRow = (
     Option<f64>,
     Option<i32>,
     Option<i64>,
-    Option<String>,
-    Option<String>,
+    serde_json::Value,
 );
 
 async fn ensure_line_exists(pool: &PgPool, line_id: i64) -> Result<(), ApiError> {
@@ -68,56 +81,60 @@ async fn list_stops(
     let user_id = require_auth(&req)?;
     let line_id = path.into_inner();
     require_resource_access(pool.get_ref(), user_id, "traffic_line", line_id, "read").await?;
-    let rows: Vec<StopRow> = sqlx::query_as(
+    // 类目显示值经**框架引用设施**产出于 `_refs.category`（替代原 `c.code/c.notice` 手写 JOIN）；
+    // `_refs` 后缀是运行期产物 ⇒ 经受控动态通道装配，执行口只走设施逃逸点 `sql_safe()`。
+    let refs_suffix = build_refs_select_suffix_for(STOP_CATEGORY_REF);
+    let sql = DynamicSql::build(
         r#"
-          SELECT b.id, b.ref_right, p.notice, p.code,
+          SELECT e.id, e.ref_right, p.notice, p.code,
                   f.lng, f.lat,
-                  b."over-seq", b.ck_category, c.code AS category_code, c.notice AS category_notice
-           FROM "isahl"."zc_id_stor-traffic_line_rr_stop" b
-           LEFT JOIN "isahl"."zc_id_place" p ON p.id = b.ref_right AND p.deleted_at IS NULL
+                  e."over-seq", e.ck_category
+                  {}
+           FROM "isahl"."zc_id_stor-traffic_line_rr_stop" e
+           LEFT JOIN "isahl"."zc_id_place" p ON p.id = e.ref_right AND p.deleted_at IS NULL
            -- 坐标回传（fix-wz-fence-data-chain）：circle 用圆心；area/polygon 用质心兜底；
            -- LATERAL 0-or-1 行，未绑/软删/几何缺失回 NULL——禁止经非叶父表 zc_id_geom-circle 读围栏
            LEFT JOIN LATERAL (
                SELECT lng, lat FROM (
                    SELECT postgis.ST_X(g.circle::postgis.geometry) AS lng, postgis.ST_Y(g.circle::postgis.geometry) AS lat
                    FROM "isahl"."zc_id_geog-circle" g
-                   WHERE g.id = p.qk_fence AND g.deleted_at IS NULL
+                   WHERE g.id = COALESCE((SELECT s2.qk_geofence FROM "isahl"."zc_id_stor-plc-stop" s2 WHERE s2.id = p.id), (SELECT d2.qk_geofence FROM "isahl"."zc_id_stor-plc-division" d2 WHERE d2.id = p.id)) AND g.deleted_at IS NULL
                    UNION ALL
                    SELECT postgis.ST_X(postgis.ST_Centroid(a.box::postgis.geometry)), postgis.ST_Y(postgis.ST_Centroid(a.box::postgis.geometry))
                    FROM "isahl"."zc_id_geog-area" a
-                   WHERE a.id = p.qk_fence AND a.deleted_at IS NULL
+                   WHERE a.id = COALESCE((SELECT s2.qk_geofence FROM "isahl"."zc_id_stor-plc-stop" s2 WHERE s2.id = p.id), (SELECT d2.qk_geofence FROM "isahl"."zc_id_stor-plc-division" d2 WHERE d2.id = p.id)) AND a.deleted_at IS NULL
                    UNION ALL
                    SELECT postgis.ST_X(postgis.ST_Centroid(pg.polygon::postgis.geometry)), postgis.ST_Y(postgis.ST_Centroid(pg.polygon::postgis.geometry))
                    FROM "isahl"."zc_id_geog-polygon" pg
-                   WHERE pg.id = p.qk_fence AND pg.deleted_at IS NULL
+                   WHERE pg.id = COALESCE((SELECT s2.qk_geofence FROM "isahl"."zc_id_stor-plc-stop" s2 WHERE s2.id = p.id), (SELECT d2.qk_geofence FROM "isahl"."zc_id_stor-plc-division" d2 WHERE d2.id = p.id)) AND pg.deleted_at IS NULL
                ) coords LIMIT 1
            ) f ON true
-           LEFT JOIN "isahl"."zc_id_cate-traffic" c ON c.id = b.ck_category AND c.deleted_at IS NULL
-           WHERE b.ref_left = $1 AND b.deleted_at IS NULL
-           ORDER BY b."over-seq" ASC NULLS LAST, b.id"#,
+           WHERE e.ref_left = $1 AND e.deleted_at IS NULL
+           ORDER BY e."over-seq" ASC NULLS LAST, e.id"#,
+        &[SqlPart::Fragment(SqlFragment::runtime(refs_suffix))],
     )
-    .bind(line_id)
-    .fetch_all(pool.get_ref())
-    .await
-    .map_err(ApiError::from_sqlx)?;
+    .map_err(|e| ApiError::Internal(e.to_string()))?;
+    let rows: Vec<StopRow> = sqlx::query_as(sql.sql_safe())
+        .bind(line_id)
+        .fetch_all(pool.get_ref())
+        .await
+        .map_err(ApiError::from_sqlx)?;
     let items: Vec<serde_json::Value> = rows
         .into_iter()
-        .map(
-            |(id, place_id, pname, pcode, lng, lat, seq, cat, cat_code, cat_notice)| {
-                serde_json::json!({
-                    "id": id.to_string(),
-                    "place_id": place_id.to_string(),
-                    "place_name": pname,
-                    "place_code": pcode,
-                    "lng": lng,
-                    "lat": lat,
-                    "seq": seq,
-                    "ck_category": cat.map(|v| v.to_string()),
-                    "category_code": cat_code,
-                    "category_notice": cat_notice,
-                })
-            },
-        )
+        .map(|(id, place_id, pname, pcode, lng, lat, seq, cat, refs)| {
+            serde_json::json!({
+                "id": id.to_string(),
+                "place_id": place_id.to_string(),
+                "place_name": pname,
+                "place_code": pcode,
+                "lng": lng,
+                "lat": lat,
+                "seq": seq,
+                "ck_category": cat.map(|v| v.to_string()),
+                // 类目显示值（code/notice）经框架引用设施产出于 `_refs.category`
+                "_refs": refs,
+            })
+        })
         .collect();
     Ok(HttpResponse::Ok().json(ApiResponse::success(items)))
 }

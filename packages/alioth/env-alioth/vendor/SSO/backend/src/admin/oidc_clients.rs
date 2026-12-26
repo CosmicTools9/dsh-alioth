@@ -8,7 +8,9 @@
 
 use actix_web::{web, HttpRequest, HttpResponse};
 use serde::{Deserialize, Serialize};
-use sqlx::{AssertSqlSafe, PgPool};
+use sqlx::PgPool;
+
+use common::sql_dispatch::{fragments_join, DynamicSql, SqlFragment, SqlPart};
 
 use crate::auth::client_secret::hash_client_secret_async;
 use crate::auth::AuthState;
@@ -16,6 +18,13 @@ use crate::auth::AuthState;
 // 内部走 `common::permissions::is_admin_user`）——本文件此前自持第 2 份副本
 // （consolidate-ngac-admin-predicate 收敛后删除）。
 use crate::admin::handlers::require_admin;
+
+/// SQL 装配失败 → 500（模板/槽位均为编译期常量，正常不可达）。
+fn sql_build_error(e: common::sql_dispatch::SqlBuildError) -> HttpResponse {
+    log::error!("oidc_clients update sql build error: {}", e);
+    HttpResponse::InternalServerError()
+        .json(serde_json::json!({"error": "Failed to update client"}))
+}
 
 // ── Helpers ───────────────────────────────────────────────────────────────────
 
@@ -203,23 +212,35 @@ pub async fn update_oidc_client(
     let client_id = path.into_inner();
 
     // Build dynamic update
-    let mut sets: Vec<String> = Vec::new();
-    let mut idx = 1;
+    let mut sets: Vec<SqlFragment> = Vec::new();
+    let mut idx = 1i64;
 
     if body.client_name.is_some() {
-        sets.push(format!("client_name = ${}", idx));
+        match DynamicSql::build("client_name = ${}", &[SqlPart::Number(idx)]) {
+            Ok(s) => sets.push(SqlFragment::of(&s)),
+            Err(e) => return sql_build_error(e),
+        }
         idx += 1;
     }
     if body.redirect_uris.is_some() {
-        sets.push(format!("redirect_uris = ${}::TEXT[]", idx));
+        match DynamicSql::build("redirect_uris = ${}::TEXT[]", &[SqlPart::Number(idx)]) {
+            Ok(s) => sets.push(SqlFragment::of(&s)),
+            Err(e) => return sql_build_error(e),
+        }
         idx += 1;
     }
     if body.scopes.is_some() {
-        sets.push(format!("scopes = ${}::TEXT[]", idx));
+        match DynamicSql::build("scopes = ${}::TEXT[]", &[SqlPart::Number(idx)]) {
+            Ok(s) => sets.push(SqlFragment::of(&s)),
+            Err(e) => return sql_build_error(e),
+        }
         idx += 1;
     }
     if body.enabled.is_some() {
-        sets.push(format!("enabled = ${}", idx));
+        match DynamicSql::build("enabled = ${}", &[SqlPart::Number(idx)]) {
+            Ok(s) => sets.push(SqlFragment::of(&s)),
+            Err(e) => return sql_build_error(e),
+        }
         idx += 1;
     }
 
@@ -229,15 +250,24 @@ pub async fn update_oidc_client(
         }));
     }
 
-    sets.push("updated_at = NOW()".to_string());
+    match DynamicSql::build("updated_at = NOW()", &[]) {
+        Ok(s) => sets.push(SqlFragment::of(&s)),
+        Err(e) => return sql_build_error(e),
+    }
 
-    let sql = format!(
+    let sets_frag = match fragments_join(", ", &sets) {
+        Ok(s) => s,
+        Err(e) => return sql_build_error(e),
+    };
+    let sql = match DynamicSql::build(
         "UPDATE isahl_auth.oidc_clients SET {} WHERE id = ${} AND deleted_at IS NULL",
-        sets.join(", "),
-        idx
-    );
+        &[SqlPart::Fragment(sets_frag), SqlPart::Number(idx)],
+    ) {
+        Ok(s) => s,
+        Err(e) => return sql_build_error(e),
+    };
 
-    let mut query = sqlx::query(AssertSqlSafe(sql.as_str()));
+    let mut query = sqlx::query(sql.sql_safe());
 
     if let Some(ref name) = body.client_name {
         query = query.bind(name);

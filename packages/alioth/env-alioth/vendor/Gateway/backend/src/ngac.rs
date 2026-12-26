@@ -2,6 +2,7 @@
 //!
 //! 从 NGAC 数据库中查询用户的策略上下文，供 chat_sessions 等模块使用。
 
+use common::sql_dispatch::{DynamicSql, SqlPart, StaticSql};
 use serde_json::Value;
 use sqlx::PgPool;
 
@@ -44,9 +45,9 @@ pub async fn resolve_user_permissions(pool: &PgPool, user_id: i64) -> Result<Val
     //    本函数引用常量拼装、禁止复制 SQL；仅并入已物化 UA。本函数为 AI session
     //    上下文提示，裁决以 PEP/PDP 为准）
     let user_attributes: Vec<String> = {
-        let sql = format!(
+        let sql = DynamicSql::build(
             r#"
-            WITH {COGNITION_CTE}
+            WITH {}
             SELECT attr.o_name
             FROM isahl_auth.ngac_user_rr_attribute rel
             JOIN isahl_auth.ngac_user_attribute attr ON attr.id = rel.fk_user_attribute
@@ -58,9 +59,13 @@ pub async fn resolve_user_permissions(pool: &PgPool, user_id: i64) -> Result<Val
             JOIN cognition_ua_names cn ON cn.o_name = attr.o_name
             WHERE attr.deleted_at IS NULL
             "#,
-            COGNITION_CTE = common::ngac_org::COGNITION_CTE
-        );
-        sqlx::query_scalar::<_, String>(sqlx::AssertSqlSafe(sql.as_str()))
+            &[SqlPart::Static(StaticSql::new(
+                common::ngac_org::COGNITION_CTE,
+            ))],
+        )
+        // 模板为编译期常量、槽位数固定 ⇒ 装配失败不可达（错误经 Display 透传）
+        .map_err(|e| e.to_string())?;
+        sqlx::query_scalar::<_, String>(sql.sql_safe())
             .bind(user_id)
             .fetch_all(pool)
             .await

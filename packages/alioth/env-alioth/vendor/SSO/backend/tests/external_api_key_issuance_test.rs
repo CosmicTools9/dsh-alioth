@@ -83,13 +83,12 @@ async fn ensure_user(pool: &PgPool, name: &str, email: &str, user_type: &str, st
 async fn purge_external_clients(pool: &PgPool, user_id: i64) {
     // 归属判据与 list_external_api_clients 同源：client_name 前缀 `user:<id>:`
     let prefix = format!("user:{}:%", user_id);
-    sqlx::query(
+    ::common::testing::cleanup_exec!(
+        pool,
         "DELETE FROM isahl_auth.api_subscriptions WHERE fk_client IN
            (SELECT id FROM isahl_auth.api_clients WHERE client_name LIKE $1)",
+        &prefix
     )
-    .bind(&prefix)
-    .execute(pool)
-    .await
     .ok();
     let svc_ids: Vec<i64> = sqlx::query_scalar(
         "SELECT fk_service_user FROM isahl_auth.api_clients
@@ -99,53 +98,60 @@ async fn purge_external_clients(pool: &PgPool, user_id: i64) {
     .fetch_all(pool)
     .await
     .unwrap_or_default();
-    sqlx::query("DELETE FROM isahl_auth.api_clients WHERE client_name LIKE $1")
-        .bind(&prefix)
-        .execute(pool)
-        .await
-        .ok();
+    ::common::testing::cleanup_exec!(
+        pool,
+        "DELETE FROM isahl_auth.api_clients WHERE client_name LIKE $1",
+        &prefix
+    )
+    .ok();
     for id in svc_ids {
-        sqlx::query("DELETE FROM isahl_auth.auth_users WHERE id = $1 AND user_type = 'service'")
-            .bind(id)
-            .execute(pool)
-            .await
-            .ok();
+        ::common::testing::cleanup_exec!(
+            pool,
+            "DELETE FROM isahl_auth.auth_users WHERE id = $1 AND user_type = 'service'",
+            id
+        )
+        .ok();
     }
 }
 
 /// 测试数据清理：订阅 → client → 服务用户 → 自然人（顺序满足 FK）。
 async fn cleanup(pool: &PgPool, client_ids: &[i64], service_user_ids: &[i64], user_ids: &[i64]) {
     for id in client_ids {
-        sqlx::query("DELETE FROM isahl_auth.api_subscriptions WHERE fk_client = $1")
-            .bind(id)
-            .execute(pool)
-            .await
-            .ok();
-        sqlx::query("DELETE FROM isahl_auth.api_clients WHERE id = $1")
-            .bind(id)
-            .execute(pool)
-            .await
-            .ok();
+        ::common::testing::cleanup_exec!(
+            pool,
+            "DELETE FROM isahl_auth.api_subscriptions WHERE fk_client = $1",
+            id
+        )
+        .ok();
+        ::common::testing::cleanup_exec!(
+            pool,
+            "DELETE FROM isahl_auth.api_clients WHERE id = $1",
+            id
+        )
+        .ok();
     }
     for id in service_user_ids {
-        sqlx::query("DELETE FROM isahl_auth.auth_users WHERE id = $1 AND user_type = 'service'")
-            .bind(id)
-            .execute(pool)
-            .await
-            .ok();
+        ::common::testing::cleanup_exec!(
+            pool,
+            "DELETE FROM isahl_auth.auth_users WHERE id = $1 AND user_type = 'service'",
+            id
+        )
+        .ok();
     }
     for id in user_ids {
         // auth_user_emails 入边 FK 无 ON DELETE CASCADE：先删邮箱行再删账号
-        sqlx::query("DELETE FROM isahl_auth.auth_user_emails WHERE fk_user = $1")
-            .bind(id)
-            .execute(pool)
-            .await
-            .ok();
-        sqlx::query("DELETE FROM isahl_auth.auth_users WHERE id = $1")
-            .bind(id)
-            .execute(pool)
-            .await
-            .ok();
+        ::common::testing::cleanup_exec!(
+            pool,
+            "DELETE FROM isahl_auth.auth_user_emails WHERE fk_user = $1",
+            id
+        )
+        .ok();
+        ::common::testing::cleanup_exec!(
+            pool,
+            "DELETE FROM isahl_auth.auth_users WHERE id = $1",
+            id
+        )
+        .ok();
     }
 }
 

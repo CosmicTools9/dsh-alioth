@@ -331,7 +331,7 @@ async fn oauth_callback_handler(
         &user.id,
         user.email.as_deref().unwrap_or(""),
         false, // OAuth 登录不视为 MFA 验证
-        state_data.jwt_access_expiry_secs,
+        crate::auth::token_ttl::access_secs(),
     );
     claims.sid = session.session_token.clone();
 
@@ -348,7 +348,7 @@ async fn oauth_callback_handler(
     let refresh_token = match encode_refresh_token(
         &claims,
         &state_data.jwt_private_key,
-        state_data.jwt_refresh_expiry_secs,
+        crate::auth::token_ttl::refresh_secs(),
     ) {
         Ok(t) => t,
         Err(_) => {
@@ -372,7 +372,7 @@ async fn oauth_callback_handler(
     let response = set_refresh_cookie(
         response,
         &refresh_token,
-        state_data.jwt_refresh_expiry_secs,
+        crate::auth::token_ttl::refresh_secs(),
         None,
     );
     // 会话自举同批签发 CSRF（scope 命名 = 请求头 x-auth-cookie-scope，与令牌同规则）

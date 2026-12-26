@@ -1,0 +1,358 @@
+@prefix ex: <https://alioth.isahl.com/ontology/exchange#> .
+@prefix prov: <http://www.w3.org/ns/prov#> .
+@prefix rdf: <http://www.w3.org/1999/02/22-rdf-syntax-ns#> .
+@prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
+@prefix sh: <http://www.w3.org/ns/shacl#> .
+@prefix xsd: <http://www.w3.org/2001/XMLSchema#> .
+
+ex:ExchangeActShape a sh:NodeShape ;
+    sh:targetClass ex:ExchangeAct ;
+    sh:closed true ;
+    sh:ignoredProperties ( rdf:type ) ;
+    sh:property [
+        sh:path ex:exchangeId ;
+        sh:minCount 1 ;
+        sh:maxCount 1 ;
+        sh:datatype xsd:string
+    ] ;
+    sh:property [
+        sh:path ex:idempotencyKey ;
+        sh:minCount 1 ;
+        sh:maxCount 1 ;
+        sh:datatype xsd:string
+    ] ;
+    sh:property [
+        sh:path ex:contentHash ;
+        sh:minCount 1 ;
+        sh:maxCount 1 ;
+        sh:datatype xsd:string ;
+        sh:pattern "^[0-9a-f]{64}$"
+    ] ;
+    sh:property [
+        sh:path ex:namespace ;
+        sh:minCount 1 ;
+        sh:maxCount 1 ;
+        sh:datatype xsd:string
+    ] ;
+    sh:property [
+        sh:path ex:contractVersion ;
+        sh:minCount 1 ;
+        sh:maxCount 1 ;
+        sh:datatype xsd:string
+    ] ;
+    sh:property [
+        sh:path ex:direction ;
+        sh:minCount 1 ;
+        sh:maxCount 1 ;
+        sh:nodeKind sh:IRI ;
+        sh:in ( ex:direction-inbound ex:direction-outbound )
+    ] ;
+    sh:property [
+        sh:path ex:state ;
+        sh:minCount 1 ;
+        sh:maxCount 1 ;
+        sh:nodeKind sh:IRI ;
+        sh:in ( ex:state-observed ex:state-bound ex:state-projected ex:state-committed ex:state-rejected )
+    ] ;
+    sh:property [
+        sh:path ex:producer ;
+        sh:minCount 1 ;
+        sh:maxCount 1 ;
+        sh:node ex:AgentShape
+    ] ;
+    sh:property [
+        sh:path ex:consumer ;
+        sh:maxCount 1 ;
+        sh:node ex:AgentShape
+    ] ;
+    sh:property [
+        sh:path ex:observedPackage ;
+        sh:minCount 1 ;
+        sh:maxCount 1 ;
+        sh:nodeKind sh:IRI
+    ] ;
+    sh:property [
+        sh:path ex:boundPackage ;
+        sh:maxCount 1 ;
+        sh:nodeKind sh:IRI
+    ] ;
+    sh:property [
+        sh:path ex:projectedPackage ;
+        sh:maxCount 1 ;
+        sh:nodeKind sh:IRI
+    ] ;
+    sh:property [
+        sh:path ex:modelVersion ;
+        sh:maxCount 1 ;
+        sh:datatype xsd:string
+    ] ;
+    sh:property [
+        sh:path ex:bindingStatus ;
+        sh:maxCount 1 ;
+        sh:nodeKind sh:IRI ;
+        sh:in ( ex:status-bound ex:status-partial ex:status-unresolved ex:status-rejected )
+    ] ;
+    sh:property [
+        sh:path ex:gap ;
+        sh:node ex:MappingGapShape
+    ] ;
+    sh:property [
+        sh:path ex:sourceRef ;
+        sh:node ex:SourceRefShape
+    ] ;
+    sh:property [
+        sh:path prov:used ;
+        sh:node ex:EvidenceShape
+    ] .
+
+ex:AgentShape a sh:NodeShape ;
+    sh:targetClass prov:SoftwareAgent ;
+    sh:closed true ;
+    sh:ignoredProperties ( rdf:type ) ;
+    sh:property [
+        sh:path ex:name ;
+        sh:minCount 1 ;
+        sh:maxCount 1 ;
+        sh:datatype xsd:string
+    ] ;
+    sh:property [
+        sh:path ex:version ;
+        sh:minCount 1 ;
+        sh:maxCount 1 ;
+        sh:datatype xsd:string
+    ] .
+
+ex:ExternalPackageShape a sh:NodeShape ;
+    sh:targetClass ex:ExternalPackage ;
+    sh:closed true ;
+    sh:ignoredProperties ( rdf:type ) ;
+    sh:property [
+        sh:path ex:packageId ;
+        sh:minCount 1 ;
+        sh:maxCount 1 ;
+        sh:datatype xsd:string
+    ] ;
+    sh:property [
+        sh:path ex:contractVersion ;
+        sh:minCount 1 ;
+        sh:maxCount 1 ;
+        sh:datatype xsd:string
+    ] ;
+    sh:property [
+        sh:path ex:phase ;
+        sh:minCount 1 ;
+        sh:maxCount 1 ;
+        sh:nodeKind sh:IRI ;
+        sh:in ( ex:phase-observed ex:phase-projected )
+    ] ;
+    sh:property [
+        sh:path ex:modelVersion ;
+        sh:maxCount 1 ;
+        sh:datatype xsd:string
+    ] ;
+    sh:property [
+        sh:path prov:wasAttributedTo ;
+        sh:minCount 1 ;
+        sh:maxCount 1 ;
+        sh:node ex:AgentShape
+    ] ;
+    sh:property [
+        sh:path prov:wasDerivedFrom ;
+        sh:maxCount 1 ;
+        sh:nodeKind sh:IRI
+    ] ;
+    sh:property [
+        sh:path ex:record ;
+        sh:or (
+            [ sh:node ex:ProviderRecordShape ]
+            [ sh:node ex:DocumentShape ]
+            [ sh:node ex:KnowledgeCandidateShape ]
+        )
+    ] .
+
+ex:BoundPackageShape a sh:NodeShape ;
+    sh:targetClass ex:BoundPackage ;
+    sh:closed true ;
+    sh:ignoredProperties ( rdf:type ) ;
+    sh:property [
+        sh:path ex:packageId ;
+        sh:minCount 1 ;
+        sh:maxCount 1 ;
+        sh:datatype xsd:string
+    ] ;
+    sh:property [
+        sh:path ex:contractVersion ;
+        sh:minCount 1 ;
+        sh:maxCount 1 ;
+        sh:datatype xsd:string
+    ] ;
+    sh:property [
+        sh:path ex:modelVersion ;
+        sh:minCount 1 ;
+        sh:maxCount 1 ;
+        sh:datatype xsd:string
+    ] ;
+    sh:property [
+        sh:path prov:wasAttributedTo ;
+        sh:minCount 1 ;
+        sh:maxCount 1 ;
+        sh:node ex:AgentShape
+    ] ;
+    sh:property [
+        sh:path prov:wasDerivedFrom ;
+        sh:minCount 1 ;
+        sh:maxCount 1 ;
+        sh:nodeKind sh:IRI
+    ] ;
+    sh:property [
+        sh:path ex:record ;
+        sh:or (
+            [ sh:node ex:BusinessRecordShape ]
+            [ sh:node ex:KnowledgeUnitShape ]
+        )
+    ] .
+
+ex:ProviderRecordShape a sh:NodeShape ;
+    sh:targetClass ex:ProviderRecord ;
+    sh:closed true ;
+    sh:ignoredProperties ( rdf:type ) ;
+    sh:property [ sh:path ex:profile ; sh:minCount 1 ; sh:maxCount 1 ; sh:datatype xsd:string ] ;
+    sh:property [ sh:path ex:recordKey ; sh:minCount 1 ; sh:maxCount 1 ; sh:datatype xsd:string ] ;
+    sh:property [ sh:path ex:idempotencyKey ; sh:minCount 1 ; sh:maxCount 1 ; sh:datatype xsd:string ] ;
+    sh:property [ sh:path prov:wasDerivedFrom ; sh:minCount 1 ; sh:maxCount 1 ; sh:node ex:SourceRefShape ] ;
+    sh:property [ sh:path ex:contentHash ; sh:maxCount 1 ; sh:datatype xsd:string ; sh:pattern "^[0-9a-f]{64}$" ] ;
+    sh:property [ sh:path ex:observedAt ; sh:maxCount 1 ; sh:datatype xsd:string ] .
+
+ex:DocumentShape a sh:NodeShape ;
+    sh:targetClass ex:Document ;
+    sh:closed true ;
+    sh:ignoredProperties ( rdf:type ) ;
+    sh:property [ sh:path ex:profile ; sh:minCount 1 ; sh:maxCount 1 ; sh:datatype xsd:string ] ;
+    sh:property [ sh:path ex:recordKey ; sh:minCount 1 ; sh:maxCount 1 ; sh:datatype xsd:string ] ;
+    sh:property [ sh:path ex:idempotencyKey ; sh:minCount 1 ; sh:maxCount 1 ; sh:datatype xsd:string ] ;
+    sh:property [ sh:path prov:wasDerivedFrom ; sh:minCount 1 ; sh:maxCount 1 ; sh:node ex:SourceRefShape ] ;
+    sh:property [ sh:path ex:contentHash ; sh:minCount 1 ; sh:maxCount 1 ; sh:datatype xsd:string ; sh:pattern "^[0-9a-f]{64}$" ] ;
+    sh:property [ sh:path ex:title ; sh:maxCount 1 ; sh:datatype xsd:string ] ;
+    sh:property [ sh:path prov:wasAttributedTo ; sh:minCount 1 ; sh:maxCount 1 ; sh:node ex:AgentShape ] .
+
+ex:KnowledgeCandidateShape a sh:NodeShape ;
+    sh:targetClass ex:KnowledgeCandidate ;
+    sh:closed true ;
+    sh:ignoredProperties ( rdf:type ) ;
+    sh:property [ sh:path ex:profile ; sh:minCount 1 ; sh:maxCount 1 ; sh:datatype xsd:string ] ;
+    sh:property [ sh:path ex:recordKey ; sh:minCount 1 ; sh:maxCount 1 ; sh:datatype xsd:string ] ;
+    sh:property [ sh:path ex:idempotencyKey ; sh:minCount 1 ; sh:maxCount 1 ; sh:datatype xsd:string ] ;
+    sh:property [ sh:path prov:wasDerivedFrom ; sh:minCount 1 ; sh:maxCount 1 ; sh:node ex:SourceRefShape ] ;
+    sh:property [ sh:path ex:code ; sh:minCount 1 ; sh:maxCount 1 ; sh:datatype xsd:string ] ;
+    sh:property [ sh:path ex:title ; sh:minCount 1 ; sh:maxCount 1 ; sh:datatype xsd:string ] ;
+    sh:property [ sh:path ex:contentHash ; sh:minCount 1 ; sh:maxCount 1 ; sh:datatype xsd:string ; sh:pattern "^[0-9a-f]{64}$" ] ;
+    sh:property [ sh:path ex:parentCode ; sh:maxCount 1 ; sh:datatype xsd:string ] ;
+    sh:property [ sh:path ex:level ; sh:maxCount 1 ; sh:datatype xsd:string ] ;
+    sh:property [ sh:path ex:jurisdiction ; sh:maxCount 1 ; sh:datatype xsd:string ] ;
+    sh:property [ sh:path ex:evidence ; sh:node ex:EvidenceShape ] .
+
+ex:BusinessRecordShape a sh:NodeShape ;
+    sh:targetClass ex:BusinessRecord ;
+    sh:closed true ;
+    sh:ignoredProperties ( rdf:type ) ;
+    sh:property [ sh:path ex:profile ; sh:minCount 1 ; sh:maxCount 1 ; sh:datatype xsd:string ] ;
+    sh:property [ sh:path ex:recordKey ; sh:minCount 1 ; sh:maxCount 1 ; sh:datatype xsd:string ] ;
+    sh:property [ sh:path ex:externalRecordKey ; sh:minCount 1 ; sh:maxCount 1 ; sh:datatype xsd:string ] ;
+    sh:property [ sh:path prov:wasDerivedFrom ; sh:minCount 1 ; sh:maxCount 1 ; sh:nodeKind sh:IRI ] ;
+    sh:property [ sh:path ex:binding ; sh:minCount 1 ; sh:maxCount 1 ; sh:node ex:SemanticBindingShape ] ;
+    sh:property [ sh:path ex:fieldBindingCount ; sh:maxCount 1 ; sh:datatype xsd:integer ] ;
+    sh:property [ sh:path ex:relationBindingCount ; sh:maxCount 1 ; sh:datatype xsd:integer ] .
+
+ex:KnowledgeUnitShape a sh:NodeShape ;
+    sh:targetClass ex:KnowledgeUnit ;
+    sh:closed true ;
+    sh:ignoredProperties ( rdf:type ) ;
+    sh:property [ sh:path ex:profile ; sh:minCount 1 ; sh:maxCount 1 ; sh:datatype xsd:string ] ;
+    sh:property [ sh:path ex:recordKey ; sh:minCount 1 ; sh:maxCount 1 ; sh:datatype xsd:string ] ;
+    sh:property [ sh:path ex:externalRecordKey ; sh:minCount 1 ; sh:maxCount 1 ; sh:datatype xsd:string ] ;
+    sh:property [ sh:path prov:wasDerivedFrom ; sh:minCount 1 ; sh:maxCount 1 ; sh:nodeKind sh:IRI ] ;
+    sh:property [ sh:path ex:binding ; sh:minCount 1 ; sh:maxCount 1 ; sh:node ex:SemanticBindingShape ] ;
+    sh:property [ sh:path ex:code ; sh:minCount 1 ; sh:maxCount 1 ; sh:datatype xsd:string ] ;
+    sh:property [ sh:path ex:title ; sh:minCount 1 ; sh:maxCount 1 ; sh:datatype xsd:string ] ;
+    sh:property [ sh:path ex:contentHash ; sh:minCount 1 ; sh:maxCount 1 ; sh:datatype xsd:string ; sh:pattern "^[0-9a-f]{64}$" ] ;
+    sh:property [ sh:path ex:parentCode ; sh:maxCount 1 ; sh:datatype xsd:string ] ;
+    sh:property [ sh:path ex:fieldBindingCount ; sh:maxCount 1 ; sh:datatype xsd:integer ] .
+
+ex:SemanticBindingShape a sh:NodeShape ;
+    sh:targetClass ex:SemanticBinding ;
+    sh:closed true ;
+    sh:ignoredProperties ( rdf:type ) ;
+    sh:property [
+        sh:path ex:status ;
+        sh:minCount 1 ;
+        sh:maxCount 1 ;
+        sh:nodeKind sh:IRI ;
+        sh:in ( ex:status-bound ex:status-partial ex:status-unresolved ex:status-rejected )
+    ] ;
+    sh:property [ sh:path ex:target ; sh:node ex:ModelTargetShape ] ;
+    sh:property [ sh:path ex:coordinates ; sh:minCount 1 ; sh:maxCount 1 ; sh:node ex:CoordinatesShape ] ;
+    sh:property [ sh:path ex:evidence ; sh:node ex:EvidenceShape ] ;
+    sh:property [ sh:path ex:gap ; sh:node ex:MappingGapShape ] .
+
+ex:ModelTargetShape a sh:NodeShape ;
+    sh:targetClass ex:ModelTarget ;
+    sh:closed true ;
+    sh:ignoredProperties ( rdf:type ) ;
+    sh:property [ sh:path ex:collection ; sh:minCount 1 ; sh:maxCount 1 ; sh:datatype xsd:string ] ;
+    sh:property [ sh:path ex:field ; sh:maxCount 1 ; sh:datatype xsd:string ] .
+
+ex:CoordinatesShape a sh:NodeShape ;
+    sh:targetClass ex:Coordinates ;
+    sh:closed true ;
+    sh:ignoredProperties ( rdf:type ) ;
+    sh:property [ sh:path ex:scene ; sh:maxCount 1 ; sh:datatype xsd:string ] ;
+    sh:property [ sh:path ex:factor ; sh:maxCount 1 ; sh:datatype xsd:string ] ;
+    sh:property [ sh:path ex:function ; sh:maxCount 1 ; sh:datatype xsd:string ] .
+
+ex:MappingGapShape a sh:NodeShape ;
+    sh:targetClass ex:MappingGap ;
+    sh:closed true ;
+    sh:ignoredProperties ( rdf:type ) ;
+    sh:property [ sh:path ex:recordKey ; sh:minCount 1 ; sh:maxCount 1 ; sh:datatype xsd:string ] ;
+    sh:property [ sh:path ex:fieldPath ; sh:minCount 1 ; sh:maxCount 1 ; sh:datatype xsd:string ] ;
+    sh:property [
+        sh:path ex:reason ;
+        sh:minCount 1 ;
+        sh:maxCount 1 ;
+        sh:nodeKind sh:IRI ;
+        sh:in (
+            ex:reason-missing-model-target
+            ex:reason-missing-relation
+            ex:reason-coordinate-unverified
+            ex:reason-coordinate-version-mismatch
+            ex:reason-seed-managed-target
+            ex:reason-unsupported-value
+            ex:reason-ambiguous-candidate
+        )
+    ] ;
+    sh:property [ sh:path ex:candidate ; sh:datatype xsd:string ] .
+
+ex:SourceRefShape a sh:NodeShape ;
+    sh:targetClass ex:SourceRef ;
+    sh:closed true ;
+    sh:ignoredProperties ( rdf:type ) ;
+    sh:property [ sh:path ex:system ; sh:minCount 1 ; sh:maxCount 1 ; sh:datatype xsd:string ] ;
+    sh:property [ sh:path ex:objectType ; sh:minCount 1 ; sh:maxCount 1 ; sh:datatype xsd:string ] ;
+    sh:property [ sh:path ex:externalId ; sh:minCount 1 ; sh:maxCount 1 ; sh:datatype xsd:string ] ;
+    sh:property [ sh:path ex:uri ; sh:maxCount 1 ; sh:datatype xsd:string ] .
+
+ex:EvidenceShape a sh:NodeShape ;
+    sh:targetClass ex:Evidence ;
+    sh:closed true ;
+    sh:ignoredProperties ( rdf:type ) ;
+    sh:property [ sh:path prov:wasDerivedFrom ; sh:minCount 1 ; sh:maxCount 1 ; sh:node ex:SourceRefShape ] ;
+    sh:property [
+        sh:path ex:sourceGrade ;
+        sh:minCount 1 ;
+        sh:maxCount 1 ;
+        sh:nodeKind sh:IRI ;
+        sh:in ( ex:grade-authoritative ex:grade-external ex:grade-extracted ex:grade-llm ex:grade-manual )
+    ] ;
+    sh:property [ sh:path ex:confidence ; sh:maxCount 1 ; sh:datatype xsd:decimal ] ;
+    sh:property [ sh:path ex:contentHash ; sh:maxCount 1 ; sh:datatype xsd:string ; sh:pattern "^[0-9a-f]{64}$" ] ;
+    sh:property [ sh:path prov:wasAttributedTo ; sh:maxCount 1 ; sh:node ex:AgentShape ] .

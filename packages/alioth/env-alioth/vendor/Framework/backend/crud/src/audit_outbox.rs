@@ -199,11 +199,11 @@ fn derive_changed_fields(
 
 const ENQUEUE_SQL: &str = r#"
     INSERT INTO isahl_audit.audit_outbox
-        (table_schema, table_name, record_id, action,
+        (id, table_schema, table_name, record_id, action,
          changed_fields, old_values, new_values,
          performed_by_id, performed_by_email, transaction_id,
          session_id, request_path, request_method, context)
-    VALUES (COALESCE($1, 'isahl'), $2, $3, $4, $5, $6, $7, $8, $9,
+    VALUES (isahl.gen_next_zuid(), COALESCE($1, 'isahl'), $2, $3, $4, $5, $6, $7, $8, $9,
             COALESCE($10, isahl.gen_next_zuid()::text),
             $11, $12, $13, $14)
     RETURNING id
@@ -274,8 +274,9 @@ pub async fn audit_row_batch(
 }
 
 /// 业务事务内插入（严格零丢失：与源数据写入同生共死）。
-pub async fn enqueue_tx(
-    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+/// 连接/事务连接内插入（调用方持有事务时与源数据同生共死）。
+pub async fn enqueue_conn(
+    conn: &mut sqlx::PgConnection,
     event: &OutboxEvent,
 ) -> Result<i64, sqlx::Error> {
     let tx_id = event.transaction_id.clone().or_else(AuditScope::current);
@@ -301,8 +302,15 @@ pub async fn enqueue_tx(
         .bind(event.request_path.as_deref())
         .bind(event.request_method.as_deref())
         .bind(&event.context)
-        .fetch_one(&mut **tx)
+        .fetch_one(&mut *conn)
         .await
+}
+
+pub async fn enqueue_tx(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    event: &OutboxEvent,
+) -> Result<i64, sqlx::Error> {
+    enqueue_conn(&mut *tx, event).await
 }
 
 // ── worker ───────────────────────────────────────────────────────────────
@@ -331,11 +339,11 @@ struct OutboxRow {
 
 const RELAY_SQL: &str = r#"
     INSERT INTO isahl_audit.data_change_logs
-        (table_schema, table_name, record_id, action, action_timestamp,
+        (id, table_schema, table_name, record_id, action, action_timestamp,
          changed_fields, old_values, new_values,
          performed_by_id, performed_by_email, transaction_id,
          session_id, client_ip, user_agent, request_path, request_method, context)
-    VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13::inet,$14,$15,$16,$17)
+    VALUES (isahl.gen_next_zuid(), $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13::inet,$14,$15,$16,$17)
 "#;
 
 /// Outbox 转写 worker：每进程内嵌一个（actix 后台任务）。
@@ -658,6 +666,64 @@ pub async fn fetch_primary_status_row_tx(
     .bind(entity_id)
     .fetch_optional(&mut **tx)
     .await
+}
+
+/// 主状态 **UPSERT（restore-aware）**——`ref_left` 全表唯一，软删行仍占键位：
+/// 裸 INSERT 会在「曾软删过状态」的实体上撞 `..._ref_left_key`（2026-11-11 WZ 实测）。
+/// 语义：无行 → 插入；有行（含软删）→ 复用该行、复活并把 ref_right 迁到新状态。
+/// 返回行 id（复用/新建同一契约）。
+const PRIMARY_STATUS_UPSERT: &str = r#"INSERT INTO isahl."zc_id_lifecycle_r_primary-status"
+       (ref_left, ref_right, created_by_id)
+     VALUES ($1, $2, $3)
+ON CONFLICT (ref_left) DO UPDATE
+        SET ref_right     = EXCLUDED.ref_right,
+            deleted_at    = NULL,
+            deleted_by_id = NULL,
+            updated_at    = NOW(),
+            updated_by_id = COALESCE(EXCLUDED.created_by_id,
+                                     isahl."zc_id_lifecycle_r_primary-status".updated_by_id)
+     RETURNING id"#;
+
+/// tx 版主状态 upsert（写状态唯一实现；调用方 MUST NOT 再写裸 INSERT）。
+pub async fn upsert_primary_status_tx(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    entity_id: i64,
+    status_id: i64,
+    created_by: Option<i64>,
+) -> Result<i64, sqlx::Error> {
+    sqlx::query_scalar::<_, i64>(PRIMARY_STATUS_UPSERT)
+        .bind(entity_id)
+        .bind(status_id)
+        .bind(created_by)
+        .fetch_one(&mut **tx)
+        .await
+}
+
+/// pool 版主状态 upsert（同上契约）。
+pub async fn upsert_primary_status(
+    pool: &PgPool,
+    entity_id: i64,
+    status_id: i64,
+    created_by: Option<i64>,
+) -> Result<i64, AliothError> {
+    upsert_primary_status_raw(pool, entity_id, status_id, created_by)
+        .await
+        .map_err(|e| AliothError::Database(e.to_string()))
+}
+
+/// pool 版（sqlx 原生错误——供返回 `sqlx::Error` 的服务层直接 `?`）。
+pub async fn upsert_primary_status_raw(
+    pool: &PgPool,
+    entity_id: i64,
+    status_id: i64,
+    created_by: Option<i64>,
+) -> Result<i64, sqlx::Error> {
+    sqlx::query_scalar::<_, i64>(PRIMARY_STATUS_UPSERT)
+        .bind(entity_id)
+        .bind(status_id)
+        .bind(created_by)
+        .fetch_one(pool)
+        .await
 }
 
 /// pool 版三态查询。

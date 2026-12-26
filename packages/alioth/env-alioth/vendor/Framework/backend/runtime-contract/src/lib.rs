@@ -4,11 +4,16 @@
 //! 由 `runtime-engine` 实现这些契约，`alioth-gen` 仅依赖本 crate 生成代码。
 
 pub mod behavior;
+pub mod exchange;
 pub mod extension;
 pub mod model_registry;
+pub mod refinement;
 
 // Re-export behavior types
 pub use behavior::*;
+
+// Re-export exchange types
+pub use exchange::*;
 
 // Re-export extension types
 pub use extension::*;

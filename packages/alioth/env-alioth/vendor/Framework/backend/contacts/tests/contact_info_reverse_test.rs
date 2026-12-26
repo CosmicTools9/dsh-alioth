@@ -24,25 +24,26 @@ const CODES: [&str; 3] = [
 ];
 
 async fn cleanup(pool: &PgPool) {
-    sqlx::query(
+    ::common::testing::cleanup_exec!(
+        pool,
         r#"DELETE FROM isahl."zc_id_contacts_rr_infos" WHERE ref_right IN (
-               SELECT id FROM isahl.zc_id_contact_infos WHERE code = ANY($1)
+       SELECT id FROM isahl.zc_id_contact_infos WHERE code = ANY($1)
            )"#,
+        &CODES[..]
     )
-    .bind(&CODES[..])
-    .execute(pool)
-    .await
     .ok();
-    sqlx::query(r#"DELETE FROM isahl.zc_id_contact_infos WHERE code = ANY($1)"#)
-        .bind(&CODES[..])
-        .execute(pool)
-        .await
-        .ok();
-    sqlx::query(r#"DELETE FROM isahl.zc_id_contacts WHERE code = $1"#)
-        .bind(CODES[0])
-        .execute(pool)
-        .await
-        .ok();
+    ::common::testing::cleanup_exec!(
+        pool,
+        r#"DELETE FROM isahl.zc_id_contact_infos WHERE code = ANY($1)"#,
+        &CODES[..]
+    )
+    .ok();
+    ::common::testing::cleanup_exec!(
+        pool,
+        r#"DELETE FROM isahl.zc_id_contacts WHERE code = $1"#,
+        CODES[0]
+    )
+    .ok();
 }
 
 async fn insert_contact(pool: &PgPool, code: &str) -> i64 {

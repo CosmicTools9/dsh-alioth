@@ -107,33 +107,30 @@ const FILE_KIND_SOFT_DELETE_SQL: &[&str] = file_kind_soft_delete_sqls![
 /// 清理 fixture：URL 链 + 全部 kind 表文件行软删 + 磁盘目录。
 async fn cleanup(pool: &PgPool, file_ids: &[i64]) {
     for id in file_ids {
-        let _ = sqlx::query(
+        let _ = ::common::testing::cleanup_exec!(
+            pool,
             r#"UPDATE isahl."zc_id_info-url" SET deleted_at = NOW()
-               WHERE id IN (SELECT s.fk_address FROM isahl."zc_id_stor-plc-url" s
-                            JOIN isahl."zc_id_file_rr_url" rr ON rr.ref_right = s.id
-                            WHERE rr.ref_left = $1)"#,
-        )
-        .bind(id)
-        .execute(pool)
-        .await;
-        let _ = sqlx::query(
+                   WHERE id IN (SELECT ar.ref_right FROM isahl."zc_id_stor-plc-url" s
+                    JOIN isahl."zc_id_file_rr_url" rr ON rr.ref_right = s.id
+                    JOIN isahl.zc_id_place_rr_address ar
+                      ON ar.ref_left = s.id AND ar.deleted_at IS NULL
+                    WHERE rr.ref_left = $1)"#,
+            id
+        );
+        let _ = ::common::testing::cleanup_exec!(
+            pool,
             r#"UPDATE isahl."zc_id_stor-plc-url" SET deleted_at = NOW()
-               WHERE id IN (SELECT rr.ref_right FROM isahl."zc_id_file_rr_url" rr
-                            WHERE rr.ref_left = $1)"#,
-        )
-        .bind(id)
-        .execute(pool)
-        .await;
-        let _ = sqlx::query(
+                   WHERE id IN (SELECT rr.ref_right FROM isahl."zc_id_file_rr_url" rr
+                    WHERE rr.ref_left = $1)"#,
+            id
+        );
+        let _ = ::common::testing::cleanup_exec!(
+            pool,
             r#"UPDATE isahl."zc_id_file_rr_url" SET deleted_at = NOW() WHERE ref_left = $1"#,
-        )
-        .bind(id)
-        .execute(pool)
-        .await;
+            id
+        );
         // 文件行：全部 5 张 kind 表（kind 由存储链解析，清理须全覆盖）
-        for sql in FILE_KIND_SOFT_DELETE_SQL {
-            let _ = sqlx::query(*sql).bind(id).execute(pool).await;
-        }
+        let _ = ::common::testing::cleanup_id(pool, *id, FILE_KIND_SOFT_DELETE_SQL).await;
         // 磁盘字节：整目录清理（覆盖改名后路径）
         for kind in ["document", "image", "avatar", "package", "ver_ctrl"] {
             let _ = std::fs::remove_dir_all(format!("./data/local-files/Alioth/{kind}/{id}"));
@@ -416,6 +413,104 @@ async fn chat_document_extensions_accepted() {
     cleanup(&pool, &file_ids).await;
 }
 
+// ── 音视频附件（upgrade-file-manager-av-extensions）────────────────────────
+
+/// 音视频扩展名经 `/api/files`（Document kind，缺省 tableKind）MUST 可上传，并按真实
+/// `audio/*` / `video/*` 供下载（字节还原）；伪造容器头 MUST 400——8 个新扩展名全部有
+/// 固定签名魔数判据，不留免检兜底。
+#[tokio::test]
+async fn av_document_extensions_accepted() {
+    let pool = connect_test_db().await;
+    let state = setup_state(pool.clone()).await;
+
+    // (文件名, 最小合法容器头, 下载 Content-Type)
+    let cases: &[(&str, &[u8], &str)] = &[
+        ("voice.wav", b"RIFF$\x00\x00\x00WAVEfmt ", "audio/wav"),
+        ("voice.ogg", b"OggS\x00\x02\x00\x00", "audio/ogg"),
+        ("voice.opus", b"OggS\x00\x02\x00\x00", "audio/ogg"),
+        (
+            "voice.m4a",
+            b"\x00\x00\x00\x18ftypM4A \x00\x00\x00\x00M4A mp42isom",
+            "audio/mp4",
+        ),
+        (
+            "voice.mp3",
+            b"ID3\x03\x00\x00\x00\x00\x00\x00",
+            "audio/mpeg",
+        ),
+        (
+            "clip.mp4",
+            b"\x00\x00\x00\x18ftypisom\x00\x00\x02\x00isomiso2",
+            "video/mp4",
+        ),
+        (
+            "clip.mov",
+            b"\x00\x00\x00\x14ftypqt  \x00\x00\x00\x00qt  ",
+            "video/mp4",
+        ),
+        (
+            "clip.webm",
+            &[0x1A, 0x45, 0xDF, 0xA3, 0x01, 0x00, 0x00, 0x00],
+            "video/webm",
+        ),
+    ];
+
+    let mut file_ids = Vec::new();
+    for (name, body, mime) in cases {
+        let resp = http_upload(&state, USER_A, "Alioth", name, body, &[]).await;
+        assert!(
+            resp.status().is_success(),
+            "{name} 上传应成功（Document kind 须覆盖音视频族）: {}",
+            resp.status()
+        );
+        let up = json_body(resp).await;
+        let file_id: i64 = up["id"].as_str().unwrap().parse().unwrap();
+        assert_eq!(up["fileSize"], body.len() as i64, "{name} 大小");
+
+        let resp = download_file(
+            req_with_user(USER_A, "Alioth"),
+            web::Data::new(state.clone()),
+            web::Path::from(file_id),
+        )
+        .await
+        .expect("download");
+        assert_eq!(
+            resp.status(),
+            actix_web::http::StatusCode::OK,
+            "{name} 下载应 200"
+        );
+        assert_eq!(
+            resp.headers()
+                .get(actix_web::http::header::CONTENT_TYPE)
+                .and_then(|v| v.to_str().ok()),
+            Some(*mime),
+            "{name} 下载 Content-Type 应为真实 MIME"
+        );
+        let bytes = actix_web::body::to_bytes(resp.into_body()).await.unwrap();
+        assert_eq!(&bytes[..], *body, "{name} 字节应还原");
+        file_ids.push(file_id);
+    }
+
+    // 伪造容器头 → 400（magic 校验）
+    let fakes: &[(&str, &[u8])] = &[
+        ("fake.mp4", b"plain text, not a media container"), // 文本冒充
+        ("fake.wav", b"RIFF$\x00\x00\x00AVI LIST"),         // RIFF 非 WAVE
+        ("fake.mp3", &[0xFE, 0xFF, 0x00, 0x00]),            // 非帧同步
+        ("fake.webm", &[0x1A, 0x45, 0xDF, 0xA4, 0x00]),     // EBML 头错
+        ("shift.mp4", b"\x00\x00\x00\x0Cmoovftyp"),         // ftyp 偏移错位
+    ];
+    for (name, body) in fakes {
+        let resp = http_upload(&state, USER_A, "Alioth", name, body, &[]).await;
+        assert_eq!(
+            resp.status(),
+            actix_web::http::StatusCode::BAD_REQUEST,
+            "{name} 伪造容器头应 400"
+        );
+    }
+
+    cleanup(&pool, &file_ids).await;
+}
+
 // ── 存储键合法性：含空格/中文的原名（批注 cc97d23f 回归）─────────────────
 
 /// 批注 cc97d23f：原名含空格的附件（`杭州热联-华畅 2026年协.pdf`）在本地后端 500
@@ -445,7 +540,10 @@ async fn unsafe_filename_chars_are_key_safe_end_to_end() {
     let stored: String = sqlx::query_scalar(
         r#"SELECT u.path FROM isahl."zc_id_file_rr_url" rr
            JOIN isahl."zc_id_stor-plc-url" s ON s.id = rr.ref_right
-           JOIN isahl."zc_id_info-url" u ON u.id = s.fk_address
+           JOIN LATERAL (SELECT ar.ref_right FROM isahl.zc_id_place_rr_address ar
+                          WHERE ar.ref_left = s.id AND ar.deleted_at IS NULL
+                          ORDER BY ar.id DESC LIMIT 1) ar ON TRUE
+           JOIN isahl."zc_id_info-url" u ON u.id = ar.ref_right
            WHERE rr.ref_left = $1"#,
     )
     .bind(file_id)
@@ -488,7 +586,10 @@ async fn unsafe_filename_chars_are_key_safe_end_to_end() {
     let renamed: String = sqlx::query_scalar(
         r#"SELECT u.path FROM isahl."zc_id_file_rr_url" rr
            JOIN isahl."zc_id_stor-plc-url" s ON s.id = rr.ref_right
-           JOIN isahl."zc_id_info-url" u ON u.id = s.fk_address
+           JOIN LATERAL (SELECT ar.ref_right FROM isahl.zc_id_place_rr_address ar
+                          WHERE ar.ref_left = s.id AND ar.deleted_at IS NULL
+                          ORDER BY ar.id DESC LIMIT 1) ar ON TRUE
+           JOIN isahl."zc_id_info-url" u ON u.id = ar.ref_right
            WHERE rr.ref_left = $1"#,
     )
     .bind(file_id)

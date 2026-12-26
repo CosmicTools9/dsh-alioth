@@ -3,7 +3,7 @@ pub mod handler;
 use actix::{Actor, ActorContext, AsyncContext, StreamHandler};
 use actix_web::web;
 use actix_web_actors::ws;
-use dashmap::DashSet;
+use concurrent_map::{DashMap, DashSet};
 
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
@@ -39,7 +39,7 @@ pub struct AuditFilters {
 
 pub struct AuditWsServer {
     clients: DashSet<Uuid>,
-    subscriptions: dashmap::DashMap<Uuid, AuditFilters>,
+    subscriptions: DashMap<Uuid, AuditFilters>,
     sender: broadcast::Sender<WsMessage>,
 }
 
@@ -48,7 +48,7 @@ impl AuditWsServer {
         let (sender, _) = broadcast::channel(1000);
         Self {
             clients: DashSet::new(),
-            subscriptions: dashmap::DashMap::new(),
+            subscriptions: DashMap::new(),
             sender,
         }
     }

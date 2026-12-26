@@ -46,6 +46,29 @@ async fn fetch_enabled(pool: &PgPool, code: &str) -> Result<Option<bool>, sqlx::
     Ok(raw.flatten().map(|v| parse_enabled(&v)))
 }
 
+/// 读取任意 JSON 配置（`settings` 列），行缺失/软删 ⇒ `None`。
+///
+/// 用 `settings::text` + serde 解析，避免给 `common` 引入 sqlx `json` feature；
+/// 解析失败按 `sqlx::Error::Decode` 上抛（调用方 fail-closed）。
+pub async fn get_json(pool: &PgPool, code: &str) -> Result<Option<serde_json::Value>, sqlx::Error> {
+    let raw: Option<Option<String>> = sqlx::query_scalar(
+        r#"SELECT settings::text
+             FROM isahl."zc_id_prot-env_config"
+            WHERE code = $1 AND deleted_at IS NULL
+            ORDER BY id DESC
+            LIMIT 1"#,
+    )
+    .bind(code)
+    .fetch_optional(pool)
+    .await?;
+    match raw.flatten() {
+        Some(text) => serde_json::from_str(&text)
+            .map(Some)
+            .map_err(|e| sqlx::Error::Decode(Box::new(e))),
+        None => Ok(None),
+    }
+}
+
 /// JSONB 文本 → 布尔。仅显式真值视为开启，其余（含 `"false"`/空串/`"0"`）为关闭。
 fn parse_enabled(raw: &str) -> bool {
     matches!(

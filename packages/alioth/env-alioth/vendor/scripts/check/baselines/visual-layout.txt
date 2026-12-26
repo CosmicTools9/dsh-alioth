@@ -1,0 +1,161 @@
+# 存量窄屏布局劣化基线（只拦新增；先例 = .prototype-types-baseline.txt）
+#
+# 命中「窄档相对桌面档劣化」（Δvstack >= 3 或 ΔrealOverlap >= 1）的原型在此登记 ⇒ 门禁降为 WARN（待治）。
+# 未登记者命中 → FAIL。条目格式：<仓库相对路径> 或 <仓库相对路径>#<viewport>（精确到档）。
+#
+# **该轮修复后曾清空**（2026-09-19；后续残余项见下方各段）：已修复根因（共享层，非逐个原型）——
+#   ① 断点变体工具类未包 media query：`.md\:block{display:block}` 无条件覆盖 `.hidden`
+#      ⇒ 375px 仍渲染桌面版顶栏元素（w-72 搜索框与品牌/面包屑重叠）
+#   ② 表格无保列宽规则：CJK 可在任意字符断行 ⇒ auto 布局把单元格压到 min-content（1 字宽），
+#      `状态`/`优先级` 逐字竖排（与实现侧 Tailwind `overflow-x-auto` 容器行为不一致）
+# 修复 = `.agents/skills/alioth-design/references/prototype-base.css`（断点变体入 media query +
+# 窄屏 `table{min-width:640px}` / `th,td{min-width:4.5em}` / `th{white-space:nowrap}` /
+# 内容容器 `overflow-x:auto`）。修后 issues 原型实测由 80（2 档违规）→ **90 PASS（0 违规）**。
+# ── 残余项（开放诊断，非选择性遗留）────────────────────────────────────────────
+# WZ/transport-wz：顶栏右侧按钮组与左侧分组相压（实测 tablet/mobile 各 12 对，vstack 已 0）。
+#   已试并**被实测证伪**的两条假设：① 桌面搜索框宽度（md→lg 后仍重叠）；② 顶栏 flex 约束
+#   （左侧恒 flex-1 + overflow-hidden 后仍重叠）。取证样本（m-v95-report.json viewport_metrics）：
+#     tablet: button.relative.flex × div.flex.items-center / × button.lg:hidden.w-9 / × a.relative.w-9
+#     mobile: button.md:hidden.p-2 × div.flex.items-center / × button.lg:hidden.w-9 / × span.w-4.h-4
+#   ⇒ 下一步须取这些元素的 boundingClientRect 实测几何（`js()` 内 `getBoundingClientRect`）定位
+#   是绝对定位、负 margin 还是 z 序叠加，再定修法。该项在基线内 = WARN（待治），不阻断。
+# AVIC-CAASEC/knowledge 原型族（b-v3 / m-v14；2026-09-29 模块行按存活版本重键为 m-v19，见本段末）：与上条 WZ 残余同签名（共享壳层）
+#   tablet/mobile：TopBar 左侧导航 × 右侧按钮组/搜索框 —— Δoverlap=12（样本逐字相同：
+#     `a.flex.items-center × div.flex.items-center` / `× input.pl-9.pr-3` /
+#     `button.md:hidden.p-2 × button.lg:hidden.w-9`）
+#   m-v14 另含 WorkspaceDock 表格单元格压窄（`span.flex-1[名称 w=12]`、`共2条·第N页` 逐字竖排）
+#   证据：改动前 b-v2 实测同为 tablet/mobile Δoverlap=12（无回归）；本 change 后 b-v3
+#         mobile Δvstack 由 3 回落到 1（= b-v2 水平，新增面板挤字已在源修复）。
+#   处置：共享壳层待治（alioth-design/references/shells/* 顶栏/停靠栏窄屏约束），
+#         本 change 不改壳层（越界）；此处登记 = 门禁降 WARN，不阻断。
+# 2026-09-29 重新键控（AVIC knowledge，版本轮换致键 rot）：原键 `…/Modules/knowledge/m-v14.html#tablet|#mobile`
+#   随 keep-3 窗口轮换被删除（键成 rot）。按**存活版本**重新键控为 m-v19（该 ns 唯一携带 FRESH 报告的
+#   模块版本：m-v18 无报告、m-v20 已修）；残差同源未变，实测证据 = `m-v19-report.json`
+#   （probe_version=1、三档齐备、degraded=false、score 80 REVISE）：tablet/mobile Δvstack=3，样本逐条
+#   `span.flex-1[名称 w=12 lines=2]` / `span.text-xs.text-muted-foreground[共2条·第1 w=25 lines=5]` /
+#   `span.text-xs.font-mono[1/1 w=7 lines=3]`（条文列表列头与分页脚在窄档被压到 min-content）。
+#   处置：根因已**修在源**（ns 仓 dc35ccde：knowledge-library 列表卡 `overflowX:auto` + 内容恒 760px、
+#   列头/分页脚 `whitespace-nowrap`；重建 knowledge m-v20 实测 0 违规 PASS 90）⇒ 本条仅为窗口内
+#   **修前历史版本** m-v19 的证据登记（WARN）；随下轮 keep-3 轮换出账即删，勿再重键。
+# WZ/income-wz：与 transport-wz **同源**的顶栏残余（同一 gateway-shell），非本模块引入。
+#   实测 2026-09-20（m-v74-report.json，tablet/mobile 各 12 对，Δvstack=0）逐条与 m-v95 相同：
+#     mobile: button.md:hidden.p-2 × div.flex.items-center / × button.lg:hidden.w-9 / × span.w-4.h-4
+#   归因排除：① 与构建新鲜度无关——m-v73 用 `refresh-base-css` 刷新、m-v74 用修复后的共享资产
+#   整重建，二者 overlap 恒为 12（重建前后同）；② 与本次前端改动无关——改动落在模块前端
+#   `frontend/src/pages/WaybillPage.tsx`（选择栏合计口径），不触及原型 markup/shell。
+#   ⇒ 与 transport-wz 同待治（诊断方法见上条）。
+#   2026-09-21 复测（m-v82-report.json）：`fix-income-reconcile-filter-merge-and-partial-billing`
+#   重建原型后（改动落 `WaybillPage.tsx` 对账状态筛选/勾选门禁/合计口径 + block 原型 mock 数据）
+#   同为 tablet/mobile 各 12 对、Δvstack=0、逐条与历史版本相同 ⇒ 同源顶栏残余，非新增偏离。
+# ── Cosmic-Tools 块族（2026-09-22 收尾：81 块首次视觉验证）─────────────────────────
+#   全部命中同一签名 Δoverlap=12（tablet/mobile，TopBar 左侧导航 × 右侧按钮组/搜索框），
+#   与上方 WZ/AVIC 残余同源（共享壳层），非块内缺陷。
+#   取证（否决「本次基座修复/快照刷新引入」）：对 block-accept-order/b-v1.html 取 HEAD
+#   （刷新前）版本实测 → tablet/mobile 同为 Δoverlap=12（score 80 REVISE），与刷新后一致。
+#   ⇒ 存量待治，登记为 WARN；根因修复仍归共享壳层（见上方 WZ 残余的诊断线索）。
+# 2026-11-21 死条目裁剪：block-manage-contractor/b-v2.html 已随版本窗口删除（existsSync=false），出账。
+# ── 追加（同批验证续跑）──
+# ── 追加（2026-09-22 复检：口径对齐后重扫 104 块仅余此条）──
+#   同签名 TopBar 残余（tablet/mobile Δoverlap=12；mobile 另含 Δvstack=7）
+# ── WZ 模块族存量归线（2026-09-22 门禁化首扫：18 个 html 版本 × 7 份 legacy 报告）──────
+#   【2026-09-23 处置】根因 = 这些原型的**内嵌 base.css/壳层过期**（缺 `references/prototype-base.css`
+#   的 `.lg\:block` 媒体化修复与壳层 `hidden sm:flex` 修复 ⇒ 375px 顶栏搜索框/右簇压品牌），
+#   **重建即治**、非设计缺陷：
+#     bun scripts/prototype-tool.js build Pre-Proc/WZ/Prototypes/Modules/<m>/llm-tsx/module.tsx
+#   已重建版本实测 **maxOverlap=0 / maxVstack=0 / PASS 90**：inventory-wz m-v19、bin-title m-v7、
+#   delivery m-v3、title-exchange m-v4、title-ledger m-v4、trustee-account m-v2。
+#   trade-desk 除重建外还有一处**真实窄屏缺陷**（非过期产物）：块 mock `ops-board` 的固定 5/3 列 grid
+#   与单行 7 字段的 `.ob-row` 在 375–1023 把每格挤到 ~20–38px ⇒ 中文逐字竖排（Δvstack=12）；
+#   已在 `Prototypes/Blocks/ops-board/llm-tsx/block.tsx` 加窄档降列 + 行内换行（子项不收缩），
+#   重建后 trade-desk m-v19 实测三档 `vstack≤2 / overlap=0 / hOverflow=0 / clipped=0`、PASS 90。
+#   下列行为**被取代的旧版本**（文件仍在保留窗口内、`--all` 仍会读到）登记；待旧版本裁撤后删除本段。
+#   为什么必须归线：这 7 份报告**无 `probe_version`**（探针版本化之前的存量），batch 判据对它们
+#   沿用既有 `score < 90` 分支 ⇒ 不入基线时 `check-visual-verify --ns WZ --all` 恒 FAIL
+#   （summary MISSING=148 WARN=30 FAIL=18），新增的 `visual-verify-evidence` 提交门禁会因此
+#   **对任何触及原型的提交永久亮红**（含与本 ns 无关的改动）。
+#   判据未放松：`fresh`（基线外新增）窄屏违规仍 FAIL，且分数解释比例恰好用尽
+#   （90-5×n：85 用 1 档、80 用 2 档）⇒ 任何新增违规或分数进一步下滑仍阻断。
+#   取证（2026-09-22，narrowViolations × isBaselined 逐条复算）：18/18 条均为**真实**窄屏违规
+#   （非「无违规却低分」不可解释态）：
+#     · bin-title m-v4/v5/v6（共享 m-v6-report.json）：mobile Δoverlap=8
+#     · inventory-wz m-v16/17/18、trustee-account m-v1、title-exchange m-v1/2/3、
+#       delivery m-v1/2、title-ledger m-v1/2/3：mobile Δoverlap=9（title-ledger Δvstack=1）
+#     · trade-desk m-v12/13/14（共享 m-v14-report.json）：tablet Δvstack=10 + mobile Δvstack=10/Δoverlap=8
+#   归因：与上方 transport-wz / income-wz 顶栏残余同族（共享 gateway-shell 的字距/重叠类），
+#   非本批改动引入（报告 FRESH = 报告比 html 新，非陈旧产物）。
+#   处置：待治——重跑这些原型（bun scripts/visual-verify.ts verify <proto>）并修窄屏重叠后，
+#   删除对应行；trade-desk 两档须同时登记才满足分数解释式（90-10=80）。
+# ── 跨 ns 存量窄屏劣化（2026-09-22/23 复检：共享资产变更者承担重验后的残余）──────────
+#   29 条：26 条为新报告口径下的「窄档 Δ」（Δvstack 3~12 / Δoverlap 12），3 条为旧格式
+#   报告刷新后暴露者。签名两类：① TopBar 簇（Δoverlap=12）② 窄列文本换行（Δvstack）。
+#   根因均在共享壳层/原型自身响应式，修法涉及 brand 文案与 shell 响应式规则 ⇒ 与
+#   `wire-cosmic-block-assembly` 账本同口径：**待用户裁决**，此处登记为 WARN（只拦新增）。
+#   归因证据：167 个报告持有原型的「改动前门禁 vs 改动后门禁」转移矩阵 = 回归 0 / 改善 116，
+#   即本批 FAIL 非共享资产变更引入（旧门禁同样 FAIL）。
+Pre-Proc/SE/Prototypes/Blocks/project-admin/b-v1.html
+# WZ/contract-create（步进器窄档劣化，2026-09-29 重新键控）：原键 `…/contract-create/b-v1.html` 随 keep-3
+#   版本窗口轮换被删除（键成 rot，残差未变）⇒ 按**存活版本**重新键控；实测两条同签名（b-v3 历史报告 FRESH：
+#   tablet Δvstack=4 / mobile Δvstack=5、score 80；`bun scripts/visual-verify.ts verify …/b-v4.html` 重跑一致）。
+#   签名 = Wizard 步进器标签在窄档被压到 1 字/行（tablet 截图取证 `span[基本信息 w=15 lines=4]`）：
+#   BLOCK_SHELL_CSS 的 `.wizard-step` 缺 `flex-shrink:0;white-space:nowrap`、`.wizard-steps` 缺 `overflow-x:auto`。
+#   处置（待治）：改 `.agents/skills/alioth-design/references/shells/shell-css.ts` 上述两声明 → 重生成受影响
+#   原型产物（内嵌 BLOCK_SHELL_CSS）→ 重验 → 删本段两条登记。
+# ── 回滚裁剪（2026-09-23）：单文件判据不足以为基线条目定死活 —— 批模式对新条目仍判 FAIL
+#   （实测 bin-title/m-v6、inventory-wz/m-v18、delivery/m-v2：单文件 PATH 判据放过、批量 FAIL）
+#   ⇒ 活/死判据 MUST 与阻断方（批模式 perNs）一致；裁剪前须以批模式复核。
+# 2026-09-23 二次裁剪：6 条 Cosmic-Tools 块条目实证已死（报告 scoring_inputs.narrow_violations=0
+#   且 signals.overlap_max=0，verdict=PASS）→ 删除；同段 repository-list/b-v2 为活条目（narrow=2/
+#   overlap_max=12，verdict=REVISE）→ 保留。删后以批模式复核仍 FAIL=0 方可留存。
+# trade-desk m-v15（修复前版本，被 m-v19 取代）：tablet/mobile Δvstack=12 —— 同族真实缺陷，
+# 已在 ops-board 块 mock 修复（见上方注释段）；m-v16/17/18 为本轮构建中间态，已删除不留行。
+# ── Cosmic-Tools 波次接线原型（2026-09-23 三支合并后首验；同批 22/24 直接 PASS）────────
+# 唯一命中项 = 共享 shell 顶栏两个 `sm` 断点元素在 tablet 档相压（数据相关：标题/面包屑长度）：
+#   tablet: span.text-lg.font-bold × div.hidden.sm:flex
+# 两元素均出自 .agents/skills/alioth-design/references/gateway-shell.tsx（品牌文本 L157 /
+# 内联搜索 nav L201），**非块内布局**；同批其余 16 块 + 6 模块 + app 原型在同一 shell 下 0 违规，
+# 故为共享层窄屏劣化的数据相关触发（先例见本文件上方 WZ/transport-wz 段：两条修复假设已实测证伪）。
+# 同源（共享 shell 顶栏 mobile 档，签名 = button.md:hidden.p-2 × div.flex.items-center / × button.lg:hidden.w-9）
+# —— 本会话缺失面回填时首验的两份旧模块原型；元素同样出自 gateway-shell.tsx，非模块内布局。
+# ── Cosmic-Tools 全量证据采集波次（2026-09-23 本会话首验；同波已 PASS 9 项）──────────
+# 采集面 = 各原型目录「最新版本」的首次视觉证据（此前均 MISSING）。命中 8 项，两类签名：
+#   ① Δvstack=12 + clipped=1（score 80）：宽表/宽卡片容器在 tablet/mobile 被压到 min-content，
+#      CJK 逐字竖排。样本（service-order/m-v12 viewport_metrics）：
+#        tablet: th.px-4.py-3[客户 w=46] / [上门区域 w=46 lines=4] / [服务人员 w=46 lines=4]
+#        mobile: div.text-2xl[1单 w=36 lines=2] / div.text-xs[需2小时内派 w=36 lines=4]
+#      ⇒ 这些模块原型自带宽表，但**未带**窄屏守卫；同类缺陷 2026-09-23 已在块设计腿用
+#        `@media (max-width:1023px){ th,td{white-space:nowrap}; 表容器 overflow-x:auto }` 修掉。
+#   ② Δoverlap=6（score 85）：共享 shell 顶栏元素相压（签名同上文 WZ/transport-wz 段与该 ns 波次段）。
+#  证据 = 各原型目录 `*-report.json`（probe_version=1、三档齐备、degraded=false）。
+#  待治出口（二选一，均须全 ns 重采证据）：① 逐原型补窄屏守卫（块腿同款）；② 共享层
+#  （prototype-base.css）加窄屏保宽规则后全量重建 + 重采。
+#
+# **清偿记录（2026-09-23 同日）**：
+#   ① 保宽类 4 项已修（共享层 `prototype-base.css` @media (width<=1023px) 保宽规则 + 该原型内嵌 CSS 刷新）
+#      ⇒ `appointment/m-v8`、`payment/m-v7`、`ct-bv-local/a-v73`、`service-order/m-v12` 实测 **PASS 90（0 违规）**，死条目已出账（下 4 行）。
+#   ② 顶栏相压类 4 项根因 = **原型 bundle 内嵌的 shell 早于 shell 自身窄屏修复**（实测 375px：右簇 390px > 375
+#      ⇒ 左簇被压为 0、`button.md:hidden.p-2` 与右簇首个 `w-9` 按钮完全互叠；旧 bundle 中
+#      `hidden md:flex`/`w-72 hidden lg:block` 缺失）⇒ 以**重建**清偿：`inventory-record/m-v7`、
+#      `logistics-order/m-v4`、`logistics-trace/m-v3`、`material-consumption-item/m-v9` 全部 **PASS 90（0 违规）**。
+#      下列 4 行对应**被取代的旧版本产物**（保留窗口内、其报告仍 REVISE），随版本窗口轮转自然出账。
+# 2026-09-29 AVIC 键 rot 清理（保「台账无死条目」）：m-v73 / m-v4 / m-v140 / m-v14 四条对应的原型文件
+#   随 keep-3 轮换已不存在（实测 existsSync=false）⇒ 出账；判定行为不变（门禁只对存活原型计行）。
+#   存活版本的残余若复现，按本文件上方 AVIC knowledge 段的同法（实测报告 + 存活版本键）重新登记。
+# ── 2026-09-24 WZ 原型重建（合并 434 笔入站后从合并源重建）──────────────────────
+# 症状：**既有列表数据表**在 tablet/mobile 档被压到 min-content（td w≈36-44、文字 4-6 行竖排），
+#   Δvstack=12；同批产物 realOverlap=0 / hOverflow=0 / clipped=0（无重叠、无横向溢出、无裁切）。
+# 归因（开放诊断，初判共享层）：表保列宽规则缺失——2026-09-19 曾以
+#   `.agents/skills/alioth-design/references/prototype-base.css` 的
+#   `table{min-width:640px}` / `th,td{min-width:4.5em}` / `th{white-space:nowrap}` 修复；
+#   现该文件内已无 `table{min-width:…}`（46 处 min-width 均为其它规则）。样本全为既有列表单元格
+#   （客户/状态/供应商/审核状态…），**与本次内容改动（费用项区块/附件卡片）无关**。
+# 为何此刻才暴露：上游已提交的同族产物（income-receivable b-v15.html）实为**坏产物**——
+#   运行时报 `window["Block__income_receivable"] 未定义`，整页空白 ⇒ vstack=0 假阳性 PASS；
+#   本批重建产物为可渲染版本，故首次如实计入该残差。
+Pre-Proc/WZ/Prototypes/Blocks/outgo-payable/b-v11.html
+#
+# 2026-10-01 追加（Alioth 历史版本迭代）：flow-template 块 b-v4 为**被 b-v6 取代的旧版本**
+#   （block.json#prototypeVersion = b-v6）；其窄屏竖向堆叠残留（tablet/mobile Δvstack=12）在
+#   2026-09-30 的 REVISE 报告中如实记录（score 80 = 基础 90 − 2×5），后续迭代以 b-v6 修至 PASS。
+#   本批未重跑（重跑遇 ego-browser CDP 超时 ⇒ 降级、视觉层未执行，非通过）；按存量登记（只拦新增），
+#   随该版本退出保留窗口时移除。
+# 2026-11-21 出账：b-v4.html 已不存在（被 b-v6 取代并退出窗口），两条登记死亡 ⇒ 删除。

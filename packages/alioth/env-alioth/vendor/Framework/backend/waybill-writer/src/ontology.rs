@@ -16,6 +16,8 @@ pub enum DkEntity {
     FreightProduct,
     /// 容量池产品/容量行（实现·范例·装载标准）
     CapacityConfig,
+    /// 标准产品模板（设计·范例·装载框架）——范例→实例的源头
+    StandardTemplate,
 }
 
 impl DkBinding for DkEntity {
@@ -23,6 +25,7 @@ impl DkBinding for DkEntity {
     fn coords(&self) -> ontology_binding::Coords {
         match self {
             DkEntity::TspTemplateLeg | DkEntity::CapacityConfig => ("GC", "FJA", "↓.BE"),
+            DkEntity::StandardTemplate => ("GC", "FJA", "↑.BE"),
             DkEntity::TspInstanceLeg | DkEntity::ConsignmentTrade => ("GC", "FJA", "↓_BE"),
             DkEntity::FreightProduct => ("GC", "FJA", "↑_BE"),
         }

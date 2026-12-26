@@ -34,7 +34,7 @@ pub struct ScanFinding {
 }
 
 impl ScanFinding {
-    fn error(code: &'static str, node_ref: Option<String>, message: String) -> Self {
+    pub(crate) fn error(code: &'static str, node_ref: Option<String>, message: String) -> Self {
         Self {
             code,
             severity: Severity::Error,
@@ -42,7 +42,7 @@ impl ScanFinding {
             message,
         }
     }
-    fn warning(code: &'static str, node_ref: Option<String>, message: String) -> Self {
+    pub(crate) fn warning(code: &'static str, node_ref: Option<String>, message: String) -> Self {
         Self {
             code,
             severity: Severity::Warning,
@@ -263,15 +263,10 @@ fn approver_config_present(node: &Value) -> bool {
         }
     }
     // legacy escalateTo（岗位名直写，无对象键）
-    if node
-        .get("escalateTo")
+    node.get("escalateTo")
         .and_then(|v| v.as_str())
         .map(|s| !s.trim().is_empty())
         .unwrap_or(false)
-    {
-        return true;
-    }
-    false
 }
 
 /// 结构检查（纯同步；①-③ + ④ 配置存在性）

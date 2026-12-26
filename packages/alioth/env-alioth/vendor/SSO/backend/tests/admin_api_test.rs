@@ -10,87 +10,6 @@ mod common;
 use ::common::testing::connect_test_db;
 use sqlx::PgPool;
 
-/// Create NGAC tables and a default policy class needed for the admin check.
-async fn create_ngac_tables(pool: &PgPool) {
-    sqlx::query(
-        r#"
-        CREATE TABLE IF NOT EXISTS isahl_auth.ngac_policy_class (
-            id BIGINT DEFAULT isahl.gen_next_zuid() NOT NULL,
-            o_name TEXT,
-            description TEXT,
-            created_at TIMESTAMP WITH TIME ZONE DEFAULT NOW() NOT NULL,
-            updated_at TIMESTAMP WITH TIME ZONE DEFAULT NOW() NOT NULL,
-            CONSTRAINT ngac_policy_class_pkey PRIMARY KEY (id)
-        )
-        "#,
-    )
-    .execute(pool)
-    .await
-    .expect("Failed to create ngac_policy_class table");
-
-    sqlx::query(
-        r#"
-        CREATE TABLE IF NOT EXISTS isahl_auth.ngac_user_attribute (
-            id BIGINT DEFAULT isahl.gen_next_zuid() NOT NULL,
-            o_name TEXT,
-            fk_policy_class BIGINT NOT NULL,
-            ancestor_ids BIGINT[] DEFAULT '{}',
-            children_ids BIGINT[] DEFAULT '{}',
-            property JSONB DEFAULT '{}',
-            created_at TIMESTAMP WITH TIME ZONE DEFAULT NOW() NOT NULL,
-            updated_at TIMESTAMP WITH TIME ZONE DEFAULT NOW() NOT NULL,
-            created_by_id BIGINT,
-            updated_by_id BIGINT,
-            deleted_at TIMESTAMP WITH TIME ZONE,
-            CONSTRAINT ngac_user_attribute_pkey PRIMARY KEY (id)
-        )
-        "#,
-    )
-    .execute(pool)
-    .await
-    .expect("Failed to create ngac_user_attribute table");
-
-    sqlx::query(
-        r#"
-        CREATE TABLE IF NOT EXISTS isahl_auth.ngac_user_rr_attribute (
-            id BIGINT DEFAULT isahl.gen_next_zuid() NOT NULL,
-            created_at TIMESTAMP WITH TIME ZONE DEFAULT NOW() NOT NULL,
-            updated_at TIMESTAMP WITH TIME ZONE DEFAULT NOW() NOT NULL,
-            created_by_id BIGINT,
-            updated_by_id BIGINT,
-            o_name TEXT,
-            fk_user BIGINT,
-            fk_user_attribute BIGINT,
-            assigned_at TIMESTAMP WITH TIME ZONE DEFAULT NOW(),
-            expires_at TIMESTAMP WITH TIME ZONE,
-            conditions JSONB DEFAULT '{}',
-            deleted_at TIMESTAMP WITH TIME ZONE,
-            CONSTRAINT ngac_user_rr_attribute_pkey PRIMARY KEY (id),
-            CONSTRAINT ngac_user_rr_attribute_fk_user_fkey
-                FOREIGN KEY (fk_user) REFERENCES isahl_auth.auth_users(id) ON DELETE CASCADE,
-            CONSTRAINT ngac_user_rr_attribute_fk_user_attribute_fkey
-                FOREIGN KEY (fk_user_attribute) REFERENCES isahl_auth.ngac_user_attribute(id) ON DELETE CASCADE
-        )
-        "#,
-    )
-    .execute(pool)
-    .await
-    .expect("Failed to create ngac_user_rr_attribute table");
-
-    // Ensure a default policy class exists（seed 幂等，不假设 id=1：
-    // policy class 主键由 isahl.gen_next_zuid() 动态生成）
-    sqlx::query(
-        r#"
-        INSERT INTO isahl_auth.ngac_policy_class (id, o_name)
-        SELECT isahl.gen_next_zuid(), 'default'
-        WHERE NOT EXISTS (SELECT 1 FROM isahl_auth.ngac_policy_class WHERE o_name = 'default')
-        "#,
-    )
-    .execute(pool)
-    .await
-    .ok();
-}
-
 struct TestUsers {
     regular: i64,
     admin: i64,
@@ -216,13 +135,12 @@ async fn cleanup(pool: &PgPool) {
     // Clean in dependency order。
     // 禁止全表 DELETE ngac_user_attribute / ngac_user_rr_attribute ——
     // 那会删除 005/019 seed 的 UA 与关联，破坏其他并行测试。
-    sqlx::query(
+    ::common::testing::cleanup_exec!(
+        pool,
         "DELETE FROM isahl_auth.ngac_user_rr_attribute \
          WHERE fk_user IN (SELECT fk_user FROM isahl_auth.auth_user_emails \
-                           WHERE email IN ('regular@test.local', 'admin@test.local'))",
+                   WHERE email IN ('regular@test.local', 'admin@test.local'))"
     )
-    .execute(pool)
-    .await
     .ok();
     // auth_user_emails 入边 FK 无 ON DELETE CASCADE：先删邮箱行，再删账号
     let ids: Vec<i64> = sqlx::query_scalar(
@@ -232,16 +150,18 @@ async fn cleanup(pool: &PgPool) {
     .fetch_all(pool)
     .await
     .unwrap_or_default();
-    sqlx::query("DELETE FROM isahl_auth.auth_user_emails WHERE fk_user = ANY($1)")
-        .bind(&ids)
-        .execute(pool)
-        .await
-        .ok();
-    sqlx::query("DELETE FROM isahl_auth.auth_users WHERE id = ANY($1)")
-        .bind(&ids)
-        .execute(pool)
-        .await
-        .ok();
+    ::common::testing::cleanup_exec!(
+        pool,
+        "DELETE FROM isahl_auth.auth_user_emails WHERE fk_user = ANY($1)",
+        &ids
+    )
+    .ok();
+    ::common::testing::cleanup_exec!(
+        pool,
+        "DELETE FROM isahl_auth.auth_users WHERE id = ANY($1)",
+        &ids
+    )
+    .ok();
 }
 
 #[tokio::test]
@@ -250,7 +170,6 @@ async fn test_admin_check_rejects_regular_user() {
     common::setup_schema(&pool)
         .await
         .expect("Failed to setup schema");
-    create_ngac_tables(&pool).await;
 
     let users = setup_users(&pool).await;
 
@@ -283,7 +202,6 @@ async fn test_admin_check_passes_for_admin_user() {
     common::setup_schema(&pool)
         .await
         .expect("Failed to setup schema");
-    create_ngac_tables(&pool).await;
 
     let users = setup_users(&pool).await;
 
@@ -316,7 +234,6 @@ async fn test_list_users_returns_all_users() {
     common::setup_schema(&pool)
         .await
         .expect("Failed to setup schema");
-    create_ngac_tables(&pool).await;
 
     let users = setup_users(&pool).await;
 

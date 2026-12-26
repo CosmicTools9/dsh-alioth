@@ -1,0 +1,668 @@
+# 基线（ratchet，只减不增）：每行一键，`#` 起始为注释
+# rule_reference: openspec/specs/spec-governance
+a11y-contract-tests::组件 MUST 绑定已采纳的 APG a11y 契约
+a2ui-integration::A2UI surface 范围 MUST 限定于聊天助手面
+a2ui-integration::A2UI 运行时 MUST 按需装载且边界可机械判定
+a2ui-integration::Basic 双 catalog MUST 读时回退且不迁移数据
+a2ui-integration::catalog 组件 MUST 单源声明并按流程扩展
+a2ui-integration::新增服务端 surface 动作 MUST 经 execute-action 与 NGAC
+a2ui-integration::既有 surface 动作 MUST 走前端桥且不写服务端
+a2ui-integration::服务端 surface 校验 MUST fail-closed
+a2ui-streaming::A2UI 渲染器 MUST 支持增量与多 surface 且保持状态
+a2ui-streaming::sendDataModel MUST 保持禁用
+a2ui-streaming::前端 MUST 累积流式帧并在 final 到达后权威替换
+a2ui-streaming::确定性 surface MUST 在 final 之前以 a2ui 帧增量下发
+after-sales-order-chain::CT 存量父表行只读兼容
+after-sales-order-chain::合同履行视图纳入售后单
+after-sales-order-chain::售后订单落专用子叶
+after-sales-order-chain::申诉入口与事件桥
+agent-output-components::agent 产物面组件族 MUST 经平台 token 实现
+agent-output-components::流式组件 MUST 支持确定性测试注入
+agent-relation-search::agent 数据工具行级 NGAC
+agent-relation-search::关系发现工具
+agent-relation-search::关系图编译期产物
+agent-relation-search::受控多级取数
+agent-relation-search::用户权限代理（fail-closed）
+agent-relation-search::越权拒绝与审计
+alioth-theory::工程约束来源分层
+alioth-theory::数据面分层形式化
+alioth-theory::理论基础数学形式化
+alioth-theory::理论文档与工程规约一致性
+alioth-theory::理论文档仅保留当前有效事实
+alioth-theory::理论覆盖主题清单
+api-error-envelope::requestId 追溯
+api-error-envelope::前端单点兼容
+api-error-envelope::统一错误信封
+api-resource-transport::CRUD hooks 委托同一 transport
+api-resource-transport::id 以字符串承载
+api-resource-transport::信封归一与分页标量回读
+api-resource-transport::列表分页 wire 键
+api-resource-transport::空态与失败可分
+api-resource-transport::自定义只读计算端点
+api-resource-transport::资源级 transport 单一实现
+api-scenario-event-stream::scenarioId 与 after 查询契约
+api-scenario-event-stream::共享 scenario SSE hook 单一实现
+api-scenario-event-stream::去重、退避与 403 分类
+api-scenario-event-stream::帧解析与对账
+app-design-specs::App design specs MUST describe runtime tokens
+app-design-specs::App specs MUST separate shared foundation from per-app binding
+app-design-specs::Each shipped app MUST have a design spec
+app-design-specs::Effect bans MUST be scoped, not contradicted
+appagent-page-templates::模板组件引用 MUST 为基板真实导出
+appagent-page-templates::脚手架 MUST 以具名页面模板起步
+appagent-vibe-eval::横评运行 MUST 经运行器单源
+appagent-vibe-eval::评分器 MUST 具备判别力
+appagent-vibe-eval::评测题库组件引用 MUST 可解析
+approval-designer-gaps::BPMN 导出按钮 MUST 触发导出而非保存
+approval-designer-gaps::scope-options 端点必须有集成测试覆盖
+approval-designer-gaps::设计器基础表单与规则配置可用
+approval-designer::员工精确化与员工优先
+approval-designer::存量图读兼容与编辑迁移
+approval-designer::审批人字段提供岗位/员工级联下拉
+approval-designer::岗位下拉与响应数据扩展
+approval-engine::SLA 超时升级通知
+approval-engine::publish 版本化与旧 DAG 退役
+approval-engine::seed 幂等与发布状态共存
+approval-engine::会签/或签/依次语义
+approval-engine::撤回端点
+approval-engine::条件表达式后端求值与选边
+approval-engine::节点角色物化与审批人解析
+approval-flow-editing::回退边以边级标记豁免成环校验
+approval-flow-editing::预置流程可编辑（managed 仅作来源标记）
+approval-leaf-template::注册审批 SLA 时长定位统一按 code
+architecture-rules::Service 后端分层方向 MUST 单向下行
+architecture-rules::架构规则 MUST 以规则表声明并由单一引擎求值
+architecture-rules::架构规则存量 MUST 清零（零容忍）
+architecture-rules::模块 src/pages MUST 保持扁平
+architecture-rules::模块前端跨模块引用 MUST 经包名与显式导出面并声明依赖
+auth-user-lifecycle::受保护账号与不可逆确认
+auth::认证 cookie 应用作用域隔离
+auth::访问令牌提取优先级
+auth::访问令牌提取优先级-detail-1
+backend-service-discipline::DB 错误映射与 tracing span
+backend-service-discipline::OpenActivity 门户后端域 module 承载业务规则
+backend-service-discipline::TLS/加密依赖优先 rustls 并强制裁决留痕
+backend-service-discipline::handlers 绕行 services 直引 repositories 检出即拒绝
+backend-service-discipline::repository 查询方法签名 MUST 使用泛型执行器
+backend-service-discipline::数据访问层按表族拆分且 HTTP 契约逐字保持
+block-granularity::Block 粒度 MUST 为业务域 × 操作闭环
+block-granularity::合并块 MUST 继承主视图成员的坐标并取 service 并集
+block-granularity::块声明 MUST 由实现模块承载且 app.json 归属面 MUST 列全归属块
+block-granularity::报告面块 MUST 以模型签发的独立 function 码判定块边界（MUST NOT 按视图轴合并）
+bridge-endpoint-integrity::事件族桥端点 MUST 按事件族根声明
+bridge-endpoint-integrity::桥端点双端声明
+bridge-endpoint-integrity::桥端点数据校验
+bridge-endpoint-integrity::概念漂移按三类分处置
+bridge-endpoint-integrity::概念精确匹配时豁免「全集祖先」剔除
+bridge-endpoint-integrity::缺桥报缺禁止借用
+build-freshness-guards::watcher 健康探测 MUST 为真探测
+build-freshness-guards::启动期重建 MUST 与运行期 watcher 同源收敛
+build-freshness-guards::编译/测试入口 MUST 消除「变化中的树」假错
+build-freshness-guards::运行期后端重构 MUST 以源码内容指纹收敛
+business-audit-domain::AVIC 证后监督审计双轨桥接
+business-audit-domain::会计审计操作实体
+business-audit-domain::审计取数导出端点
+business-audit-domain::审计项目主档与结论闭环
+chain-snapshot-domain-coverage::既有链路查询暴露报告
+chain-snapshot-domain-coverage::未知与截断必须不可判定
+charts-adapter::图表适配器 MUST 提供稳定 API 与惰性装载
+chat-ai::未配置提示时机 = 用户触发点
+comments-text-semantics::业务字段取值不得由 comments 反解析
+comments-text-semantics::种子写侧无 JSON 序列化产物
+commit-history-integrity::合并提交父数塌缩 MUST 被门禁检出
+commit-history-integrity::已发布历史 MUST NOT 被静默重写
+commit-history-integrity::提交重写 MUST 保持 DAG 形状与内容
+consolidation-platform-support::`isahl_static` MUST 提供成本与利润统计视图供 ns 只读消费
+consolidation-platform-support::`mv_inventory` 就绪状态 MUST 可在健康面与指标面观测
+consolidation-platform-support::组织节点集合 MUST 以 `zc_id_subj-org` 单一片段同源
+contract-row-ngac::合同行的创建者授权由派生层判定（写件单写）
+contract-writer::Framework 合约写件单一实现
+contract-writer::一式两份镜像约定
+contract-writer::事务语义
+contract-writer::形态派生单一源
+contract-writer::跨 namespace 复用与依赖边界
+contract-writer::镜像生命周期
+coordinate-derivation::坐标态位派生单一来源
+credential-ocr::OCR 依赖国内源安装
+credential-ocr::生僻姓氏姓名兜底识别
+credential-ocr::证件上传自动识别
+data-surface-one-screen::DataTable MUST call hooks unconditionally across empty and data states
+data-surface-one-screen::dropdown panels MUST bound height by available viewport space
+data-surface-one-screen::one-screen table and list rules MUST have one executable truth source
+data-surface-one-screen::page chrome MUST NOT scroll with the data body
+data-surface-one-screen::prototype CSS vocabulary MUST cover one-screen utilities
+data-surface-one-screen::scroll ownership MUST be a declared seam
+data-surface-one-screen::table and list geometry MUST be owned by one data surface module
+data-surface-one-screen::table title row and header row MUST be fixed in frontend design guidance
+database::演示种子不得写入旧版开票残留表
+db-diffusion-channel::模型同步环境自检与自愈
+db-uid-defaults::id 类归属判据 MUST 以结构锚判定，MUST NOT 以名字模式推断
+db-uid-defaults::id 默认值规则判据 MUST 接入门禁并以 ratchet 基线收敛存量
+db-uid-defaults::isahl_audit 日志表 id 必须有数据库侧默认值
+db-uid-defaults::uid 表 table_code 必须满足继承拓扑序
+db-uid-defaults::uid 表码声明 MUST 以模型级种子文件受控管理
+db-uid-defaults::源码内嵌 SQL 的 id 生成器 MUST 与目标表 id 列同类
+db-uid-defaults::种子 id 生成器 MUST 与目标表 id 列默认值同类
+db-uid-defaults::继承链判定 MUST 复用 DB 设施且成员清单 MUST NOT 入仓
+db-uid-defaults::缺默认值修复 MUST 恢复已声明码
+db-uid-defaults::表码 MUST 落在 15 位预算内且各层物化值与登记一致
+db-uid-defaults::表码前沿 MUST 只由 uid 类登记推进
+db-uid-defaults::表码迁移 MUST 按行判定并保留夹具 id 空间
+db-uid-defaults::软引用随迁 MUST 按映射成员资格，悬挂判据 MUST 按值的 id 归属表
+deploy-per-namespace-db::pre 层启动链 MUST 消费本层 ns env 且晋升 MUST 先行证明可启动
+deploy-per-namespace-db::pre 层启动链 MUST 经 ns-seed-load 装入 ns 内容种子
+design-component-catalog::agent 组件索引 MUST 由 manifest 派生
+design-component-catalog::manifest 形状 MUST 确定且可机读
+design-component-catalog::组件目录生成物 MUST 单源派生
+design-skill-quality::Design critique MUST score concept before execution
+design-skill-quality::Named brands and products MUST be verified before design
+design-skill-quality::New prototype designs MUST pass a three-direction gate
+design-skill-quality::Prototype delivery MUST include a mechanical acceptance pass
+design-skill-quality::Visual verification MUST pass a 98-line on a measured 100-point score
+design-system-truth::component contracts MUST be derived from runtime source
+design-system-truth::design spec authority MUST be consolidated
+design-system-truth::shared UI concepts MUST converge on single deep modules
+design-system-truth::shared component Tailwind sources MUST be centralized
+design-system-truth::token truth MUST project to docs and consumers
+design-system-truth::zero-consumer shims and duplicate primitives MUST be removed
+dev-env-dep-selfheal::dev-gateway FE 依赖缺失自动自愈
+dev-env-dep-selfheal::dev-gateway FE 启动后有界就绪确认
+dev-tooling::dev 入口一致性
+dev-tooling::dev 启动 DB 前置门禁
+dev-tooling::dev-gateway 槽位校验(交互自愈)与端口自动抢占
+dev-tooling::dev-gateway 组合根前置门禁（零服务 ns 诊断）
+dev-tooling::namespace 创建时自动登记端口槽位
+dev-tooling::namespace 登记一站式命令（脚本面自动更新）
+dev-tooling::namespace 运行时注册表统一格式与活性判定
+dev-tooling::release-to-namespace 按槽位生成并对齐存量 .env
+dev-tooling::同 ns 并发启动锁
+dev-tooling::端口槽位表完整性与工具链消费
+devtools::alter-table-inherit 标识符兼容 Alioth 连字符命名
+devtools::alter-table-name 委托模型表改名实现
+devtools::attach 前必须补齐新父表缺失列
+devtools::叶表与中间表的分级策略
+devtools::继承修订必须单事务原子提交
+dispatch-carrier::承运商结算/应付账单统一取值
+dispatch-carrier::派车显式选择承运商并落库
+dual-register-channels::OpenActivity 前端接线
+dual-register-channels::会话观测暴露身份类型
+dual-register-channels::内部注册通道身份约束
+dual-register-channels::外部主体注册通道
+dual-register-channels::外部注册审批事件与流程分派
+dual-register-channels::外部注册审批激活
+dual-register-channels::外部注册通道防护分级
+entity-list-pages::实体列表页工厂 MUST 提供声明式列表页生成能力
+entity-list-pages::行双击编辑导航 MUST 按四级回退解析
+exchange-ontology-studio::三镜头图工作台
+exchange-ontology-studio::交换视图因果时间轴
+exchange-ontology-studio::交换链以三正交轴观测
+exchange-ontology-studio::关系判定 Playground
+exchange-ontology-studio::图工作台可访问交互
+exchange-ontology-studio::坐标空间可观测
+exchange-ontology-studio::声明检查器
+exchange-ontology-studio::引用族分组
+exchange-ontology-studio::强类型图事实契约
+exchange-ontology-studio::新鲜度可观测
+exchange-ontology-studio::有界子图与可追溯派生
+exchange-ontology-studio::本体可能性注册表以 isahl_meta.meta_ontology 为唯一可查询真源
+exchange-ontology-studio::框架共享读层与 Agent 工具不变
+exchange-ontology-studio::模型中心专属页面
+exchange-ontology-studio::继承关系去重
+exchange-ontology-studio::语义图开关必须渲染真实内容
+exchange-ontology-studio::语义图焦点上下文与指针锚定详情
+exchange-ontology-studio::语义术语名与同义词可搜索
+exchange-ontology-studio::语义覆盖以字段级已批准语义为准
+exchange-ontology-studio::跨层映射与来源版本
+exchange-ontology-studio::页面结构主源是声明面
+exchange-ontology-studio::默认对象空间与继承骨架
+exchange-semantic-packet::JSON-LD、Turtle 与 SHACL 共享同一契约
+exchange-semantic-packet::语义与结构关系分离
+exchange-semantic-packet::语义包导出器
+exchange-semantic-packet::语义包是派生只读投影
+exchange-semantic-packet::语义包校验接口
+expression-engine::to_date_iso MUST 归一序列号与多形态文本日期
+expression-engine::to_date_iso_fmt MUST 按给定格式解析为 ISO 日期时间
+expression-engine::to_number MUST 数值归一且不可解析返回 ()
+expression-engine::上下文键契约
+expression-engine::删除期钩子的求值上下文
+expression-engine::单一文法作者面
+expression-engine::图承载面发布期校验
+expression-engine::手写写径的扩展钩子装配面
+expression-engine::扩展声明的运行期触发面
+expression-engine::批量删除的扩展钩子
+expression-engine::更新期钩子的求值上下文
+expression-engine::状态转换动作的运行期执行
+expression-engine::约束 `level` 的运行期语义
+expression-engine::自由函数 MUST 属注册白名单
+expression-engine::表达式写入侧校验
+expression-engine::表达式引擎唯一性
+expression-engine::规则声明的三项口径（trigger / blocking / action 形态）
+expression-engine::转换类受控函数 MUST 属纯解析白名单
+expression-engine::连字符与点号键 MUST 经索引语法引用
+expression-engine::门禁覆盖表达式方言
+external-entry::Block→Module→App 集成模式沿用
+external-entry::Deploy 端口自动分配
+external-entry::SSO 接口面区分
+external-entry::workspace-dock 精简
+external-entry::外部协同角色与数据属权
+external-entry::独立部署架构
+external-entry::登录后直达 App/index
+external-entry::目录拓扑按运行时归属拆分
+external-entry::简化运行时壳 activity-shell
+external-entry::认证三页保留
+external-subject-certification::业务端点认证门禁
+external-subject-certification::主体档案草稿维护
+external-subject-certification::企业侧审核与权限守卫
+external-subject-certification::前端认证旅程
+external-subject-certification::审批通过的落库效应
+external-subject-certification::提交审核与驳回重提
+flow-designer::DMN 决策表节点
+flow-designer::RuleBuilder 图形注入退役,字段参考与行级助手可选
+flow-designer::cc 抄送运行语义
+flow-designer::condition 节点与 decision 共用同一列表编辑器
+flow-designer::decision 节点属性面板收敛为只读说明 + 表达式列表
+flow-designer::仿真与图结构一致性
+flow-designer::图库删除与上下文指向
+flow-designer::图校验端点
+flow-designer::多选与批量操作
+flow-designer::实体创建自动触发
+flow-designer::导入链即时结构校验
+flow-designer::并发编辑冲突守卫
+flow-designer::撤销历史覆盖拖拽
+flow-designer::条件规则端到端可执行
+flow-designer::流程发起端点
+flow-designer::版本恢复
+flow-designer::画布可访问性
+flow-designer::节点增删换位的边索引完整性
+flow-designer::节点复制粘贴
+flow-designer::节点数据上下文自动识别
+flow-designer::表达式列表行语义与 dmn 写回保形
+flow-designer::运行时引擎与 AI 起草链路零改动
+flow-scope::上下文选项按流程范畴筛选
+flow-scope::流程列表展示范畴信息
+flow-scope::流程创建必须范畴化落位
+flow-scope::流程输入范畴绑定
+formal-verification::Lean 元定理机器验证
+formal-verification::定理公理依赖可审计
+formal-verification::形式化与理论文档同源
+framework-scope-boundary::各 ns 后端 MUST 为 Framework-data-api 的组合薄壳
+framework-scope-boundary::平台应用的模型级语义表达 MUST 经 Framework 能力
+frontend-design-repair::ns 档判定不得冒充平台结论
+frontend-design-repair::playbook 由 registry 生成且禁手改
+frontend-design-repair::修复后必须复检并二分遗留项
+frontend-design-repair::前端/设计技能统一路由到 doctor
+frontend-design-repair::前端设计与实现错误的单一检测入口
+frontend-design-repair::目录目标必须展开为文件
+frontend-design-repair::自动修复仅限再生成型
+frontend-form-state::校验值与提交值同源
+frontend-form-state::表单字段单一状态源
+frontend-form-state::请求 DTO 白名单覆盖提交字段
+gateway-persistent-jobs::任务可观测
+gateway-persistent-jobs::认领互斥与重试预算
+gateway-persistent-jobs::调度态持久与崩溃恢复
+gateway-release-platform::产物校验与回滚同权
+gateway-release-platform::凭证 write-only
+gateway-release-platform::部署审批强制
+gateway-style-packs::Appearance single mode writer
+gateway-style-packs::Mode axis remains class
+gateway-style-packs::Pack selection UI
+gateway-style-packs::Registry sync surfaces MUST equal the pack manifest
+gateway-style-packs::Style pack conformance gate
+gateway-style-packs::Style pack contract
+gateway-style-packs::Style pack host single writer
+gateway-style-packs::Style pack 映射表 MUST 以运行时数组为可检面
+id-json-precision::Alioth 全模型对象 ID 的 JSON 输出必须字符串化
+id-json-precision::前端 id 消费面纳入同规约门禁
+id-json-precision::自检自愈工具链
+inbox-messaging::发件箱 MUST 按发送方身份可见
+inbox-messaging::回复与删除 MUST 以发送方身份收敛
+inbox-messaging::站内信发送 MUST 落发送方联系方式
+inbox-messaging::站内信收件人 MUST 落联系方式 id
+inheritance-traversal::继承结构 MUST NOT 由文本推断
+inheritance-traversal::继承结构判定 MUST 经 DB 设施取得
+inheritance-traversal::继承遍历改写 MUST 证明结果集等价
+inheritance-traversal::继承遍历的递归项 MUST 只走 pg_inherits
+inheritance-traversal::该规则 MUST 常驻注入并可被加载表路由
+inherited-column-semantics::判据 MUST 含负例自测
+inherited-column-semantics::继承列清单 MUST 可从 DB 枚举
+inherited-column-semantics::继承列的契约绑定 MUST 跨叶一致
+inline-edit-table::Color 行着色
+inline-edit-table::URL 视图分享
+inline-edit-table::分组视图与组/全表聚合（Group + TOTAL/SUM）
+inline-edit-table::列 def 缺省单元格渲染
+inline-edit-table::列头菜单
+inline-edit-table::列宽拖拽
+inline-edit-table::列显隐（Fields）
+inline-edit-table::列重排
+inline-edit-table::单元格与表头渲染身份稳定
+inline-edit-table::命名视图管理与持久化
+inline-edit-table::多字段排序（Sort）
+inline-edit-table::多条件筛选（Filter）
+inline-edit-table::字段类型体系
+inline-edit-table::工具栏与行密度切换
+inline-edit-table::既有编辑/新增/删除契约回归
+inline-edit-table::树形层级
+inline-edit-table::状态药丸与样式 token 化
+inline-edit-table::筛选逻辑 AND/OR
+inline-edit-table::行内展开行（expandRowRender）
+inline-edit-table::行号点选与键盘导航
+inline-edit-table::行拖拽重排
+inline-edit-table::行详情抽屉
+inline-edit-table::行选择与批量操作栏
+inline-edit-table::视图状态一等公民
+interaction-infra::交互基建 MUST 分层且可测
+internal-mirror::Homebrew API 元数据默认 MUST 走 `/brew-api/` 境内 TUNA 回源镜像且 MUST 可回退直连
+internal-mirror::Homebrew bottle 默认 MUST 走境内 flat 镜像且 OCI `/brew/` MUST 保留为回退
+internal-mirror::OMP build target 口径 MUST 与资产清单同名而非与资产文件名同名
+internal-mirror::OMP 更新通道 MUST 经镜像站可达
+internal-mirror::`/brew-api/` 回源 MUST 境内直连且 MUST NOT 经 socks 出口隧道
+internal-mirror::`download`/`patch.url` MUST 为 https 且改写面 MUST 收敛到镜像站 TLS 前置
+internal-mirror::cask 预取 MUST 先探测各候选源速率并按实测择优（自动判定直连或镜像代理）
+internal-mirror::只读回源路由 MUST 单前缀单上游且缓存键 MUST 不含一次性凭据
+internal-mirror::镜像站 MUST 提供 `/brew-bottles/` flat bottle 路由且回源 MUST 境内直连 TUNA
+internal-mirror::镜像站 MUST 提供 `/postgresql/` 路由且 cask 预取 MUST 在慢源改走镜像并校验 sha256 后落 brew 缓存
+m2-integrated-dev-system::M2 挂载面与工作检出 MUST 跟随 origin
+m2-integrated-dev-system::代码前进 MUST 只经 fetch + merge
+m2-integrated-dev-system::双机角色与单写者域 MUST 显式约定
+m2-integrated-dev-system::巡检 MUST 定时落盘且可观测
+m2-integrated-dev-system::推送能力 MUST 分层且 fail-closed
+m2-integrated-dev-system::本机 MUST 有单命令状态面与取回命令
+m2-integrated-dev-system::模型发布 MUST 只经 Meta 应用，M2 MUST 跟随本机模型
+m2-integrated-dev-system::每轮执行前 MUST 快照未推提交
+m2-integrated-dev-system::结果回流 MUST 有两条独立通道
+m2-integrated-dev-system::隧道健康 MUST 可观测且定义降级路径
+machine-path-portability::受跟踪产物 MUST 归一化仓库根
+machine-path-portability::手写文件 MUST NOT 内嵌本机绝对路径
+meta-anomaly::全量编码重算 MUST 在异常巡检 UI 上常驻可用
+meta-anomaly::默认值巡检 MUST 覆盖继承默认值缺口
+meta-inheritance::父表默认值 MUST 被子表显式设置
+meta-inheritance::继承 attach 前 MUST 自愈父表缺失列
+meta-inheritance::自愈补列 MUST 同步本集合字段声明
+mirror-ownership-fields::镜像行字段口径 MUST 记录设计空与缺陷空
+mirror-ownership-fields::镜像行字段口径 MUST 记录设计空与缺陷空-detail-1
+mirror-ownership-fields::镜像行行级权属 MUST 与主行同源且非空
+mise-env-release-chain::层启动 MUST 以组件就绪为成功判据且端口释放 MUST 可判定
+model-code-alignment::Alignment detection MUST use the dev reference DB as the model baseline
+model-code-alignment::Closure MUST recheck to zero with baselines shrinking only
+model-code-alignment::Detection MUST cover the four alignment families in one sweep
+model-code-alignment::Repair direction MUST follow the ownership tier
+model-code-alignment::Verdicts MUST be read from output text and confirmed with --fail
+model-integrity::修复 MUST 按缺陷种类分派到既有实现
+model-integrity::无自动修复的种类 MUST 显式标注为人工
+model-integrity::旧修复端点 MUST 与模块语义一致且暂不删除
+model-integrity::诊断 MUST 产出一份带证据的缺陷清单
+model-publish::专用验证库 MUST 经人工批通道 bootstrap 且归属唯一
+model-publish::验证清理 MUST 留痕并在未生效时点名失败
+model-publish::验证目标库 MUST 由配置指定并在共享库上显式标注
+model-publish::验证结论 MUST 随产物落盘且截断不得破坏文本
+model-release-sync-surface::service 声明与 backend 实况一致（门禁覆盖）
+model-release-sync-surface::模型发布三面同批同步
+model-release-sync-surface::模型发布三面同批同步-part-2
+model-request-intake::产品域缺口检测 MUST 对已驳回申请按修订情况重提或标记待人工处理
+model-request-intake::变更申请 MUST 以结构化状态存储
+model-request-intake::基于驳回记录的重提 MUST 创建新申请并保留血缘
+model-request-intake::延迟与落地 MUST 携带可追溯凭据
+model-request-intake::申请模块 MUST NOT 执行模型落地
+model-request-intake::申请状态机 MUST 受限于六态迁移
+model-request-intake::移除 MUST 直接从队列出队并保留不可重提的终态墓碑
+model-request-intake::落地执行计划 MUST 支持 field_delete runner 复用模型中心字段删除
+model-request-intake::重提 MUST 支持按驳回意见覆盖字段并检测待重提记录
+model-request-intake::门禁 MUST 将已登记未物化的表视为可见不阻断项
+model-request-intake::驳回记录 MUST 留存且不可复活
+model-request-landing::accepted 申请 MUST 声明结果预期并落地核验
+model-request-landing::dict/other 落地 MUST 使用预置执行计划
+model-request-landing::table/bridge/field 落地 MUST 执行或验证结构变更
+model-request-landing::已接受申请 MUST 有受验证的落地通道
+model-request-landing::检测面 MUST 报告已接受未落地
+model-request-landing::落地 MUST 持久化执行证据
+model-request-landing::落地 MUST 机械执行预置计划
+model-seeds::自动审批开关与调度计划归属模型级种子
+model-seeds::认证授权域流程种子归属模型级
+model-table-rename::改名入口的校验与边界
+model-table-rename::改名必须传播全部结构化名称引用
+model-table-rename::更新端点不得单改 table_name
+model-table-rename::模型中心提供表名编辑入口
+model-table-rename::模型表改名必须单事务原子迁移
+model-table-rename::物理改名必须迁移索引、约束与序列名
+model-version-compare::升级路径 MUST 逐级列出真实中间版本
+model-version-compare::版本对比 MUST 基于已发布产物快照
+model-version-compare::版本抽屉契约 MUST 与服务端响应一致
+module-runtime-reachability::判据自测
+module-runtime-reachability::基线与登记册镜像
+module-runtime-reachability::多属模块可见性报告
+module-runtime-reachability::挂载形态无关的扫描面
+module-runtime-reachability::未挂载判定纪律
+module-runtime-reachability::模块运行时可达性判定
+namespace-approval-seeds::审批状态与 SLA 基态
+namespace-approval-seeds::审批通过自动创建主体并绑定
+namespace-approval-seeds::新 namespace 默认纳入认证域种子面与门禁
+namespace-approval-seeds::组件兜底收敛为运行面自检
+namespace-approval-seeds::自动审批通过开关
+namespace-approval-seeds::认证审批流程 namespace 种子禁持
+ngac-creator-grant-derivation::OA 层级引入时的同步扩展边界
+ngac-creator-grant-derivation::创建者授权由派生层单源判定
+ngac-creator-grant-derivation::唯一实现与全位消费
+ngac-creator-grant-derivation::派生分支与物理判定同序（deny-overrides 保持）
+ngac-creator-grant-derivation::物化层语义收窄为增量授权锚点
+notification-channels::偏好路由与免打扰
+notification-channels::投递可查
+notification-channels::渠道抽象与站内信兜底
+ns-frontend-toolchain::NS 前端依赖供给 MUST 经 Framework 扩展接口（禁止 overlay）
+ns-frontend-toolchain::ns 自持安装面 MUST 与 pnpm 锁自洽（冻结安装门禁）
+ns-frontend-toolchain::判据面 MUST fail-loud 且环境面失败 MUST 降级 warn
+ns-frontend-toolchain::前端依赖供给与解析 MUST 以 App 为隔离粒度（与 namespace 双层隔离）
+ns-seed-duplicate-retirement::ns 库种子重复行退役 MUST 先完成引用迁移
+openactivity-runtime::门户 god scene MUST 拆为纯状态 module + 列定义数据 + 装配层
+openactivity-runtime::门户前端 API 层 MUST 按域聚合
+operation-contracts::Framework 通过单一解析接口消费 NS 操作
+operation-contracts::发布校验并冻结操作契约版本
+operation-contracts::操作契约全程保持 ID 精度
+operation-contracts::操作契约由唯一模型生成链供给
+operation-contracts::操作契约进入唯一 OpenAPI 文档链
+operation-contracts::操作数据遵守既有写门与模型载体
+operation-contracts::无操作引用的旧流程保持兼容
+operation-contracts::流程执行仅使用注册执行体与受控事件
+operation-contracts::流程节点保存操作引用与数据绑定
+operation-contracts::输入表单与输出投影由契约派生
+org-management::任职桥覆盖三类主体
+org-management::岗位双桥语义钉死
+org-management::组织创建按叶表分工
+org-management::组织层级经 subj-org_rr_subordinate 桥表达
+org-management::组织管理实现唯一正主
+outgo-payment::付款申请单按单据状态页签过滤
+outgo-payment::资金状态中文回显
+parallel-orchestration::批量提交方 MUST 用私有索引完成路径限定提交
+portal-credential-option-gating::证件不满足的资源选项必须置灰并提示
+portal-flow-state-machines::effects 旁路语义
+portal-flow-state-machines::声明式转移收口
+portal-flow-state-machines::行为兼容迁移
+portal-realtime-push::授权主题与瞬态失效契约
+portal-realtime-push::连接鉴权与单连接
+portal-server-listing::属权谓词强制注入
+portal-server-listing::搜索折叠单源
+portal-server-listing::服务端分页信封
+portal-server-listing::行级授权导出
+portal-settlement::结算列表 SHALL 暴露确认态
+portal-waybill-transship::改派转驳必须校验司机车辆证件
+portal-waybill-transship::门户与平台运单列表显示转驳
+portal-waybill-transship::门户在途事故运单可转驳
+precommit-execution::DB 门禁 check MUST 经统一探活门
+precommit-execution::Seat Android string literals MUST be gated
+precommit-execution::codegraph sync MUST 不阻塞提交返回
+precommit-execution::commit 阶段 MUST 只承载 change-shape 门禁
+precommit-execution::gate 清单 MUST 数据化并表驱动执行
+precommit-execution::gate 表审计 MUST 校验 scope 正则合法性
+precommit-execution::gate 集合 MUST 可审计（防漏项）
+precommit-execution::hook 接线 MUST 有门禁护栏
+precommit-execution::hook 接线 MUST 有门禁护栏-part-2
+precommit-execution::ns 仓 git hook 逻辑 MUST 单源在平台
+precommit-execution::pre-push MUST NOT 重复执行已覆盖的 gate
+precommit-execution::push 与 merge 阶段 MUST 复用同一 gate 集
+precommit-execution::push 阶段执行 MUST 全局互斥且有界并行
+precommit-execution::push 阶段结论 MUST 支持同树复用
+precommit-execution::runner MUST 按波次执行并熔断
+precommit-execution::warn 级 check MUST 按领域相关运行
+precommit-execution::write-state checks MUST run serially before read-only checks
+precommit-execution::判定输入不可用 MUST 判为未验证并阻断
+precommit-execution::判定面降级 MUST fail-closed
+precommit-execution::剔除台账 MUST 无死条目
+precommit-execution::失败归因 MUST 有界
+precommit-execution::平台独占门禁 MUST 以 gate 表标记声明执行档位
+precommit-execution::平台独占门禁 MUST 以 gate 表标记声明执行档位-part-2
+precommit-execution::提交 MUST 只入队验证、MUST NOT 同步跑 repo-debt
+precommit-execution::提交阶段 MUST 在 push 验证进行中收缩并发
+precommit-execution::数据留档提交 MUST 只执行该域门禁
+precommit-execution::无判定能力的门禁 MUST NOT 占据执行位
+precommit-execution::无执行位门禁 MUST NOT 存在
+precommit-execution::显式选择的门禁 MUST 落执行位（skip MUST NOT 充当通过）
+precommit-execution::检查声明 MUST NOT 重复执行注册面
+precommit-execution::检查的 IO 与根 MUST 经唯一基座
+precommit-execution::纯只读 blocking check MUST 可并行执行
+precommit-execution::重门禁 MUST 共享全局 CPU 预算
+precommit-execution::长耗时门禁 MUST 以域内触发或通过态缓存降本
+precommit-execution::门禁 scope MUST 与其实际输入域一致
+precommit-execution::门禁增量缓存 MUST 以输入族为键且必须可逃生
+precommit-execution::门禁文件域 MUST 取自提交仓的索引域
+precommit-execution::门禁档位 MUST 由仓库角色判定
+precommit-execution::门禁档位 MUST 由仓库角色判定-part-2
+precommit-execution::预热 MUST 去抖并让路于活跃验证
+precommit-execution::预热 MUST 幂等
+precommit-execution::验证子进程 MUST 可收割
+precommit-execution::验证结论 MUST 与 gate 表版本绑定
+precommit-execution::验证结论签名 MUST 含门禁档位
+proc-align::Rust 侧引用字段对齐以 meta_fields 为唯一来源
+proc-align::对齐流程可执行且有门禁
+proc-align::运行时零 catalog 查询与静态 SQL
+proc-align::逐子表固化 _refs 行为，物理列名不入语义层
+proc-align::静态分发设施单源与逃逸口收口
+recall-support::召回模型缺口走人工通道
+recall-support::正向追溯读径
+recall-support::触发源接口位预留
+refs-rawvalue-passthrough::`_refs` 零树透传解码
+relation-junction-index-coverage::桥表查找索引覆盖
+relation-junction-index-coverage::索引覆盖门禁
+release-env-hygiene::发布面 env 模板不得携带 dev 逃生门开关启用值
+route-place-fence-map::线路地图现代线·点样式
+route-place-fence-map::线路起止场所围栏地图呈现
+route-stop-bridge::新建/编辑线路的地图选点建点交互
+route-stop-bridge::线路 stops 桥读写端点
+routine-formal-verification::形式探针失败必须闭合
+routine-formal-verification::形式证明常规执行位
+routine-formal-verification::必需工具链失败语义
+rule-inference::动作多重赋值契约
+rule-inference::单轮执行语义兼容
+rule-inference::受控内建函数注册表
+rule-inference::确定性冲突消解
+rule-inference::规则依赖图与迭代求值
+rust-toolchain-pin::Rust builder 镜像 MUST 与 pin 同版
+rust-toolchain-pin::Rust 工具链版本 MUST 单源声明于根 rust-toolchain.toml
+rust-toolchain-pin::Rust 已装判定 MUST 按 pin 身份，版本判定 MUST 数值比较
+scheduler-infra::调度执行多副本安全（advisory lock 抢占）
+se-budget::SAP 执行集成
+se-budget::SAP 未匹配 WBS 的主码回落
+se-budget::SAP 过账日期口径（序列号与日期单元格）
+se-budget::列表「挂靠项目」（挂到新工号）
+se-budget::审批服务接入（SE）
+se-budget::审批结果回写预算单状态
+se-budget::导入历史「重复」列与重复分录明细
+se-budget::差异分析与预警
+se-budget::执行情况包含区间聚合
+se-budget::报表与 BI
+se-budget::用户数据范围过滤
+se-budget::研发项目主数据管理
+se-budget::研发项目关系管理
+se-budget::科研工号预生成与使用情况
+se-budget::结构变更通道
+se-budget::结题项目清单
+se-budget::结题项目费用归结
+se-budget::详情返回来源列表
+se-budget::里程碑与计划统计
+se-budget::里程碑日期承载于项目时间线
+se-budget::里程碑维度统计与报表族
+se-budget::项目主数据编辑（与新建同一套页面）
+se-budget::项目关系面角色列与编辑入口
+se-budget::项目列表导出（列与新建/编辑表单一一对应）
+se-budget::项目包含管理
+se-budget::项目子工号与采购信息
+se-budget::项目结题动作
+se-budget::预算单审批状态与审计轨迹
+se-budget::预算执行控制
+se-budget::预算执行额与执行率展示
+se-budget::预算版本查询
+se-budget::预算编制与多级审批
+se-budget::预算调整与结算
+se-budget::预算跨年度复制
+seed-key-uniqueness::叶表内种子行键唯一
+seed-key-uniqueness::基线与不可判形态
+seed-key-uniqueness::种子行键唯一门禁接线
+seed-key-uniqueness::语义豁免 MUST 声明留痕
+semantic-capability-gap-governance::状态与处置闭环
+semantic-capability-gap-governance::登记检查常规执行与自证
+semantic-capability-gap-governance::语义能力缺口结构化单源
+service-isolation-granularity::Service 隔离粒度 = namespace；App 级 MUST 统一（MUST NOT 按 App 分化服务）
+service-isolation-granularity::Service 隔离粒度 = namespace；App 级 MUST 统一（MUST NOT 按 App 分化服务）-detail-1
+skill-ref-integrity::技能正文引用完整性必须可门禁
+spec-doc-runtime-alignment::图表实现真源 MUST 为 charts-adapter 与 AstryxChart/recharts
+spec-doc-runtime-alignment::知识索引种子下发通道表述 MUST 为 glob 重放
+spec-enforcement-substrate::NO_REGEX 检测 MUST 覆盖 TS/JS
+spec-enforcement-substrate::legacy 冻结判据与执行环境解耦
+spec-enforcement-substrate::元门禁 MUST 自身注册
+spec-enforcement-substrate::内联单测点名存在性判据
+spec-enforcement-substrate::凭据源文件权限 MUST 0600
+spec-enforcement-substrate::判据与规约 MUST 同源更新
+spec-enforcement-substrate::台账清单 MUST 完整可核（ledger inventory）
+spec-enforcement-substrate::基线 MUST 保持卫生（无死条目）
+spec-enforcement-substrate::基线写入的机器兜底
+spec-enforcement-substrate::基线归属与写入方唯一
+spec-enforcement-substrate::基线读取按归属过滤
+spec-enforcement-substrate::契约类门禁 MUST blocking
+spec-enforcement-substrate::存量登记 MUST 只减不增（禁合法化）
+spec-enforcement-substrate::工具输出 MUST NOT 落明文凭据
+spec-enforcement-substrate::新增规约类检查 MUST 经声明工厂登记
+spec-enforcement-substrate::检查接口 MUST 以退出码反映判定（禁假绿）
+spec-enforcement-substrate::版本覆盖 MUST 显式可见
+spec-enforcement-substrate::禁令执行面判据 MUST 单源且存量只减不增
+spec-enforcement-substrate::规约禁令 MUST 声明执行面
+spec-enforcement-substrate::规约符号引用 MUST 可解析且存在于所指文件
+spec-enforcement-substrate::负向代码形态禁令 MUST 由静态形态判据承担
+spec-enforcement-substrate::门禁判据 MUST 可自证（`--self-test`）
+sql-schema-qualification::应用侧 SQL 的模型表与 PostGIS 引用必须 schema 限定
+sql-schema-qualified-naming::原始 SQL 表名 MUST schema 与标识符分开书写
+subject-list-filter-semantics::主体列表默认筛选 MUST 为「雇员 / 组织」预设
+subject-list-filter-semantics::主体叶表判定 MUST 与会话状态无关
+subject-list-filter-semantics::停用/黑名单过滤 MUST 用同一码集
+subject-list-filter-semantics::分页排序 MUST 稳定
+subject-list-filter-semantics::列表与计数 MUST 共用同一筛选谓词
+subject-list-filter-semantics::前端 MUST NOT 复刻服务端筛选语义
+subject-list-filter-semantics::社会分类筛选 MUST 覆盖该分类的全部子类
+subject-mdm-code::主体 MDM 编码存储
+subject-mdm-code::基础信息维护入口
+subject-perspective-cognition::视角标签生产者的宿主锚点统一
+supplier-credential-gate::供应商创建必须登记证件
+supplier-credential-gate::证件类型单选与沿用
+supplier-credential-gate::运单创建校验证件有效性
+test-db-provisioning::自动化库健康判据 MUST 与本次应用的 DDL 源自洽
+theme-contrast-floor::文本色对对比度 MUST 达 AA 底线（棘轮）
+theme-probe-fixture::theming targets 探针 MUST 全量覆盖且单源派生
+theme-targets-contract::theming targets 清单 MUST 单源派生且轴可判
+theme-targets-contract::封闭轴政策 MUST 数据单源
+theme-targets-contract::模块 theme.css MUST NOT 覆盖封闭轴 target
+toolchain-mirror::/omp-cdn/ 产物 MUST 支持缓存切片与单次回源锁
+toolchain-mirror::OMP 更新通道改写三种产物地址形态
+toolchain-mirror::OMP 更新通道改写三种产物地址形态-part-2
+toolchain-mirror::patch_pending 时不得交付 patch 描述符
+toolchain-mirror::中继截断不得进入缓存
+toolchain-mirror::产物流式时限链 nginx MUST 不小于中继时限
+toolchain-mirror::产物跳数必须在代理日志留痕
+toolchain-mirror::元数据请求 MUST 有界重试而产物不得重试
+toolchain-mirror::新版本产物 MUST 在元数据改写后异步预热
+toolchain-mirror::校验后 GitHub release 兜底 MUST 仅在摘要逐字相等时启用
+toolchain-mirror::镜像站 MUST 直服并缓存构建产物字节
+trigger-write-path::可承载事务的触发器写入口
+ui-gap-components::基础缺口件 MUST 遵循既有基座范式
+vehicle-capacity::体积容量结构化录入与存储
+vehicle-capacity::单位字典族纳入 dict 白名单
+vehicle-capacity::载重单位绑定单位-重量字典
+wz-order::下单单价可改
+wz-order::框架与零价合同可下单
+wz-order::费用按订单单价计算

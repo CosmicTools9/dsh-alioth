@@ -25,7 +25,7 @@ import { readFileSync, existsSync } from 'node:fs';
 import { resolve, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { spawnSync } from 'node:child_process';
-import { html } from '../lib/parsers.ts';
+import { css, html } from '../lib/parsers.ts';
 import type { CheerioAPI } from 'cheerio';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -267,6 +267,30 @@ function evaluateResourceReferences($: CheerioAPI, htmlText: string): DimensionR
   return { dimension: 'Resource References', score, max: 5, issues };
 }
 
+/**
+ * 剔除 CSS 注释后的文本：经项目解析入口的 css-tree 分词器定位注释 token，按区间从原文切除，
+ * 其余字节不动（声明取值内部的注释也能剔除）。说明性注释里会出现「#f97316 ≈ 25 95% 53%」这类
+ * 色值对照，不是生效的取值。分词失败时原样返回——宁可多扫，不可漏扫。
+ */
+function cssWithoutComments(cssText: string): string {
+  try {
+    const cuts: Array<[number, number]> = [];
+    css.tokenize(cssText, (type: number, start: number, end: number) => {
+      if (type === css.tokenTypes.Comment) cuts.push([start, end]);
+    });
+    if (cuts.length === 0) return cssText;
+    let out = '';
+    let last = 0;
+    for (const [start, end] of cuts) {
+      out += cssText.slice(last, start);
+      last = end;
+    }
+    return out + cssText.slice(last);
+  } catch {
+    return cssText;
+  }
+}
+
 function evaluateCssTokens($: CheerioAPI, htmlText: string): DimensionResult {
   const issues: Issue[] = [];
   const styleBlocks = $('style')
@@ -304,7 +328,9 @@ function evaluateCssTokens($: CheerioAPI, htmlText: string): DimensionResult {
     }
   }
 
-  // Hardcoded hex/rgba colors outside of data URLs and SVG paths
+  // Hardcoded hex/rgba colors outside of data URLs and SVG paths.
+  // 只扫剔除注释后的文本：内嵌基座带色值对照注释时，连注释一起扫会让每个原型凭空多一条警告。
+  const scannableCss = styleBlocks.map(cssWithoutComments).join('\n');
   const suspiciousColor = /#[0-9a-fA-F]{3,8}\b|rgba?\s*\(/g;
   let match: RegExpExecArray | null;
   const allowedHardcodes = [
@@ -318,7 +344,7 @@ function evaluateCssTokens($: CheerioAPI, htmlText: string): DimensionResult {
     '#7c3aed',
     '#09090b',
   ];
-  while ((match = suspiciousColor.exec(allCss)) !== null) {
+  while ((match = suspiciousColor.exec(scannableCss)) !== null) {
     const value = match[0].toLowerCase();
     if (match[0].startsWith('rgb')) continue;
     if (!allowedHardcodes.includes(value)) {

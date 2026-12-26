@@ -1,6 +1,6 @@
 name: alioth-compose
 description: "应用组装 — app.json(全字段对齐 app.schema.json) + extensions/*.yaml + ESM 原型构建与校验"
-version: "2.4"
+version: "2.7"
 default_tools: [todo]
 tracks:
   - name: 应用组装验证
@@ -24,7 +24,7 @@ tracks:
         gates:
           - output_glob: "Pre-Proc/{ns}/Apps/{app}/extensions/*.yaml"
       - id: "1.4"
-        instruction: 构建 ESM 原型（prototype-tool.js build → a-v{N}.html）
+        instruction: 构建 ESM 原型（prototype-tool.js build → a-v<N>.html）
         tools: [read_file, run_command]
         schema: {type: object, required: [prototype_path]}
         gates:
@@ -45,7 +45,18 @@ tracks:
             args: ["scripts/check/check-app-frontend-isolation.ts", "--fail", "--ns", "{ns}"]
             timeout_sec: 120
 source:
-  content_sha256: 424d779d4089129d960e150e31f061569e99504a369a01e6b64163a119edb5dd
+  content_sha256: 2f4d7d34e0c44378e038735ee994a0a8e91a64f19544e303db9395bb898d9d73
+  # 2026-12-22 typed 内容修复（change fix-skill-adapter-config-drift；SKILL.md 未动，content_sha256 值不变）：
+  #   step 1.4 指令 `a-v{N}.html` → `a-v<N>.html`——instruction 正文的字面花括号会被 run_skill::template_var_names
+  #   扫成模板变量并以 gate-unresolved-template-var 拦截整次调用；契约 =
+  #   skill-adapters :: adapter-template-vars-are-path-contract。version 2.6 → 2.7
+  # 2026-12-07 重记：SKILL.md 增「宿主分派（自动组装）」与 OA/native 写前拒绝（upgrade-design-host-surfaces）
+  #   并修正渲染断言旧值 300 → 当前 MIN_TEXT=50；typed Track/Step/gate 保持默认 Gateway 自动链，不声称支持
+  #   OA/native；模板选择消费 Host Profile，本 adapter 不复制映射。version 2.5 → 2.6
+  # 2026-11-19 重记：SKILL.md 构建纪律行补「交付闭合（缺陷≠未覆盖）」（change harden-skill-delivery-closure）；
+  #   按统一规则 version 2.4 → 2.5
+  # 2026-10-17 重记：SKILL.md 工具表按实测修正（PIPELINE_TOOLS 17→18 件 + 补 refresh_manifest 行；复检 continue-check）
+  # 2026-10-15 重记：origin 6c4a3a398a（check-appagent-runtime-dirs-untracked）改写 SKILL.md 后漏记，按现行内容补记
   # 2026-10-08 重记：RSI 收尾（cae52e7a31）改写 flows 树形图后核验（finish-rsi-loop）
   # 2026-10-04 重记：SKILL.md description 收紧为判别式路由提示（fix-skill-routing-collisions）
   # 2026-10-02 重记：SKILL.md 补 config.blocks 实况与 App 隔离判据（align-agent-surfaces-with-frontend-isolation）

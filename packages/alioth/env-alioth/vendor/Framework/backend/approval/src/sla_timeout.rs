@@ -1,8 +1,8 @@
 //! SLA 超时自动处理
 //!
 //! 定时检查审批实例是否超过 SLA 时限，超时自动驳回。
-//! SLA 通过 `qk_sla → zc_id_scal-duration.mark` 获取小时数（o_number 为
-//! 触发器自动生成的业务编号，不承载数值）。
+//! SLA 通过 `qk_sla → zc_id_scal-duration.mark` 获取小时数（o_number 是
+//! 维度/模型派生字段，不承载数值；SLA 定位用 code）。
 //!
 //! 质量保障与审计语义（业务关注，非基础设施轮询）：
 //! - 作为 `framework-scheduler` 的 `ApprovalSlaHandler` 注册（plan_code=`approval-sla-timeout`），
@@ -18,11 +18,36 @@ use crate::handlers::notify::{instance_title, notify_user};
 use async_trait::async_trait;
 use common::audit::{record_audit_event, Decision};
 use common::event_bus::DomainEventBus;
-use common::permissions::require_resource_access;
+use common::permissions::require_row_or_collection_access;
 use common::SYSTEM_USER_ID;
 use framework_scheduler::{ScheduledHandler, SchedulerContext, SchedulerError, SchedulerResult};
 use sqlx::PgPool;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
+
+/// 系统身份就绪印记（进程级一次）。
+///
+/// 背景（2026-10-28 实测）：`common::system_user::ensure_system_user` 此前只在测试夹具
+/// 调用，生产启动链无调用点 ⇒ `SYSTEM_USER_ID` 无 admin UA 绑定，`isahl_auth.is_admin(1)`
+/// 恒 `false`，SLA 自动驳回每轮被 NGAC 拒绝（日志 `SLA auto-reject denied`），超时实例
+/// 永久滞留 pending。此处以进程级幂等印记补上生产调用点；ensure 本身幂等，并发首轮竞态
+/// 无害（最多重复执行一次）。
+static SYSTEM_IDENTITY_ENSURED: AtomicBool = AtomicBool::new(false);
+
+/// 确保系统身份 + NGAC admin 授权就绪（失败仅告警，不阻断本轮扫描）。
+async fn ensure_system_identity(pool: &PgPool) {
+    if SYSTEM_IDENTITY_ENSURED.load(Ordering::Relaxed) {
+        return;
+    }
+    match common::system_user::ensure_system_user(pool).await {
+        Ok(()) => {
+            SYSTEM_IDENTITY_ENSURED.store(true, Ordering::Relaxed);
+        }
+        Err(e) => {
+            common::telemetry::warn!("SLA: ensure_system_user failed: {}", e);
+        }
+    }
+}
 
 /// 计划 code（zc_id_plan-perform 种子行）
 pub const SLA_PLAN_CODE: &str = "approval-sla-timeout";
@@ -222,6 +247,9 @@ pub async fn check_and_reject_with(
     bus: &Arc<dyn DomainEventBus>,
     messaging: Option<&Arc<dyn common::messaging::MessagingService>>,
 ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+    // 系统身份（auth_users + admin UA 绑定）就绪——自动驳回以 ADMIN 集合权授权。
+    ensure_system_identity(pool).await;
+
     let overdue = sqlx::query_as::<_, (i64,)>(
         r#"
         SELECT i.id
@@ -237,6 +265,14 @@ pub async fn check_and_reject_with(
               WHERE ls.ref_left = i.id AND ls.deleted_at IS NULL
                 AND s.code IN ('approved', 'rejected', 'withdrawn', 'cancelled', 'abstained')
           )
+          -- 人工挂起（runtime-suspend-resume）：最新桥状态 = suspended ⇒ 本轮跳过
+          -- （latest-wins 语义——历史挂起行经 resume 写 pending 后不再命中）
+          AND COALESCE((
+              SELECT s2.code FROM isahl."zc_id_lifecycle_r_primary-status" ls2
+              JOIN isahl."zc_id_stus-approve" s2 ON s2.id = ls2.ref_right
+              WHERE ls2.ref_left = i.id AND ls2.deleted_at IS NULL
+              ORDER BY ls2.created_at DESC LIMIT 1
+          ), 'pending') <> 'suspended'
           AND i.created_at + (sd.mark * INTERVAL '1 hour') < NOW()
         LIMIT 100
     "#,
@@ -304,7 +340,8 @@ async fn process_overdue_instance(
     messaging: Option<&Arc<dyn common::messaging::MessagingService>>,
     id: i64,
 ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
-    let fk: Option<i64> = sqlx::query_scalar(
+    // 载体（事件）id：升级转交按节点载体定位升级岗位
+    let event_id: Option<i64> = sqlx::query_scalar(
         r#"SELECT oe.ref_right FROM isahl.zc_id_operation_rr_event oe
                WHERE oe.ref_left = $1 AND oe.deleted_at IS NULL
                ORDER BY oe.created_at LIMIT 1"#,
@@ -315,22 +352,19 @@ async fn process_overdue_instance(
     .map_err(|e| Box::new(e) as Box<dyn std::error::Error + Send + Sync>)?
     .flatten();
 
-    // NGAC 授权：系统身份校验写权限（显式授权，未授权即拒绝）
-    if let Err(e) = require_resource_access(
-        pool,
-        SYSTEM_USER_ID,
-        "approval_actions",
-        fk.unwrap_or(0),
-        "create",
-    )
-    .await
+    // NGAC 授权：与人工 approve/reject 同一判据（实例行级 → 集合级回落）。
+    // 旧实现用 `approval_actions:<事件 id>`：事件 id 不是 NGAC 资源（OA 行挂在实例上），
+    // 行级闭包恒空且无集合回落 ⇒ 系统身份即使持 admin 也被拒（2026-10-28 实测）。
+    if let Err(e) =
+        require_row_or_collection_access(pool, SYSTEM_USER_ID, "approval_instances", id, "approve")
+            .await
     {
         common::telemetry::warn!("SLA auto-reject denied by NGAC for instance {}: {}", id, e);
         let _ = record_audit_event(
             pool,
             SYSTEM_USER_ID,
             "system@aliothstudio.local",
-            &format!("approval_actions:{}", fk.unwrap_or(0)),
+            &format!("approval_instances:{}", id),
             "sla.auto_reject",
             &Decision::Deny,
         )
@@ -340,7 +374,7 @@ async fn process_overdue_instance(
 
     // SLA 超时升级转交（2026-09-03 裁决）：升级岗位接管续审（首轮）；
     // 未配置升级岗位/无活跃成员/已升级过一次 → 走下方自动驳回
-    if try_escalate_transfer(pool, messaging, id, fk.unwrap_or(0)).await? {
+    if try_escalate_transfer(pool, messaging, id, event_id.unwrap_or(0)).await? {
         return Ok(());
     }
 

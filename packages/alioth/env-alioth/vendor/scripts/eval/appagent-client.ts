@@ -27,7 +27,20 @@ for (const k of [
 }
 process.env.NO_PROXY = '127.0.0.1,localhost';
 
-export const META_API_BASE = process.env.META_API_BASE ?? 'http://127.0.0.1:4949';
+/** 默认 Meta 地址（env 覆盖）。运行期生效值以 [`apiBaseUrl`] 为准（`configureApiBase` 可改写）。 */
+const DEFAULT_API_BASE = process.env.META_API_BASE ?? 'http://127.0.0.1:4949';
+
+let apiBase = DEFAULT_API_BASE;
+
+/** 运行期覆盖 API 基址（脚本参数优先于 env）。 */
+export function configureApiBase(base: string): void {
+  apiBase = base;
+}
+
+/** 当前生效的 API 基址。 */
+export function apiBaseUrl(): string {
+  return apiBase;
+}
 
 /** 默认 Meta dev 账号（与 scripts/e2e/appagent-dialog-gate.ts 一致） */
 export const DEFAULT_USER = 'admin:admin123';
@@ -56,9 +69,9 @@ export async function api(path: string, init: RequestInit = {}, token?: string):
 
   let res: Response;
   try {
-    res = await fetch(`${META_API_BASE}${path}`, { ...init, headers });
+    res = await fetch(`${apiBase}${path}`, { ...init, headers });
   } catch (e) {
-    throw new UnreachableError(`无法连接 ${META_API_BASE}${path}：${(e as Error).message}`);
+    throw new UnreachableError(`无法连接 ${apiBase}${path}：${(e as Error).message}`);
   }
   const text = await res.text();
   if (!res.ok) {
@@ -92,10 +105,18 @@ export async function createSession(
   token: string,
   namespace: string,
   title: string,
+  appCode?: string,
 ): Promise<string> {
   const r = await api(
     '/api/meta/chat-sessions',
-    { method: 'POST', body: JSON.stringify({ title, namespace }) },
+    {
+      method: 'POST',
+      body: JSON.stringify({
+        title,
+        namespace,
+        ...(appCode ? { app_code: appCode } : {}),
+      }),
+    },
     token,
   );
   const id = (r.id ?? (r.session as Rec | undefined)?.id) as string | number | undefined;
@@ -168,8 +189,11 @@ export async function runTurn(
   title: string,
   prompt: string,
   timeoutMs: number,
+  appCode?: string,
 ): Promise<{ sessionId: string; outcome: TurnOutcome }> {
-  const sid = await createSession(token, namespace, title);
+  // appCode 绑定（2026-10-17 审计）：不绑定时会话派生 `app-{session_id}`，
+  // 既不会重建 case app，也会撞 PRD 门禁（该派生目录无已批准需求）。
+  const sid = await createSession(token, namespace, title, appCode);
   const cursor = await sendDialog(token, sid, prompt);
   const outcome = await waitReply(token, sid, cursor, timeoutMs);
   return { sessionId: sid, outcome };

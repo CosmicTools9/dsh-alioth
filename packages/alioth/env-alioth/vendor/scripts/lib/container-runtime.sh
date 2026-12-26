@@ -2160,36 +2160,53 @@ if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then
 
   # ── 宿主进程面实例派生视图（list/status/ps 统一可见；不依赖容器引擎）──
   echo "== host instances（进程面派生） =="
+  # 判定输入 = ns 声明面（`ns_registry_file`）。无已挂载 ns 的机型（平台侧常见）⇒ 本段**可见地
+  # skip**，MUST NOT 把环境缺口报成 lib 缺陷（用户裁决 2026-10-29：NS 面失败不拦平台门禁）。
+  _hi_ns=""
+  for _hi_d in "$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"/Pre-Proc/*/; do
+    [ -L "${_hi_d%/}" ] || continue
+    _hi_ns="$(basename "$_hi_d")"
+    break
+  done
+  if [ -z "$_hi_ns" ]; then
+    echo "  ⏭  [skipped] 无已挂载 ns 仓（Pre-Proc/* 无符号链接）——宿主实例派生段跳过"
+  else
+  _hi_lower="$(rt_ns_lower "$_hi_ns")"
+  # DB_NAME 取**唯一映射实现**的输出（而非 `${lower}_pre` 手工拼接）：ns 名含连字符时
+  # （如 AVIC-CAASEC ⇒ avic_caasec_pre）两者不等，拼接会让下面的 tier 派生误判 unknown。
+  _hi_db="$(ns_name_to_db "$_hi_ns" pre)"
   _hi_root="$(mktemp -d "${TMPDIR:-/tmp}/rt-hostreg.XXXXXX")"
-  printf 'NAMESPACE=WZ\nDB_NAME=wz_pre\nSSO_PID=\nGATEWAY_BE_PID=999999\nGATEWAY_FE_PID=\n' > "${_hi_root}/WZ.pid"
-  if [ "$(NS_RUNTIME_ROOT="$_hi_root" rt_host_state WZ)" = "stale" ]; then
+  printf 'NAMESPACE=%s\nDB_NAME=%s\nSSO_PID=\nGATEWAY_BE_PID=999999\nGATEWAY_FE_PID=\n' \
+    "$_hi_ns" "$_hi_db" > "${_hi_root}/${_hi_ns}.pid"
+  if [ "$(NS_RUNTIME_ROOT="$_hi_root" rt_host_state "$_hi_ns")" = "stale" ]; then
     echo "  ✅ 宿主注册表 ⇒ 状态派生（dead pid ⇒ stale）"
   else
-    echo "  ❌ 宿主状态派生失败：$(NS_RUNTIME_ROOT="$_hi_root" rt_host_state WZ)"
+    echo "  ❌ 宿主状态派生失败：$(NS_RUNTIME_ROOT="$_hi_root" rt_host_state "$_hi_ns")"
     rm -rf "$_hi_root"; exit 1
   fi
-  _hi_kv="$(NS_RUNTIME_ROOT="$_hi_root" rt_host_kv WZ || true)"
+  _hi_kv="$(NS_RUNTIME_ROOT="$_hi_root" rt_host_kv "$_hi_ns" || true)"
   case "$_hi_kv" in
     *"backend=host"*) echo "  ✅ 宿主实例 kv 带 backend=host" ;;
     *) echo "  ❌ 宿主实例 kv 缺 backend=host：$_hi_kv"; rm -rf "$_hi_root"; exit 1 ;;
   esac
   case "$_hi_kv" in
-    *"tier=pre"*) echo "  ✅ 层由 DB_NAME 派生（wz_pre ⇒ pre，复用 ns_name_to_db）" ;;
+    *"tier=pre"*) echo "  ✅ 层由 DB_NAME 派生（${_hi_db} ⇒ pre，复用 ns_name_to_db）" ;;
     *) echo "  ❌ 层派生失败：$_hi_kv"; rm -rf "$_hi_root"; exit 1 ;;
   esac
   _hi_empty="$(mktemp -d "${TMPDIR:-/tmp}/rt-hostreg-empty.XXXXXX")"
-  if [ "$(RT_RUNTIME_ROOT="$_hi_empty" NS_RUNTIME_ROOT="$_hi_root" rt_host_ns_for_key WZ)" = "WZ" ] && \
-     [ "$(RT_RUNTIME_ROOT="$_hi_empty" NS_RUNTIME_ROOT="$_hi_root" rt_host_ns_for_key wz)" = "WZ" ]; then
-    echo "  ✅ 宿主 key 解析（大小写归一：WZ/wz 同源；容器条目存在时让位）"
+  if [ "$(RT_RUNTIME_ROOT="$_hi_empty" NS_RUNTIME_ROOT="$_hi_root" rt_host_ns_for_key "$_hi_ns")" = "$_hi_ns" ] && \
+     [ "$(RT_RUNTIME_ROOT="$_hi_empty" NS_RUNTIME_ROOT="$_hi_root" rt_host_ns_for_key "$_hi_lower")" = "$_hi_ns" ]; then
+    echo "  ✅ 宿主 key 解析（大小写归一：${_hi_ns}/${_hi_lower} 同源；容器条目存在时让位）"
   else
     echo "  ❌ 宿主 key 解析失败"; rm -rf "$_hi_root" "$_hi_empty"; exit 1
   fi
   # 容器条目优先：同名容器注册条目存在 ⇒ 宿主条目不出现在 status（两平面互斥，容器优先）
-  printf '{"key":"wz","ns":"WZ"}' > "${_hi_empty}/wz.json"
-  if [ -z "$(RT_RUNTIME_ROOT="$_hi_empty" NS_RUNTIME_ROOT="$_hi_root" rt_host_ns_for_key wz 2>/dev/null || true)" ]; then
+  printf '{"key":"%s","ns":"%s"}' "$_hi_lower" "$_hi_ns" > "${_hi_empty}/${_hi_lower}.json"
+  if [ -z "$(RT_RUNTIME_ROOT="$_hi_empty" NS_RUNTIME_ROOT="$_hi_root" rt_host_ns_for_key "$_hi_lower" 2>/dev/null || true)" ]; then
     echo "  ✅ 容器条目优先（同名容器注册存在 ⇒ 宿主派生让位）"
   else
     echo "  ❌ 容器优先级失效"; rm -rf "$_hi_root" "$_hi_empty"; exit 1
   fi
   rm -rf "$_hi_root" "$_hi_empty"
+  fi
 fi

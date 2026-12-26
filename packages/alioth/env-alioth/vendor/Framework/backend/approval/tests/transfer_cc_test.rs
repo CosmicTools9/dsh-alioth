@@ -87,7 +87,7 @@ async fn insert_test_approval_instance(
     .unwrap();
     sqlx::query(
         r#"INSERT INTO isahl.zc_id_operation_rr_event (id, ref_left, ref_right, created_by_id)
-           VALUES (isahl.gen_next_uid(267), $1, $2, 1)"#,
+           VALUES (isahl.gen_next_uid(329), $1, $2, 1)"#,
     )
     .bind(instance_id)
     .bind(event_id)
@@ -112,7 +112,7 @@ async fn transfer_updates_operator_and_records_action() {
     common::grant_user_access(
         &pool,
         current_user,
-        "approval-instances",
+        "approval_instances",
         &["approve", "reject", "transfer", "cc"],
     )
     .await
@@ -179,7 +179,7 @@ async fn cc_records_action_without_changing_operator() {
     common::grant_user_access(
         &pool,
         current_user,
-        "approval-instances",
+        "approval_instances",
         &["approve", "reject", "transfer", "cc"],
     )
     .await

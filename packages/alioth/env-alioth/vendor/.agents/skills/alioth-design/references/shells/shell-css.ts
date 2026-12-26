@@ -17,7 +17,7 @@
  * 窄档布局收口（visual-verify 窄屏劣化 `vstack` 的根因修复；三壳共用）。
  *
  * 根因（2026-10-04 实测）：窄档下壳侧栏 `w-60`(240px) 不收窄 + 内容无最小宽度 ⇒ 内容列被压到
- * 数十像素，CJK 逐字竖排、表格列被压窄 ⇒ `Δvstack ≥ 3` 判窄屏劣化（报告分数 80–85 < 90 线）。
+ * 数十像素，CJK 逐字竖排、表格列被压窄 ⇒ `Δvstack ≥ 3` 判窄屏劣化（报告分数跌破 `VISUAL_PASS_SCORE` = 98 线）。
  *
  * 规则：① **仅壳侧栏**（`aside[data-shell-sidebar]`——标记由壳组件 `gateway-shell.tsx` 与
  *    `shells/{app,module,block}-shell.tsx` 输出）收起为图标条且导航文案不换行；
@@ -39,6 +39,12 @@ export const NARROW_VIEWPORT_CSS = `
 `;
 
 export const BLOCK_SHELL_CSS = `
+      /* ── Block 内容根高度 ──
+         #root 位于 .flex-1 min-h-0 overflow-y-auto 内，缺省 height:auto ⇒ .page{height:100%}
+         拿不到确定父高，Page fit（R-6 可视高布局）的高度链在 standalone Block 产物里会塌成内容高，
+         子块 flexGrow/flexBasis 全部失效（实测 spacetime-sequence b-v6：card 高 34px、直方图 0px）。
+         给 #root 补确定高度后，fit 链在 Block 产物内与 Module/App 产物一致。 */
+      #root { height: 100%; min-height: 0; }
       /* ── 运行时注入变量缺省值 ──
          --vfd-node-color 由生产端 FlowDesigner 逐节点以内联 style 注入
          （hsl(var(--success)) / hsl(var(--muted-foreground)) / 自定义色）。standalone 原型

@@ -4,12 +4,12 @@ use sqlx::PgPool;
 
 use crate::api::chat_sessions::ports::LlmConfigPort;
 
-// LLM 装配单实现（consolidate-ai-chat-chain 4.0）：canonical = `approval::llm_assist`
+// LLM 装配单实现（consolidate-ai-chat-chain 4.0）：canonical = `llm::assist`
 // （未配置哨兵 + `resolve_roles` 角色映射 + DB/env 装配）。本文件只保留既有调用路径的
 // 再导出——`chat_sessions/mod.rs`、系统配置「测试连接」端点
 // （`system_config_llm_test.rs`）与本模块测试均经 `db_llm_config::*` 消费；
 // MUST NOT 在本文件复制装配/解析逻辑。
-pub(crate) use approval::llm_assist::{build_llm_service, is_unconfigured, visible_message};
+pub(crate) use llm::assist::{build_llm_service, is_unconfigured, visible_message};
 
 pub struct DbLlmConfigAdapter {
     pool: PgPool,
@@ -23,10 +23,31 @@ impl DbLlmConfigAdapter {
 
 #[async_trait]
 impl LlmConfigPort for DbLlmConfigAdapter {
-    /// 装配委托单实现（`approval::llm_assist::load_llm_service`：DB `zc_id_prot-llm_config`
+    /// 装配委托单实现（`llm::assist::load_llm_service`：DB `zc_id_prot-llm_config`
     /// enabled 行优先 + enc_fields.api_key 解密，env 兜底）；未配置错误串带哨兵。
     async fn load_service(&self) -> Result<LlmService, String> {
-        approval::llm_assist::load_llm_service(&self.pool).await
+        llm::assist::load_llm_service(&self.pool).await
+    }
+
+    /// 按能力加载独立 provider：委托 `llm::assist::load_llm_service_for_capability`
+    /// （生效行 × provider 能力声明）。能力缺失即 None（消费方按既有语义降级）。
+    async fn load_for_capability(&self, capability: llm::Capability) -> Option<LlmService> {
+        if capability == llm::Capability::Chat {
+            return self.load_service().await.ok();
+        }
+        match llm::assist::load_llm_service_for_capability(&self.pool, capability).await {
+            Ok(service) => Some(service),
+            Err(err) => {
+                if !llm::assist::is_unconfigured(&err) {
+                    common::telemetry::warn!(
+                        "llm capability '{}' 装配失败: {}",
+                        capability.as_str(),
+                        llm::assist::visible_message(&err)
+                    );
+                }
+                None
+            }
+        }
     }
 
     /// D2.11 历史窗口：settings->>'max_history_messages'（正整数校验），

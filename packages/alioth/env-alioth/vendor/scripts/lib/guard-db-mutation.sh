@@ -1,6 +1,6 @@
 #!/bin/bash
 # DB 修改操作执行门禁
-# 在 AGENTS.md 中声明为「Always」：任何 psql ALTER/INSERT/UPDATE/DELETE/DROP/TRUNCATE 前必须调用。
+# 数据库写门禁正本 = docs/specs/ENVIRONMENT_SPEC.md：任何 psql ALTER/INSERT/UPDATE/DELETE/DROP/TRUNCATE 前必须调用。
 #
 # 用法：
 #   bash scripts/lib/guard-db-mutation.sh check <db_name>
@@ -37,7 +37,7 @@ source "${SCRIPT_DIR}/../db/lib/ns-db-name.sh"
 
 case "$db_name" in
   aliothstudio|aliothstudio_pre)
-    echo "❌ REFUSED: Cannot mutate $db_name — production/pre-release DB (AGENTS.md §DB_TIER_ISOLATION)" >&2
+    echo "❌ REFUSED: Cannot mutate $db_name — production/pre-release DB (docs/specs/ENVIRONMENT_SPEC.md)" >&2
     exit 1
     ;;
 esac

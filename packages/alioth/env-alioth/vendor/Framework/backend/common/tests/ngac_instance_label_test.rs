@@ -29,22 +29,25 @@ const ROW_ID: i64 = 987_654_321;
 
 async fn cleanup(pool: &PgPool) {
     for rt in [RT, RT_OTHER] {
-        sqlx::query("DELETE FROM isahl_auth.ngac_object_attribute WHERE resource_type = $1")
-            .bind(rt)
-            .execute(pool)
-            .await
-            .unwrap();
+        ::common::testing::cleanup_exec!(
+            pool,
+            "DELETE FROM isahl_auth.ngac_object_attribute WHERE resource_type = $1",
+            rt
+        )
+        .unwrap();
     }
-    sqlx::query("DELETE FROM isahl_auth.org_policy_class WHERE code = $1")
-        .bind("z-test-inst-class")
-        .execute(pool)
-        .await
-        .unwrap();
-    sqlx::query("DELETE FROM isahl_auth.org_policy_label WHERE code = $1")
-        .bind(LABEL)
-        .execute(pool)
-        .await
-        .unwrap();
+    ::common::testing::cleanup_exec!(
+        pool,
+        "DELETE FROM isahl_auth.org_policy_class WHERE code = $1",
+        "z-test-inst-class"
+    )
+    .unwrap();
+    ::common::testing::cleanup_exec!(
+        pool,
+        "DELETE FROM isahl_auth.org_policy_label WHERE code = $1",
+        LABEL
+    )
+    .unwrap();
 }
 
 #[tokio::test]

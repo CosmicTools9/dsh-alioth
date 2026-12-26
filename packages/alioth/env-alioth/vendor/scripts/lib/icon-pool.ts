@@ -70,7 +70,7 @@ export function iconProblem(
     return `${where} \`${raw}\` 非 camelCase（声明面图标 MUST camelCase，对齐原型图标池键；应写 \`${norm}\`）`;
   }
   if (!pool.has(norm)) {
-    return `${where} \`${norm}\` 不在原型图标池（渲染期回退「•」）`;
+    return `${where} \`${norm}\` 不在原型图标池（渲染期回退缺省图标 \`${FALLBACK_ICON}\`）`;
   }
   return null;
 }

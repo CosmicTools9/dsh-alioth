@@ -1,0 +1,17 @@
+# Namespace Lifecycle Capability Baseline
+#
+# Format: <relative_path> [<literal_string_to_grep>]
+# Lines starting with '#' are ignored.
+# The check script verifies that each file exists and (when provided)
+# contains the literal string.
+Meta/backend/src/namespaces.rs delete_namespace
+Meta/backend/src/namespaces.rs DeleteNamespaceRequest
+Meta/backend/src/main.rs DELETE /api/meta/namespaces
+Meta/frontend/src/api/namespace.ts delete:
+Meta/frontend/src/pages/alioth/Namespaces.tsx meta.namespace
+Meta/frontend/src/layout/nav-items.ts namespaces
+Meta/frontend/src/main.tsx /alioth/namespaces
+Meta/frontend/src/locales/zh-CN.json "meta.namespace.title"
+Meta/frontend/src/locales/en.json "meta.namespace.title"
+scripts/db/namespace-db.sh drop_ns_db
+scripts/db/namespace-db.sh drop <namespace>

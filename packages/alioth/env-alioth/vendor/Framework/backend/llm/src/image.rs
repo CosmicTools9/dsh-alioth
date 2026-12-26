@@ -11,7 +11,10 @@
 //!
 //! vision 模型链路：`LLM_VISION_PROVIDER` / `LLM_VISION_API_KEY` /
 //! `LLM_VISION_BASE_URL` / `LLM_MODEL_VISION` 配置独立视觉后端；
-//! 未配置时回退主 provider（DeepSeek 官方 V4 无图像输入，会由上游拒绝并返回可读错误）。
+//! 未配置时回退主 provider。模型能力（DeepSeek 官方 2026-11-13）：
+//! `deepseek-flash` 原生多模态（JPEG/PNG/GIF/WebP），`deepseek-v4-pro` 不支持图像输入
+//! ⇒ Vision 角色缺省指向 Flash 档（`LlmServiceConfig::resolve_roles`），显式
+//! `LLM_MODEL_VISION` 覆盖时由调用方保证该模型支持图像。
 
 use std::path::Path;
 
@@ -40,7 +43,15 @@ pub async fn inspect_image_file(
     let data = std::fs::read(path)
         .map_err(|e| crate::LlmError::Config(format!("读取图像失败 {}: {}", path.display(), e)))?;
     service
-        .inspect_image(&ImageContent { mime, data }, question)
+        .inspect_image(
+            &ImageContent {
+                mime,
+                data,
+                url: None,
+                detail: None,
+            },
+            question,
+        )
         .await
 }
 

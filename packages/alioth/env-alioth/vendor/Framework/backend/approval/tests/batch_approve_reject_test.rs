@@ -75,7 +75,7 @@ async fn insert_instance(pool: &PgPool, node_name: &str, event_id: i64, fk_subje
     // fk_approve 列已移除：实例↔审批事件经 rr_event 桥
     sqlx::query(
         r#"INSERT INTO isahl.zc_id_operation_rr_event (id, ref_left, ref_right, created_by_id)
-           VALUES (isahl.gen_next_uid(267), $1, $2, 1)"#,
+           VALUES (isahl.gen_next_uid(329), $1, $2, 1)"#,
     )
     .bind(instance_id)
     .bind(event_id)
@@ -97,7 +97,7 @@ async fn batch_approve_all_succeed() {
     let id2 = insert_instance(&pool, "审批B", ev2, eng).await;
     let id3 = insert_instance(&pool, "审批C", ev3, eng).await;
 
-    common::grant_user_access(&pool, eng, "approval-instances", &["approve", "reject"])
+    common::grant_user_access(&pool, eng, "approval_instances", &["approve", "reject"])
         .await
         .expect("grant approval access");
 
@@ -170,7 +170,7 @@ async fn batch_reject_all_succeed() {
     let id1 = insert_instance(&pool, "审批X", ev1, eng).await;
     let id2 = insert_instance(&pool, "审批Y", ev2, eng).await;
 
-    common::grant_user_access(&pool, eng, "approval-instances", &["approve", "reject"])
+    common::grant_user_access(&pool, eng, "approval_instances", &["approve", "reject"])
         .await
         .expect("grant approval access");
 
@@ -235,7 +235,7 @@ async fn batch_partial_failure_non_existent_id() {
     let valid_id = insert_instance(&pool, "审批P", ev, eng).await;
     let nonexistent_id = 999999999;
 
-    common::grant_user_access(&pool, eng, "approval-instances", &["approve", "reject"])
+    common::grant_user_access(&pool, eng, "approval_instances", &["approve", "reject"])
         .await
         .expect("grant approval access");
 
@@ -283,7 +283,7 @@ async fn batch_empty_ids_returns_zero_processed() {
     setup_test_schema(&pool).await.unwrap();
     let eng = insert_engineer(&pool, "batch空测试人").await;
 
-    common::grant_user_access(&pool, eng, "approval-instances", &["approve", "reject"])
+    common::grant_user_access(&pool, eng, "approval_instances", &["approve", "reject"])
         .await
         .expect("grant approval access");
 

@@ -12,12 +12,21 @@
 //! 分界。维持现状，勿重构为 _refs。
 
 use chrono::{DateTime, Utc};
+use common::sql_dispatch::{fragments_join, DynamicSql, Ident, SqlFragment, SqlPart, StaticSql};
 use rust_decimal::Decimal;
-use sqlx::{AssertSqlSafe, FromRow, PgPool};
+use sqlx::{FromRow, PgPool};
 
 use super::models::*;
 // 列清单宏（`concat!` 静态 SQL 的唯一来源；宏体见 models.rs）
 use super::models::{date_segm_select_fields, event_select_fields, plan_select_fields};
+
+/// 编译期常量 SQL → 受控片段（`SqlFragment` 无直接常量构造口，经单槽 `StaticSql` 包裹）。
+fn static_fragment(text: &'static str) -> SqlFragment {
+    SqlFragment::of(
+        &DynamicSql::build("{}", &[SqlPart::Static(StaticSql::new(text))])
+            .expect("单槽静态片段构造恒不失败"),
+    )
+}
 
 /// 提醒事件识别码（`zc_id_even-alert.code`）：日程提醒 = 计划起始前的预警事件。
 ///
@@ -250,8 +259,6 @@ impl ScheduleRepository {
         query: &ScheduleListQuery,
         visible_ids: Option<&[i64]>,
     ) -> Result<Vec<RawScheduleItem>, sqlx::Error> {
-        let mut sql = String::from(SCHEDULE_ITEM_SELECT);
-
         // 用户输入一律参数绑定，禁止 format! 拼接（SQL 注入）；qk_date-segm 是标量引用 ID（bigint）
         enum Param {
             Id(i64),
@@ -260,65 +267,102 @@ impl ScheduleRepository {
         }
         let mut params: Vec<Param> = Vec::new();
         let mut param_idx = 1usize;
+        // SELECT 正文为编译期常量 `SCHEDULE_ITEM_SELECT`，此处仅装配受控尾段（过滤 + 排序 + 分页）
+        let mut tail_parts: Vec<SqlFragment> = Vec::new();
         // RLS（wire-schedule-rls）：NGAC 可见 plan ID 集 → p.id = ANY($n)
         if let Some(ids) = visible_ids {
             if !ids.is_empty() {
-                sql.push_str(&format!(" AND p.id = ANY(${})", param_idx));
+                let d =
+                    DynamicSql::build(" AND p.id = ANY(${})", &[SqlPart::Number(param_idx as i64)])
+                        .map_err(|e| sqlx::Error::Protocol(e.to_string()))?;
+                tail_parts.push(SqlFragment::of(&d));
                 params.push(Param::IdArray(ids.to_vec()));
                 param_idx += 1;
             }
         }
         if let Some(v) = query.qk_date_segm {
-            sql.push_str(&format!(" AND p.\"qk_date-segm\" = ${}", param_idx));
+            let d = DynamicSql::build(
+                r#" AND p."qk_date-segm" = ${}"#,
+                &[SqlPart::Number(param_idx as i64)],
+            )
+            .map_err(|e| sqlx::Error::Protocol(e.to_string()))?;
+            tail_parts.push(SqlFragment::of(&d));
             params.push(Param::Id(v));
             param_idx += 1;
         }
         if let Some(v) = query.start_date_segm {
-            sql.push_str(&format!(" AND p.\"qk_date-segm\" >= ${}", param_idx));
+            let d = DynamicSql::build(
+                r#" AND p."qk_date-segm" >= ${}"#,
+                &[SqlPart::Number(param_idx as i64)],
+            )
+            .map_err(|e| sqlx::Error::Protocol(e.to_string()))?;
+            tail_parts.push(SqlFragment::of(&d));
             params.push(Param::Id(v));
             param_idx += 1;
         }
         if let Some(v) = query.end_date_segm {
-            sql.push_str(&format!(" AND p.\"qk_date-segm\" <= ${}", param_idx));
+            let d = DynamicSql::build(
+                r#" AND p."qk_date-segm" <= ${}"#,
+                &[SqlPart::Number(param_idx as i64)],
+            )
+            .map_err(|e| sqlx::Error::Protocol(e.to_string()))?;
+            tail_parts.push(SqlFragment::of(&d));
             params.push(Param::Id(v));
             param_idx += 1;
         }
         if let Some(v) = &query._t_ {
-            sql.push_str(&format!(" AND p.code = ${}", param_idx));
+            let d = DynamicSql::build(" AND p.code = ${}", &[SqlPart::Number(param_idx as i64)])
+                .map_err(|e| sqlx::Error::Protocol(e.to_string()))?;
+            tail_parts.push(SqlFragment::of(&d));
             params.push(Param::Text(v.clone()));
             param_idx += 1;
         }
         if let Some(done_filter) = query.done {
             // done filter via subquery — plans without a completed primary-status are not done
-            if done_filter {
-                sql.push_str(
-                    r#" AND EXISTS (
+            tail_parts.push(static_fragment(if done_filter {
+                r#" AND EXISTS (
                         SELECT 1 FROM isahl."zc_id_lifecycle_r_primary-status" ps
                         JOIN isahl."zc_id_stus-plan" st ON st.id = ps.ref_right
                         WHERE ps.ref_left = p.id AND ps.deleted_at IS NULL
                           AND st.code = 'completed' AND st.deleted_at IS NULL
-                    )"#,
-                );
+                    )"#
             } else {
-                sql.push_str(
-                    r#" AND NOT EXISTS (
+                r#" AND NOT EXISTS (
                         SELECT 1 FROM isahl."zc_id_lifecycle_r_primary-status" ps
                         JOIN isahl."zc_id_stus-plan" st ON st.id = ps.ref_right
                         WHERE ps.ref_left = p.id AND ps.deleted_at IS NULL
                           AND st.code = 'completed' AND st.deleted_at IS NULL
-                    )"#,
-                );
-            }
+                    )"#
+            }));
         }
-        sql.push_str(
+        tail_parts.push(static_fragment(
             " ORDER BY ds.date_st ASC NULLS LAST, ds.time_st ASC NULLS LAST, p.sort ASC NULLS LAST",
-        );
+        ));
         // LIMIT/OFFSET 同样参数绑定
         let limit_param = param_idx;
         let offset_param = param_idx + 1;
-        sql.push_str(&format!(" LIMIT ${} OFFSET ${}", limit_param, offset_param));
+        let d = DynamicSql::build(
+            " LIMIT ${} OFFSET ${}",
+            &[
+                SqlPart::Number(limit_param as i64),
+                SqlPart::Number(offset_param as i64),
+            ],
+        )
+        .map_err(|e| sqlx::Error::Protocol(e.to_string()))?;
+        tail_parts.push(SqlFragment::of(&d));
 
-        let mut q = sqlx::query_as(AssertSqlSafe(sql.as_str()));
+        let tail =
+            fragments_join("", &tail_parts).map_err(|e| sqlx::Error::Protocol(e.to_string()))?;
+        let sql = DynamicSql::build(
+            "{}{}",
+            &[
+                SqlPart::Static(StaticSql::new(SCHEDULE_ITEM_SELECT)),
+                SqlPart::Fragment(tail),
+            ],
+        )
+        .map_err(|e| sqlx::Error::Protocol(e.to_string()))?;
+
+        let mut q = sqlx::query_as(sql.sql_safe());
         for p in &params {
             match p {
                 Param::Id(v) => q = q.bind(*v),
@@ -343,8 +387,12 @@ impl ScheduleRepository {
         &self,
         plan_id: i64,
     ) -> Result<Option<RawScheduleItem>, sqlx::Error> {
-        let sql = format!("{} AND p.id = $1", SCHEDULE_ITEM_SELECT);
-        sqlx::query_as(AssertSqlSafe(sql.as_str()))
+        let sql = DynamicSql::build(
+            "{} AND p.id = $1",
+            &[SqlPart::Static(StaticSql::new(SCHEDULE_ITEM_SELECT))],
+        )
+        .map_err(|e| sqlx::Error::Protocol(e.to_string()))?;
+        sqlx::query_as(sql.sql_safe())
             .bind(plan_id)
             .fetch_optional(&self.pool)
             .await
@@ -653,8 +701,7 @@ impl ScheduleRepository {
         // 查重：非空字段参与匹配
         if !all_none {
             let mut n = 1usize;
-            let mut dyn_sql =
-                String::from(r#"SELECT id FROM isahl."zc_id_segm-date" WHERE deleted_at IS NULL"#);
+            let mut tail_parts: Vec<SqlFragment> = Vec::new();
             let mut bind_values: Vec<Option<&str>> = Vec::new();
             for (col, val) in [
                 ("date_st", ds.as_deref()),
@@ -664,16 +711,30 @@ impl ScheduleRepository {
             ] {
                 if let Some(v) = val {
                     // date 列存 timestamp → 比较日期部分；time 列比较时间部分
-                    let extract = match col {
-                        "time_st" | "time_ed" => "::time::text",
-                        _ => "::date::text",
+                    let template: &'static str = match col {
+                        "time_st" | "time_ed" => " AND {}::time::text = ${}",
+                        _ => " AND {}::date::text = ${}",
                     };
-                    dyn_sql.push_str(&format!(" AND {}{} = ${}", col, extract, n));
+                    let ident =
+                        Ident::parse(col).map_err(|e| sqlx::Error::Protocol(e.to_string()))?;
+                    let d = DynamicSql::build(
+                        template,
+                        &[SqlPart::Ident(ident), SqlPart::Number(n as i64)],
+                    )
+                    .map_err(|e| sqlx::Error::Protocol(e.to_string()))?;
+                    tail_parts.push(SqlFragment::of(&d));
                     n += 1;
                     bind_values.push(Some(v));
                 }
             }
-            let mut query = sqlx::query_scalar::<_, i64>(AssertSqlSafe(dyn_sql.as_str()));
+            let tail = fragments_join("", &tail_parts)
+                .map_err(|e| sqlx::Error::Protocol(e.to_string()))?;
+            let sql = DynamicSql::build(
+                r#"SELECT id FROM isahl."zc_id_segm-date" WHERE deleted_at IS NULL{}"#,
+                &[SqlPart::Fragment(tail)],
+            )
+            .map_err(|e| sqlx::Error::Protocol(e.to_string()))?;
+            let mut query = sqlx::query_scalar::<_, i64>(sql.sql_safe());
             for bv in &bind_values {
                 query = query.bind(*bv);
             }
@@ -785,7 +846,7 @@ impl ScheduleRepository {
             None => {
                 sqlx::query_scalar::<_, i64>(
                     r#"INSERT INTO isahl."zc_id_stus-plan" (id, code, notice, flag)
-                       VALUES (isahl.gen_next_uid(103), 'completed', '已完成', 'end') RETURNING id"#,
+                       VALUES (isahl.gen_next_uid(143), 'completed', '已完成', 'end') RETURNING id"#,
                 )
                 .fetch_one(&self.pool)
                 .await?
@@ -862,36 +923,9 @@ impl ScheduleRepository {
             .await?;
 
             if updated.rows_affected() == 0 {
-                // 无任何主状态行，插入新记录
-                let insert = sqlx::query(
-                    r#"INSERT INTO isahl."zc_id_lifecycle_r_primary-status"
-                       (ref_left, ref_right, created_at, updated_at)
-                       VALUES ($1, $2, $3, $3)"#,
-                )
-                .bind(id)
-                .bind(status_id)
-                .bind(now)
-                .execute(&self.pool)
-                .await;
-
-                match insert {
-                    Ok(_) => {}
-                    Err(sqlx::Error::Database(db_err)) if db_err.is_unique_violation() => {
-                        // 并发竞态兜底：另一事务已先落 ref_left 行（双击/并行 toggle 或
-                        // 其他写路径）→ 降级为覆盖 UPDATE，避免 duplicate key 500
-                        sqlx::query(
-                            r#"UPDATE isahl."zc_id_lifecycle_r_primary-status"
-                               SET deleted_at = NULL, ref_right = $1, updated_at = $2
-                               WHERE ref_left = $3 AND deleted_at IS NULL"#,
-                        )
-                        .bind(status_id)
-                        .bind(now)
-                        .bind(id)
-                        .execute(&self.pool)
-                        .await?;
-                    }
-                    Err(e) => return Err(e),
-                }
+                // 无行/软删占位/并发竞态：一律 restore-aware upsert（禁裸 INSERT）
+                crud::audit_outbox::upsert_primary_status_raw(&self.pool, id, status_id, None)
+                    .await?;
             }
 
             // ADR D-010：主状态标记审计（restore/insert 统一记为状态建立）
@@ -971,7 +1005,7 @@ impl ScheduleRepository {
             None => {
                 sqlx::query_scalar::<_, i64>(
                     r#"INSERT INTO isahl."zc_id_stus-event" (id, code, notice, flag)
-                       VALUES (isahl.gen_next_uid(89), 'completed', '完成', 'end')
+                       VALUES (isahl.gen_next_uid(120), 'completed', '完成', 'end')
                        RETURNING id"#,
                 )
                 .fetch_one(&self.pool)
@@ -1018,34 +1052,9 @@ impl ScheduleRepository {
             .await?;
 
             if updated.rows_affected() == 0 {
-                let insert = sqlx::query(
-                    r#"INSERT INTO isahl."zc_id_lifecycle_r_primary-status"
-                       (ref_left, ref_right, created_at, updated_at)
-                       VALUES ($1, $2, $3, $3)"#,
-                )
-                .bind(id)
-                .bind(status_id)
-                .bind(now)
-                .execute(&self.pool)
-                .await;
-
-                match insert {
-                    Ok(_) => {}
-                    Err(sqlx::Error::Database(db_err)) if db_err.is_unique_violation() => {
-                        // 并发竞态兜底：另一事务已先落 ref_left 行 → 覆盖 UPDATE
-                        sqlx::query(
-                            r#"UPDATE isahl."zc_id_lifecycle_r_primary-status"
-                               SET deleted_at = NULL, ref_right = $1, updated_at = $2
-                               WHERE ref_left = $3 AND deleted_at IS NULL"#,
-                        )
-                        .bind(status_id)
-                        .bind(now)
-                        .bind(id)
-                        .execute(&self.pool)
-                        .await?;
-                    }
-                    Err(e) => return Err(e),
-                }
+                // 无行/软删占位/并发竞态：一律 restore-aware upsert（禁裸 INSERT）
+                crud::audit_outbox::upsert_primary_status_raw(&self.pool, id, status_id, None)
+                    .await?;
             }
         }
 
@@ -1159,21 +1168,22 @@ impl ScheduleRepository {
         user_id: Option<i64>,
         visible_ids: Option<&[i64]>,
     ) -> Result<i64, sqlx::Error> {
-        let rls_clause = if visible_ids.is_some() {
+        let rls_clause: &'static str = if visible_ids.is_some() {
             "AND p.id = ANY($4)"
         } else {
             ""
         };
-        let sql = format!(
+        let sql = DynamicSql::build(
             r#"SELECT COUNT(*) FROM isahl.zc_id_plan p
             JOIN isahl."zc_id_segm-date" ds ON ds.id = p."qk_date-segm"
             WHERE p.deleted_at IS NULL
               AND ds.date_st >= $1 AND ds.date_st <= $2
               AND ($3::bigint IS NULL OR p.created_by_id = $3)
-              {rls_clause}"#,
-            rls_clause = rls_clause
-        );
-        let mut q = sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(sql.as_str()))
+              {}"#,
+            &[SqlPart::Static(StaticSql::new(rls_clause))],
+        )
+        .map_err(|e| sqlx::Error::Protocol(e.to_string()))?;
+        let mut q = sqlx::query_scalar::<_, i64>(sql.sql_safe())
             .bind(date_start)
             .bind(date_end)
             .bind(user_id);
@@ -1208,24 +1218,27 @@ impl ScheduleRepository {
         let Some(user_id) = user_id else {
             return Ok(0);
         };
-        let rls_clause = if visible_ids.is_some() {
+        let rls_clause: &'static str = if visible_ids.is_some() {
             "AND e.id = ANY($2)"
         } else {
             ""
         };
-        let sql = format!(
+        let sql = DynamicSql::build(
             r#"SELECT COUNT(*) FROM isahl."zc_id_even-alert" e
             LEFT JOIN isahl."zc_id_lifecycle_r_primary-status" ps ON ps.ref_left = e.id AND ps.deleted_at IS NULL
             LEFT JOIN isahl."zc_id_stus-event" st ON st.id = ps.ref_right
             WHERE e.created_by_id = $1
-              {rows}
-              {pending}
-              {rls_clause}"#,
-            rows = TODO_ROW_PREDICATE,
-            pending = TODO_PENDING_PREDICATE,
-            rls_clause = rls_clause
-        );
-        let mut q = sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(sql.as_str())).bind(user_id);
+              {}
+              {}
+              {}"#,
+            &[
+                SqlPart::Static(StaticSql::new(TODO_ROW_PREDICATE)),
+                SqlPart::Static(StaticSql::new(TODO_PENDING_PREDICATE)),
+                SqlPart::Static(StaticSql::new(rls_clause)),
+            ],
+        )
+        .map_err(|e| sqlx::Error::Protocol(e.to_string()))?;
+        let mut q = sqlx::query_scalar::<_, i64>(sql.sql_safe()).bind(user_id);
         if let Some(ids) = visible_ids {
             q = q.bind(ids.to_vec());
         }
@@ -1246,12 +1259,12 @@ impl ScheduleRepository {
         offset: i64,
         visible_ids: Option<&[i64]>,
     ) -> Result<Vec<RawTodoItem>, sqlx::Error> {
-        let rls_clause = if visible_ids.is_some() {
+        let rls_clause: &'static str = if visible_ids.is_some() {
             "AND e.id = ANY($4)"
         } else {
             ""
         };
-        let sql = format!(
+        let sql = DynamicSql::build(
             r#"SELECT 
                 e.id as event_id,
                 e.notice as event_notice,
@@ -1263,14 +1276,17 @@ impl ScheduleRepository {
             LEFT JOIN isahl."zc_id_lifecycle_r_primary-status" ps ON ps.ref_left = e.id AND ps.deleted_at IS NULL
             LEFT JOIN isahl."zc_id_stus-event" st ON st.id = ps.ref_right
             WHERE e.created_by_id = $1
-              {rows}
-              {rls_clause}
+              {}
+              {}
             ORDER BY e.qk_date ASC NULLS LAST, e.created_at DESC
             LIMIT $2 OFFSET $3"#,
-            rows = TODO_ROW_PREDICATE,
-            rls_clause = rls_clause
-        );
-        let mut q = sqlx::query_as::<_, RawTodoItem>(sqlx::AssertSqlSafe(sql.as_str()))
+            &[
+                SqlPart::Static(StaticSql::new(TODO_ROW_PREDICATE)),
+                SqlPart::Static(StaticSql::new(rls_clause)),
+            ],
+        )
+        .map_err(|e| sqlx::Error::Protocol(e.to_string()))?;
+        let mut q = sqlx::query_as::<_, RawTodoItem>(sql.sql_safe())
             .bind(user_id)
             .bind(limit)
             .bind(offset);

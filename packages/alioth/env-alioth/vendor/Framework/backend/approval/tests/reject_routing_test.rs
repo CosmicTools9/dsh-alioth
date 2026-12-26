@@ -249,7 +249,7 @@ async fn reject_routing_publish_materializes_and_validates() {
 async fn reject_back_routes_to_target_and_rework_iterates() {
     let pool = connect_test_db().await;
     setup_test_schema(&pool).await.unwrap();
-    grant_user_access(&pool, USER_ID, "approval-instances", &["approve"])
+    grant_user_access(&pool, USER_ID, "approval_instances", &["approve"])
         .await
         .unwrap();
     let bus: Arc<dyn DomainEventBus> = Arc::new(InMemoryEventBus::new());

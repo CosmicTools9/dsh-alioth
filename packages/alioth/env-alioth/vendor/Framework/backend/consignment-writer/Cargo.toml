@@ -8,15 +8,19 @@ description = "委托写链共享事务（orde-land 全链：标量/合同桥/�
 
 [dependencies]
 sqlx = { workspace = true }
-serde = { workspace = true }
 serde_json = { workspace = true }
 chrono = { workspace = true }
-rust_decimal = "1"
+rust_decimal = { workspace = true }
 common = { path = "../common" }
+crud = { path = "../crud" }
 contract-writer = { path = "../contract-writer" }
 ontology-binding = { path = "../ontology-binding" }
 trigger-registry = { path = "../trigger-registry" }
-log = "0.4"
+log = { workspace = true }
 
 [dev-dependencies]
 tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
+
+# 继承平台根 [workspace.lints.cargo]（cargo 1.100 目录 manifest 裁决，见根 Cargo.toml）。
+[lints]
+workspace = true

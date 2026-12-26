@@ -9,6 +9,7 @@
 //!
 //! 需要 DATABASE_URL 指向 aliothstudio_test（`#[ignore]`，仿 mv_inventory_self_heal_test 先例）。
 
+use common::sql_dispatch::{DynamicSql, Ident, SqlPart};
 use common::testing::connect_test_db;
 use std::collections::HashMap;
 use trigger_registry::stock_materialization::{
@@ -58,7 +59,7 @@ async fn seed_capacity_row(
     // 容量标量（qk_p_capacity）与库存标量（qk_qty）
     let cap_scalar: i64 = sqlx::query_scalar(
         r#"INSERT INTO "isahl"."zc_id_scal-common" (id, code, notice, mark, created_by_id)
-           VALUES (isahl.gen_next_uid(419), $1, '总容量', $2::numeric, 1) RETURNING id"#,
+           VALUES (isahl.gen_next_uid(554), $1, '总容量', $2::numeric, 1) RETURNING id"#,
     )
     .bind(format!("TEST-GUARD-CAP-{code_suffix}"))
     .bind(cap)
@@ -67,7 +68,7 @@ async fn seed_capacity_row(
     .expect("insert cap scalar");
     let qty_scalar: i64 = sqlx::query_scalar(
         r#"INSERT INTO "isahl"."zc_id_scal-common" (id, code, notice, mark, created_by_id)
-           VALUES (isahl.gen_next_uid(419), $1, '可售', $2::numeric, 1) RETURNING id"#,
+           VALUES (isahl.gen_next_uid(554), $1, '可售', $2::numeric, 1) RETURNING id"#,
     )
     .bind(format!("TEST-GUARD-QTY-{code_suffix}"))
     .bind(initial)
@@ -81,7 +82,7 @@ async fn seed_capacity_row(
     sqlx::query(
         r#"INSERT INTO "isahl"."zc_id_prod-payload_rr_stor-container"
            (id, code, notice, ref_left, ref_right, qk_p_capacity, qk_qty, created_by_id)
-           VALUES (isahl.gen_next_uid(517), $1, '容量行', $2, $3, $4, $5, 1)"#,
+           VALUES (isahl.gen_next_uid(498), $1, '容量行', $2, $3, $4, $5, 1)"#,
     )
     .bind(format!("TEST-GUARD-ROW-{code_suffix}"))
     .bind(pool_product)
@@ -154,7 +155,7 @@ async fn insert_and_guard(
         .expect("「物」列探测");
     let weight_scalar: i64 = sqlx::query_scalar(
         r#"INSERT INTO "isahl"."zc_id_scal-common" (id, code, notice, mark, created_by_id)
-           VALUES (isahl.gen_next_uid(419), $1, $2, $3::numeric, 1) RETURNING id"#,
+           VALUES (isahl.gen_next_uid(554), $1, $2, $3::numeric, 1) RETURNING id"#,
     )
     .bind(format!(
         "WT-GUARD-{}-{}",
@@ -178,9 +179,9 @@ async fn insert_and_guard(
         ontology_binding::resolve_conn(tx, ("GC", "FJA", "↓_BE"))
             .await
             .expect("resolve dk coords");
-    let voucher_id: Option<i64> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+    let voucher_sql = DynamicSql::build(
         r#"INSERT INTO "isahl"."zc_id_stat-tsp-voucher"
-           (id, code, notice, comments, {title_col}, "fk_subj-storage", "fk_obj-storage",
+           (id, code, notice, comments, {}, "fk_subj-storage", "fk_obj-storage",
             qk_outgo, qk_income, "ck_sto-title", _t_, created_by_id,
             dk_scene, dk_factor, dk_function)
            VALUES (isahl.gen_next_zuid(), $1, $2, $3, $4,
@@ -191,21 +192,26 @@ async fn insert_and_guard(
                    (SELECT id FROM "isahl"."zc_id_cate-sto-title" WHERE code = 'STO-IDLE' LIMIT 1),
                    '实例', 1, $8, $9, $10)
            ON CONFLICT (code) WHERE deleted_at IS NULL DO NOTHING
-           RETURNING id"#
-    )))
-    .bind(code)
-    .bind(format!("守卫测试 {code}"))
-    .bind(&comments)
-    .bind(pool_product)
-    .bind(side)
-    .bind(line)
-    .bind(weight_scalar)
-    .bind(dk_scene)
-    .bind(dk_factor)
-    .bind(dk_function)
-    .fetch_optional(&mut **tx)
-    .await
-    .expect("insert voucher");
+           RETURNING id"#,
+        &[SqlPart::Ident(
+            Ident::parse(title_col).expect("title column"),
+        )],
+    )
+    .expect("assemble guarded voucher insert sql");
+    let voucher_id: Option<i64> = sqlx::query_scalar(voucher_sql.sql_safe())
+        .bind(code)
+        .bind(format!("守卫测试 {code}"))
+        .bind(&comments)
+        .bind(pool_product)
+        .bind(side)
+        .bind(line)
+        .bind(weight_scalar)
+        .bind(dk_scene)
+        .bind(dk_factor)
+        .bind(dk_function)
+        .fetch_optional(&mut **tx)
+        .await
+        .expect("insert voucher");
 
     let Some(voucher_id) = voucher_id else {
         return (None, None); // 唯一索引拦截（同 code 已存在）——幂等跳过，未走原语
@@ -227,11 +233,7 @@ async fn insert_and_guard(
 #[tokio::test]
 #[ignore = "需 DATABASE_URL 测试库"]
 async fn guarded_voucher_chain_tail_and_bounds() {
-    let url = std::env::var("DATABASE_URL").ok().filter(|s| !s.is_empty());
-    let pool = match url {
-        Some(u) => sqlx::PgPool::connect(&u).await.expect("connect"),
-        None => connect_test_db().await,
-    };
+    let pool = connect_test_db().await;
 
     let suffix = format!("ct{}", std::process::id());
     let (pool_product, line) = seed_capacity_row(&pool, &suffix, 100.0, 100.0).await;
@@ -321,11 +323,7 @@ async fn guarded_voucher_chain_tail_and_bounds() {
 #[tokio::test]
 #[ignore = "需 DATABASE_URL 测试库"]
 async fn guarded_voucher_code_idempotent_replay() {
-    let url = std::env::var("DATABASE_URL").ok().filter(|s| !s.is_empty());
-    let pool = match url {
-        Some(u) => sqlx::PgPool::connect(&u).await.expect("connect"),
-        None => connect_test_db().await,
-    };
+    let pool = connect_test_db().await;
 
     let suffix = format!("rp{}", std::process::id());
     let (pool_product, line) = seed_capacity_row(&pool, &suffix, 100.0, 50.0).await;
@@ -389,11 +387,7 @@ async fn guarded_voucher_code_idempotent_replay() {
 #[tokio::test]
 #[ignore = "需 DATABASE_URL 测试库"]
 async fn guarded_voucher_external_null_balance_fallback() {
-    let url = std::env::var("DATABASE_URL").ok().filter(|s| !s.is_empty());
-    let pool = match url {
-        Some(u) => sqlx::PgPool::connect(&u).await.expect("connect"),
-        None => connect_test_db().await,
-    };
+    let pool = connect_test_db().await;
 
     let suffix = format!("ext{}", std::process::id());
     let (pool_product, line) = seed_capacity_row(&pool, &suffix, 100.0, 100.0).await;
@@ -401,7 +395,7 @@ async fn guarded_voucher_external_null_balance_fallback() {
     // 外源凭证：直插 tsp 叶表，无 balance 回填（qk_pre_balance/qk_balance 恒 NULL）
     let weight_scalar: i64 = sqlx::query_scalar(
         r#"INSERT INTO "isahl"."zc_id_scal-common" (id, code, notice, mark, created_by_id)
-           VALUES (isahl.gen_next_uid(419), $1, '外源 15', 15::numeric, 1) RETURNING id"#,
+           VALUES (isahl.gen_next_uid(554), $1, '外源 15', 15::numeric, 1) RETURNING id"#,
     )
     .bind(format!("WT-T{}-EXT", suffix))
     .fetch_one(&pool)
@@ -415,22 +409,27 @@ async fn guarded_voucher_external_null_balance_fallback() {
     let title_col = trigger_registry::stock_materialization::voucher_title_column(&pool)
         .await
         .expect("「物」列探测");
-    sqlx::query(sqlx::AssertSqlSafe(format!(
+    let ext_sql = DynamicSql::build(
         r#"INSERT INTO "isahl"."zc_id_stat-tsp-voucher"
-           (id, code, notice, {title_col}, "fk_obj-storage", qk_income, created_by_id,
+           (id, code, notice, {}, "fk_obj-storage", qk_income, created_by_id,
             dk_scene, dk_factor, dk_function)
-           VALUES (isahl.gen_next_zuid(), $1, '外源导入', $2, $3, $4, 1, $5, $6, $7)"#
-    )))
-    .bind(format!("EXT-T{}-1", suffix))
-    .bind(pool_product)
-    .bind(line)
-    .bind(weight_scalar)
-    .bind(dk_scene)
-    .bind(dk_factor)
-    .bind(dk_function)
-    .execute(&pool)
-    .await
-    .expect("external voucher");
+           VALUES (isahl.gen_next_zuid(), $1, '外源导入', $2, $3, $4, 1, $5, $6, $7)"#,
+        &[SqlPart::Ident(
+            Ident::parse(title_col).expect("title column"),
+        )],
+    )
+    .expect("assemble external voucher insert sql");
+    sqlx::query(ext_sql.sql_safe())
+        .bind(format!("EXT-T{}-1", suffix))
+        .bind(pool_product)
+        .bind(line)
+        .bind(weight_scalar)
+        .bind(dk_scene)
+        .bind(dk_factor)
+        .bind(dk_function)
+        .execute(&pool)
+        .await
+        .expect("external voucher");
 
     // 守卫原语：链尾应为 NULL（外源凭证无 balance）→ 退化 mark 兜底（mark=100）
     // IN 10 → after=110 > max=100 → Err（退化分支同样过边界）
@@ -476,11 +475,7 @@ async fn guarded_voucher_external_null_balance_fallback() {
 #[tokio::test]
 #[ignore = "需 DATABASE_URL 测试库"]
 async fn guarded_voucher_concurrent_same_code_single_materialization() {
-    let url = std::env::var("DATABASE_URL").ok().filter(|s| !s.is_empty());
-    let pool = match url {
-        Some(u) => sqlx::PgPool::connect(&u).await.expect("connect"),
-        None => connect_test_db().await,
-    };
+    let pool = connect_test_db().await;
     ensure_voucher_idempotency(&pool).await.expect("ensure idx");
 
     let suffix = format!("cc{}", std::process::id());
@@ -562,23 +557,22 @@ async fn guarded_voucher_concurrent_same_code_single_materialization() {
 #[tokio::test]
 #[ignore = "需 DATABASE_URL 测试库"]
 async fn voucher_idempotency_index_self_heals() {
-    let url = std::env::var("DATABASE_URL").ok().filter(|s| !s.is_empty());
-    let pool = match url {
-        Some(u) => sqlx::PgPool::connect(&u).await.expect("connect"),
-        None => connect_test_db().await,
-    };
+    let pool = connect_test_db().await;
 
     // 清理（模拟缺失状态）
     for idx in [
         "uq_zc_id_stat-tsp-voucher_code_active",
         "uq_zc_id_stat-com-voucher_code_active",
     ] {
-        sqlx::query(sqlx::AssertSqlSafe(format!(
-            "DROP INDEX IF EXISTS isahl.\"{idx}\""
-        )))
-        .execute(&pool)
-        .await
-        .expect("drop index");
+        let drop_sql = DynamicSql::build(
+            "DROP INDEX IF EXISTS isahl.{}",
+            &[SqlPart::Ident(Ident::parse(idx).expect("index name"))],
+        )
+        .expect("assemble drop index sql");
+        sqlx::query(drop_sql.sql_safe())
+            .execute(&pool)
+            .await
+            .expect("drop index");
     }
 
     // 首次：创建
@@ -656,6 +650,145 @@ async fn chain_start_opening_balance_zero() {
         .ok();
     sqlx::query(r#"DELETE FROM isahl."zc_id_prod-payload_rr_stor-container" WHERE ref_left = $1"#)
         .bind(pool_product)
+        .execute(&pool)
+        .await
+        .ok();
+}
+
+/// 事务内 MV 刷新失败 MUST 回滚到 savepoint 并仅 warn，外层业务事务仍可提交
+/// （真实负例：另一会话持有共享 mv_inventory 刷新 advisory lock + statement_timeout 迫使
+/// 守卫刷新块等待超时（57014）；无 savepoint 会毒化事务导致 commit 失败）。
+/// 无需 DROP/DDL 场景（ensure 幂等），常规运行而非 `#[ignore]`。
+#[tokio::test]
+async fn guarded_voucher_refresh_failure_does_not_poison_transaction() {
+    let pool = connect_test_db().await;
+    ensure_voucher_idempotency(&pool).await.expect("ensure idx");
+    trigger_registry::stock_materialization::ensure_mv_inventory(&pool)
+        .await
+        .expect("ensure mv_inventory");
+    let missing = trigger_registry::stock_materialization::mv_inventory_missing_base_columns(&pool)
+        .await
+        .expect("base columns");
+    let exists: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM pg_matviews WHERE schemaname = 'isahl' AND matviewname = 'mv_inventory')",
+    )
+    .fetch_one(&pool)
+    .await
+    .expect("mv exists");
+    if !missing.is_empty() || !exists {
+        eprintln!("skipped: mv_inventory 降级未建（missing={missing:?}, exists={exists}）");
+        return;
+    }
+    let populated: bool = sqlx::query_scalar(
+        "SELECT ispopulated FROM pg_matviews WHERE schemaname = 'isahl' AND matviewname = 'mv_inventory'",
+    )
+    .fetch_one(&pool)
+    .await
+    .expect("mv populated");
+    assert!(populated, "mv_inventory must be populated after ensure");
+
+    let suffix = format!("sp{}", std::process::id());
+    let (pool_product, line) = seed_capacity_row(&pool, &suffix, 100.0, 100.0).await;
+    trigger_registry::mv_refinement::refresh_mv_inventory_scheduled(&pool)
+        .await
+        .expect("initial scheduled refresh");
+    let before: f64 = sqlx::query_scalar(
+        "SELECT qty::float8 FROM isahl.mv_inventory WHERE production_id = $1 AND storage_id = $2",
+    )
+    .bind(pool_product)
+    .bind(line)
+    .fetch_one(&pool)
+    .await
+    .expect("seeded mv row");
+    assert!((before - 100.0).abs() < 1e-9, "initial mv qty {before}");
+
+    // 另一物理连接持共享 mv_inventory 刷新会话锁 ⇒ 守卫事务内刷新块阻塞直至 statement_timeout；
+    // 独立连接在函数结束时关闭，会话锁随连接释放（不污染池）。
+    let mut blocker = pool
+        .acquire()
+        .await
+        .expect("acquire blocker connection")
+        .detach();
+    sqlx::query("SELECT pg_advisory_lock(hashtext($1))")
+        .bind("isahl.mv_inventory:refresh")
+        .execute(&mut blocker)
+        .await
+        .expect("hold mv_inventory refresh lock");
+    let code = format!("TSP-T{}-SAVEPOINT", suffix);
+    let mut tx = pool.begin().await.expect("begin business tx");
+    sqlx::query("SET LOCAL statement_timeout = '500ms'")
+        .execute(&mut *tx)
+        .await
+        .expect("set statement_timeout");
+    let (voucher_id, guard_result) = insert_and_guard(
+        &mut tx,
+        &code,
+        pool_product,
+        line,
+        20.0,
+        "OUT",
+        Some(0.0),
+        Some(100.0),
+        "savepoint-negative",
+    )
+    .await;
+    tx.commit()
+        .await
+        .expect("outer business tx must commit after refresh failure");
+    drop(blocker);
+
+    let voucher_id = voucher_id.expect("voucher inserted");
+    assert_eq!(
+        guard_result,
+        Some(Ok(VoucherApply::Applied)),
+        "guard must still apply materialization after refresh failure"
+    );
+    let persisted: i64 = sqlx::query_scalar(
+        r#"SELECT COUNT(*) FROM isahl."zc_id_stat-tsp-voucher" WHERE id = $1 AND deleted_at IS NULL"#,
+    )
+    .bind(voucher_id)
+    .fetch_one(&pool)
+    .await
+    .expect("voucher persisted");
+    assert_eq!(persisted, 1, "voucher row must be committed");
+    let mut conn = pool.acquire().await.expect("acquire mark conn");
+    let mark = stock_mark_tx(&mut conn, pool_product, line)
+        .await
+        .expect("mark");
+    assert!(
+        (mark - 80.0).abs() < 1e-9,
+        "mark after OUT 20 must be 80, got {mark}"
+    );
+    let stale: f64 = sqlx::query_scalar(
+        "SELECT qty::float8 FROM isahl.mv_inventory WHERE production_id = $1 AND storage_id = $2",
+    )
+    .bind(pool_product)
+    .bind(line)
+    .fetch_one(&pool)
+    .await
+    .expect("stale mv qty");
+    assert!(
+        (stale - 100.0).abs() < 1e-9,
+        "failed refresh must leave previous MV snapshot, got {stale}"
+    );
+    trigger_registry::mv_refinement::refresh_mv_inventory_scheduled(&pool)
+        .await
+        .expect("scheduled recovery refresh");
+    let recovered: f64 = sqlx::query_scalar(
+        "SELECT qty::float8 FROM isahl.mv_inventory WHERE production_id = $1 AND storage_id = $2",
+    )
+    .bind(pool_product)
+    .bind(line)
+    .fetch_one(&pool)
+    .await
+    .expect("recovered mv qty");
+    assert!(
+        (recovered - 80.0).abs() < 1e-9,
+        "scheduled refresh must heal MV to 80, got {recovered}"
+    );
+
+    sqlx::query(r#"DELETE FROM isahl."zc_id_stat-tsp-voucher" WHERE id = $1"#)
+        .bind(voucher_id)
         .execute(&pool)
         .await
         .ok();

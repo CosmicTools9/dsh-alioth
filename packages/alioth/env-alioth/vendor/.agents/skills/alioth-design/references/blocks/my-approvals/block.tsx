@@ -192,9 +192,10 @@ function NewRequestModal({ onClose, onSubmit }: { onClose: () => void; onSubmit:
 }
 
 function ApprovalDetailModal({ item, onClose }: { item: ApprovalItem; onClose: () => void }) {
-  const [action, setAction] = useState<null | 'transfer' | 'cc'>(null);
+  const [action, setAction] = useState<null | 'transfer' | 'cc' | 'addApprover'>(null);
   const [transferTo, setTransferTo] = useState<ApproverRef | null>(null);
   const [ccTo, setCcTo] = useState<ApproverRef | null>(null);
+  const [addApproverTo, setAddApproverTo] = useState<ApproverRef | null>(null);
   const [opinion, setOpinion] = useState('');
 
   const handleApprove = () => {
@@ -211,6 +212,10 @@ function ApprovalDetailModal({ item, onClose }: { item: ApprovalItem; onClose: (
   };
   const handleCC = () => {
     if (!ccTo) return;
+    setAction(null);
+  };
+  const handleAddApprover = () => {
+    if (!addApproverTo) return;
     setAction(null);
   };
 
@@ -269,9 +274,21 @@ function ApprovalDetailModal({ item, onClose }: { item: ApprovalItem; onClose: (
             </div>
           </div>
         )}
+        {action === 'addApprover' && (
+          <div className="mb-4 p-3 border border-border rounded-md">
+            <div className="text-xs font-semibold mb-2">追加为必须审批人</div>
+            <ApproverPickerProto value={addApproverTo} onChange={setAddApproverTo} />
+            <div className="text-[11px] text-muted-foreground mt-1">仅会签节点可追加；追加人未通过则单据不推进</div>
+            <div className="flex gap-2 justify-end mt-2">
+              <Button variant="ghost" onClick={() => setAction(null)}>取消</Button>
+              <Button variant="primary" onClick={handleAddApprover}>确认追加</Button>
+            </div>
+          </div>
+        )}
         <div className="flex gap-2 justify-end">
           <Button variant="ghost" onClick={() => setAction('transfer')}>转交</Button>
           <Button variant="ghost" onClick={() => setAction('cc')}>抄送</Button>
+          <Button variant="ghost" onClick={() => setAction('addApprover')}>追加审批人</Button>
           <Button variant="primary" style={{ background: 'hsl(var(--destructive))' }} onClick={handleReject}>驳回</Button>
           <Button variant="primary" onClick={handleApprove}>通过</Button>
         </div>
@@ -299,20 +316,20 @@ export default function Block() {
     : tab === 'history' ? HISTORY : myRequests;
 
   return (
-    <Page>
-      <div className="flex items-center justify-between mb-4">
+    <Page style={{ height: '100%', display: 'flex', flexDirection: 'column', minHeight: 0 }}>
+      <div className="flex items-center justify-between mb-4" style={{ flexShrink: 0 }}>
         <div><h1 className="text-xl font-bold text-foreground m-0">我的审批</h1><p className="text-sm text-muted-foreground mt-1 m-0">待您处理的审批事项</p></div>
         <Button variant="primary" onClick={() => setNewRequestOpen(true)}>新建申请</Button>
       </div>
 
-      <div className="flex gap-3 mb-4">
+      <div className="flex gap-3 mb-4" style={{ flexShrink: 0 }}>
         <MetricCard label="待审批" value={String(PENDING.length)} />
         <MetricCard label="已处理" value={String(HISTORY.length)} />
         <MetricCard label="我的申请" value={String(myRequests.length)} />
         <MetricCard label="总审批" value={String(PENDING.length + HISTORY.length + myRequests.length)} />
       </div>
 
-      <div className="flex gap-1 mb-4 border-b border-border pb-0">
+      <div className="flex gap-1 mb-4 border-b border-border pb-0" style={{ flexShrink: 0 }}>
         {TABS.map((t: { key: TabKey; label: string }) => (
           <button key={t.key} onClick={() => { setTab(t.key); setFilter('all'); }}
             style={{ padding: '6px 16px', fontSize: 12, fontWeight: 500, cursor: 'pointer', border: 'none', borderBottom: tab === t.key ? '2px solid hsl(var(--primary))' : '2px solid transparent', background: 'transparent', color: tab === t.key ? 'hsl(var(--primary))' : 'hsl(var(--muted-foreground))' }}>
@@ -322,7 +339,7 @@ export default function Block() {
       </div>
 
       {tab === 'pending' && (
-        <div className="flex gap-1 mb-4">
+        <div className="flex gap-1 mb-4" style={{ flexShrink: 0 }}>
           {[{ k: 'all', l: '全部' }, { k: 'urgent', l: '紧急' }, { k: 'high', l: '优先' }, { k: 'normal', l: '普通' }].map((f: { k: string; l: string }) => (
             <button key={f.k} onClick={() => setFilter(f.k as typeof filter)}
               className={'px-3 py-1 text-xs rounded-lg cursor-pointer border transition-colors ' + (filter === f.k ? 'border-primary bg-primary/10 text-primary' : 'border-border bg-card text-muted-foreground hover:border-primary')}>{f.l}
@@ -331,11 +348,12 @@ export default function Block() {
         </div>
       )}
 
-      <div className="flex flex-col gap-3">
+      <div className="min-h-0 flex-1" style={{ overflowY: 'auto' }}>
+      <div role="list" className="flex flex-col gap-2">
         {filtered.length === 0 ? (
           <div className="flex flex-col items-center py-10 text-muted-foreground"><p className="text-sm">暂无数据</p></div>
         ) : filtered.map((item: ApprovalItem) => (
-          <div key={item.id} className="bg-card border border-border rounded-lg p-4 cursor-pointer" onClick={() => setDetail(item)}>
+          <div role="listitem" key={item.id} className="bg-card border border-border rounded-lg p-4 cursor-pointer" onClick={() => setDetail(item)}>
             <div className="flex items-center justify-between mb-1">
               <div className="flex items-center gap-2">
                 <PriorityTag p={item.priority} />
@@ -382,6 +400,7 @@ export default function Block() {
             )}
           </div>
         ))}
+      </div>
       </div>
 
       {withdrawTarget && (

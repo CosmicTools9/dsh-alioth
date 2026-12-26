@@ -1,7 +1,7 @@
 # demand — 模型数据链路基础设施内核（框架面）
 #
 # 合规依据：openspec/specs/framework-scope-boundary R1 ② 类（Alioth 模型数据链路基础设施），
-# 登记于 scripts/check/.framework-crate-justification-baseline.tsv。
+# 登记于 scripts/check/baselines/framework-crate-justification.tsv。
 # 单源判定：change extract-ns-service-kernels-demand-openapi（原 Alioth 与 Cosmic-Tools 各持一份
 # 逐字相同的实现；ns 侧改为组合薄壳）。
 #
@@ -16,13 +16,16 @@ license.workspace = true
 actix-web = { workspace = true }
 sqlx = { workspace = true }
 serde = { workspace = true, features = ["derive"] }
-serde_json = { workspace = true }
 chrono = { workspace = true }
 async-trait = { workspace = true }
-log = { workspace = true }
 common = { path = "../common" }
 crud = { path = "../crud" }
 ontology-binding = { path = "../ontology-binding" }
 
 [dev-dependencies]
 tokio = { workspace = true, features = ["full"] }
+serde_json = { workspace = true }
+
+# 继承平台根 [workspace.lints.cargo]（cargo 1.100 目录 manifest 裁决，见根 Cargo.toml）。
+[lints]
+workspace = true

@@ -1,4 +1,5 @@
-use sqlx::{AssertSqlSafe, PgPool, Row};
+use common::sql_dispatch::{DynamicSql, Ident, SqlLiteral, SqlPart};
+use sqlx::{PgPool, Row};
 use thiserror::Error;
 
 #[derive(Debug, Error)]
@@ -43,10 +44,14 @@ impl SerialGenerator {
         sequence_name: &str,
     ) -> Result<i64, SerialError> {
         validate_seq_name(sequence_name)?;
-        let query = format!("SELECT nextval('{}') as seq", sequence_name);
-        let row = sqlx::query(AssertSqlSafe(query.as_str()))
-            .fetch_one(pool)
-            .await?;
+        let query = DynamicSql::build(
+            "SELECT nextval({}) as seq",
+            &[SqlPart::Literal(SqlLiteral::parse(sequence_name).map_err(
+                |e| SerialError::InvalidSequenceName(e.to_string()),
+            )?)],
+        )
+        .map_err(|e| SerialError::Database(sqlx::Error::Protocol(e.to_string())))?;
+        let row = sqlx::query(query.sql_safe()).fetch_one(pool).await?;
         Ok(row.get::<i64, _>("seq"))
     }
 
@@ -70,13 +75,18 @@ impl SerialGenerator {
         start: i64,
     ) -> Result<(), SerialError> {
         validate_seq_name(sequence_name)?;
-        let query = format!(
+        let query = DynamicSql::build(
             "CREATE SEQUENCE IF NOT EXISTS {} START {} MINVALUE 1",
-            sequence_name, start
-        );
-        sqlx::query(AssertSqlSafe(query.as_str()))
-            .execute(pool)
-            .await?;
+            &[
+                SqlPart::Ident(
+                    Ident::parse(sequence_name)
+                        .map_err(|e| SerialError::InvalidSequenceName(e.to_string()))?,
+                ),
+                SqlPart::Number(start),
+            ],
+        )
+        .map_err(|e| SerialError::Database(sqlx::Error::Protocol(e.to_string())))?;
+        sqlx::query(query.sql_safe()).execute(pool).await?;
         Ok(())
     }
 }

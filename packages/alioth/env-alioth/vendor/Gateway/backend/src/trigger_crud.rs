@@ -3,8 +3,11 @@
 //! 为手写 API handler 提供统一的 Trigger Registry 接入封装，
 //! 避免在每个 handler 中重复编写 trigger 调用逻辑。
 
+use common::sql_dispatch::{
+    fragment_join, fragment_join2, placeholders, DynamicSql, Ident, SqlPart,
+};
 use serde_json::Value;
-use sqlx::{AssertSqlSafe, PgPool, Row};
+use sqlx::{PgPool, Row};
 use std::collections::HashMap;
 use std::sync::OnceLock;
 use trigger_registry::{TriggerContext, TriggerOperation, TriggerResult};
@@ -43,22 +46,9 @@ impl From<trigger_registry::TriggerError> for TriggerCrudError {
     }
 }
 
-fn quote_identifier(identifier: &str) -> Result<String, TriggerCrudError> {
-    if identifier.is_empty()
-        || !identifier
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
-    {
-        return Err(TriggerCrudError::Blocked(format!(
-            "Invalid SQL identifier: {}",
-            identifier
-        )));
-    }
-    Ok(format!(r#""{}""#, identifier))
-}
-
-fn qualified_table_name(table_name: &str) -> Result<String, TriggerCrudError> {
-    Ok(format!("isahl.{}", quote_identifier(table_name)?))
+/// 受校验 SQL 标识符 → [`Ident`]（非法标识符 fail-visible，不静默拼串）。
+fn sql_ident(identifier: &str) -> Result<Ident<'_>, TriggerCrudError> {
+    Ident::parse(identifier).map_err(|e| TriggerCrudError::Blocked(e.to_string()))
 }
 
 /// 执行 BEFORE INSERT 触发器，返回可能被修改的字段
@@ -268,21 +258,26 @@ pub async fn insert_with_triggers(
 
     // 2. 构建 INSERT SQL
     let columns: Vec<String> = record.keys().cloned().collect();
-    let quoted_columns = columns
+    let col_idents = columns
         .iter()
-        .map(|c| quote_identifier(c))
+        .map(|c| sql_ident(c))
         .collect::<Result<Vec<_>, _>>()?;
-    let placeholders: Vec<String> = (1..=columns.len()).map(|i| format!("${}", i)).collect();
-    let table = qualified_table_name(table_name)?;
+    let col_list = fragment_join("{}", ", ", &col_idents)
+        .map_err(|e| TriggerCrudError::Blocked(e.to_string()))?;
+    let placeholder_list =
+        placeholders(columns.len()).map_err(|e| TriggerCrudError::Blocked(e.to_string()))?;
 
-    let sql = format!(
-        "INSERT INTO {} AS e ({}) VALUES ({}) RETURNING to_jsonb(e) AS record",
-        table,
-        quoted_columns.join(", "),
-        placeholders.join(", ")
-    );
+    let sql = DynamicSql::build(
+        "INSERT INTO isahl.{} AS e ({}) VALUES ({}) RETURNING to_jsonb(e) AS record",
+        &[
+            SqlPart::Ident(sql_ident(table_name)?),
+            SqlPart::Fragment(col_list),
+            SqlPart::Fragment(placeholder_list),
+        ],
+    )
+    .map_err(|e| TriggerCrudError::Blocked(e.to_string()))?;
 
-    let mut query = sqlx::query(AssertSqlSafe(sql.as_str()));
+    let mut query = sqlx::query(sql.sql_safe());
     for col in &columns {
         query = bind_json_value(query, record.get(col).unwrap_or(&Value::Null));
     }
@@ -345,24 +340,28 @@ pub async fn update_with_triggers(
     }
 
     // 2. 构建 UPDATE SQL（排除 id 字段）
-    let mut set_clauses: Vec<String> = Vec::new();
+    let mut set_pairs: Vec<(Ident<'_>, i64)> = Vec::new();
     let mut binds: Vec<&Value> = Vec::new();
     for (key, value) in record.iter() {
         if key != "id" {
-            set_clauses.push(format!("{} = ${}", quote_identifier(key)?, binds.len() + 1));
+            set_pairs.push((sql_ident(key)?, (binds.len() + 1) as i64));
             binds.push(value);
         }
     }
-    let table = qualified_table_name(table_name)?;
+    let set_list = fragment_join2("{} = ${}", ", ", &set_pairs)
+        .map_err(|e| TriggerCrudError::Blocked(e.to_string()))?;
 
-    let sql = format!(
-        "UPDATE {} AS e SET {} WHERE e.id = ${} RETURNING to_jsonb(e) AS record",
-        table,
-        set_clauses.join(", "),
-        binds.len() + 1
-    );
+    let sql = DynamicSql::build(
+        "UPDATE isahl.{} AS e SET {} WHERE e.id = ${} RETURNING to_jsonb(e) AS record",
+        &[
+            SqlPart::Ident(sql_ident(table_name)?),
+            SqlPart::Fragment(set_list),
+            SqlPart::Number((binds.len() + 1) as i64),
+        ],
+    )
+    .map_err(|e| TriggerCrudError::Blocked(e.to_string()))?;
 
-    let mut query = sqlx::query(AssertSqlSafe(sql.as_str()));
+    let mut query = sqlx::query(sql.sql_safe());
     for value in &binds {
         query = bind_json_value(query, value);
     }
@@ -418,12 +417,12 @@ pub async fn delete_with_triggers(
 ) -> Result<bool, TriggerCrudError> {
     // 获取旧记录
     let old_record = {
-        let table = qualified_table_name(table_name)?;
-        let sql = format!(
-            "SELECT to_jsonb(e) AS record FROM {} AS e WHERE e.id = $1",
-            table
-        );
-        let row = sqlx::query(AssertSqlSafe(sql.as_str()))
+        let sql = DynamicSql::build(
+            "SELECT to_jsonb(e) AS record FROM isahl.{} AS e WHERE e.id = $1",
+            &[SqlPart::Ident(sql_ident(table_name)?)],
+        )
+        .map_err(|e| TriggerCrudError::Blocked(e.to_string()))?;
+        let row = sqlx::query(sql.sql_safe())
             .bind(id)
             .fetch_optional(pool)
             .await?;
@@ -434,12 +433,12 @@ pub async fn delete_with_triggers(
     };
 
     // 执行 DELETE
-    let table = qualified_table_name(table_name)?;
-    let sql = format!("DELETE FROM {} WHERE id = $1", table);
-    let result = sqlx::query(AssertSqlSafe(sql.as_str()))
-        .bind(id)
-        .execute(pool)
-        .await?;
+    let sql = DynamicSql::build(
+        "DELETE FROM isahl.{} WHERE id = $1",
+        &[SqlPart::Ident(sql_ident(table_name)?)],
+    )
+    .map_err(|e| TriggerCrudError::Blocked(e.to_string()))?;
+    let result = sqlx::query(sql.sql_safe()).bind(id).execute(pool).await?;
 
     if result.rows_affected() == 0 {
         return Ok(false);
@@ -516,20 +515,22 @@ fn json_record_to_map(row: &sqlx::postgres::PgRow) -> Result<HashMap<String, Val
 
 #[cfg(test)]
 mod tests {
-    use super::{qualified_table_name, quote_identifier};
+    use super::*;
 
     #[test]
-    fn quote_identifier_allows_hyphenated_alioth_names() {
-        assert_eq!(
-            qualified_table_name("zc_id_msgs-review").unwrap(),
-            r#"isahl."zc_id_msgs-review""#
-        );
-        assert_eq!(quote_identifier("ck_cate-wh").unwrap(), r#""ck_cate-wh""#);
-    }
-
-    #[test]
-    fn quote_identifier_rejects_injected_sql() {
-        assert!(qualified_table_name(r#"zc_id_plan"; DROP TABLE isahl.foo; --"#).is_err());
-        assert!(quote_identifier("notice = NULL").is_err());
+    fn sql_ident_quotes_to_a_single_safe_identifier() {
+        // 引号/转义由设施唯一实现 ⇒ 内嵌 `"` 双写（标识符恒为单个受转义整体）
+        assert_eq!(sql_ident("ck_cate-wh").unwrap().quoted(), "\"ck_cate-wh\"");
+        assert_eq!(sql_ident("a\"b").unwrap().quoted(), "\"a\"\"b\"");
+        // 空标识符 / 控制字符仍 fail-visible
+        assert!(sql_ident("").is_err());
+        assert!(sql_ident("a\nb").is_err());
+        // 限定名经模板 + `isahl` schema（同原 qualified_table_name 口径）
+        let qualified = DynamicSql::build(
+            "isahl.{}",
+            &[SqlPart::Ident(sql_ident("zc_id_msgs-review").unwrap())],
+        )
+        .unwrap();
+        assert_eq!(qualified.as_str(), "isahl.\"zc_id_msgs-review\"");
     }
 }

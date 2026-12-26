@@ -1,9 +1,15 @@
-//! NGAC 通用策略种子：policy_class / UA / access_right / approval_* OA + admin 关联
+//! NGAC 通用策略种子：policy_class / approval_* OA + admin 关联
 //!
-//! 边界（NGAC_SPEC §7.3 三层种子边界）：本模块只持有**跨 namespace 通用结构**——
-//! policy_class 'default'、UA（admin/operator/auditor/user/employee）、基础 access_right、
-//! approval_flows/approval_instances/approval_actions 三 collection OA 与 admin 全权关联。
-//! 禁止出现任何 namespace 业务资源名；禁止 UPDATE/DELETE——仅补缺失行。
+//! 边界（NGAC_SPEC §7.3 种子边界）：本模块只持有**跨 namespace 通用结构**——
+//! policy_class 'default'、approval_flows/approval_instances/approval_actions
+//! 三 collection OA 与 admin 全权关联。禁止出现任何 namespace 业务资源名；
+//! 禁止 UPDATE/DELETE——仅补缺失行。
+//!
+//! **词汇零声明**（2026-10-12 用户裁决「词汇表只保留一套」）：通用词汇（UA 名录与
+//! 基础 access_right）的唯一供给 = 模型级种子 `Framework/seed/seed-ngac-*.sql`，经
+//! 启动链模型级重放（`ns_seed::ensure_startup_seed_self_check`，先于本入口执行）
+//! 与脚本重放通道幂等供给；本模块（及 SSO 运行期组件）MUST NOT 持有任何词汇清单
+//! 副本（判据 = `scripts/check/check-ngac-seed-vocabulary.ts`，push 阶段阻断）。
 //!
 //! 例外（add-ct-git-vc-interop）：verctrl 集合 OA 亦在本模块预置——恒定资源
 //! string_id 模式（对齐 approvals/delegation_rules 先例），PEP 资源解析由 namespace
@@ -15,23 +21,6 @@ use sqlx::PgPool;
 
 use super::SeedStats;
 
-/// 通用 UA：o_name → description
-const USER_ATTRIBUTES: &[(&str, &str)] = &[
-    ("admin", "平台管理员"),
-    ("operator", "业务操作员"),
-    ("auditor", "审计员 (只读)"),
-    ("user", "普通用户 (注册默认)"),
-    ("employee", "员工（注册审批通过授予）"),
-];
-
-/// 基础 access_right
-const ACCESS_RIGHTS: &[&str] = &[
-    "read", "write", "delete", "approve", "admin", "create", "update", "list",
-    // fix-approval-endpoint-gates M2：审批转办/加签动作（transfer_cc handler 消费）
-    "transfer", "cc",
-    // fix-approval-engine-semantics：申请人撤回动作（withdraw handler 消费）
-    "withdraw",
-];
 /// approval 因子 collection OA（Gateway 通用层资源，非 namespace 业务）
 const APPROVAL_COLLECTIONS: &[(&str, &str)] = &[
     ("approval_flows", "approval_flows-collection"),
@@ -60,33 +49,10 @@ pub async fn ensure(pool: &PgPool) -> SeedStats {
         Err(e) => common::telemetry::warn!("seed[ngac]: policy_class 自愈失败: {e}"),
     }
 
-    // 2. UA
-    for (name, desc) in USER_ATTRIBUTES {
-        match ensure_user_attribute(pool, name, desc).await {
-            Ok(preexisted) => {
-                if preexisted {
-                    stats.existing += 1;
-                } else {
-                    stats.created += 1;
-                }
-            }
-            Err(e) => common::telemetry::warn!("seed[ngac]: UA {name} 自愈失败: {e}"),
-        }
-    }
-
-    // 3. access_right
-    for right in ACCESS_RIGHTS {
-        match ensure_access_right(pool, right).await {
-            Ok(preexisted) => {
-                if preexisted {
-                    stats.existing += 1;
-                } else {
-                    stats.created += 1;
-                }
-            }
-            Err(e) => common::telemetry::warn!("seed[ngac]: access_right {right} 自愈失败: {e}"),
-        }
-    }
+    // 2/3.（词汇供给已上收模型级种子——2026-10-12 单源化）UA 与基础 access_right
+    //      的唯一供给 = `Framework/seed/seed-ngac-*.sql`，经启动链模型级重放（先于
+    //      本入口执行）与脚本重放幂等供给；本模块仅按名消费（下方 OA/关联的 SQL
+    //      子查询解析 id）。
 
     // 4. approval_* collection OA + admin 全权关联
     for (resource_type, o_name) in APPROVAL_COLLECTIONS {
@@ -144,6 +110,28 @@ pub async fn ensure(pool: &PgPool) -> SeedStats {
         }
         Err(e) => {
             common::telemetry::warn!("seed[ngac]: user→approval_instances:withdraw 自愈失败: {e}")
+        }
+    }
+    // 4b3. 审批人自助动作专用位（add-approval-execution-missing-actions ::
+    //      dedicated-ngac-actions）：user UA → approval_instances 集合
+    //      transfer/cc/remove_approver/suspend/resume——普通审批人可对与自己相关
+    //      的实例执行转交/抄送/减签/暂停恢复（行级归属守卫仍在 handler 内）。
+    //      terminate 不入本面（治理动作：admin UA 全权 + 显式授予双通道）。
+    match ensure_ua_collection_rights_multi(
+        pool,
+        "user",
+        "approval_instances",
+        &["transfer", "cc", "remove_approver", "suspend", "resume"],
+    )
+    .await
+    {
+        Ok(created) => {
+            if created > 0 {
+                stats.healed += created as usize;
+            }
+        }
+        Err(e) => {
+            common::telemetry::warn!("seed[ngac]: user→approval_instances 自助动作位自愈失败: {e}")
         }
     }
     // 4c. 委托规则端点 OA + admin 关联（复查补缺：delegation_rules:0 集合 OA 缺失
@@ -223,6 +211,37 @@ pub async fn ensure(pool: &PgPool) -> SeedStats {
             Err(e) => common::telemetry::warn!("seed[ngac]: user→{res} 关联自愈失败: {e}"),
         }
     }
+    // 4e2. ct-git Git 凭据管理面（`/service/ct-git/git-meta/*`）：`git_meta:0` 恒定集合资源。
+    //      admin 全动作；user 可读/签发/吊销本人 PAT 与申请一次性 git 凭据（handler 仍按
+    //      RequestContext.user_id 限定本人、管理端点在 handler 内校验 is_admin_user）。
+    if let Err(e) = ensure_collection_oa(pool, "git_meta", "git_meta-collection").await {
+        common::telemetry::warn!("seed[ngac]: git_meta OA 自愈失败: {e}");
+    }
+    match ensure_ua_collection_rights_multi(
+        pool,
+        "admin",
+        "git_meta",
+        &["create", "read", "update", "delete"],
+    )
+    .await
+    {
+        Ok(created) => {
+            if created > 0 {
+                stats.healed += created as usize;
+            }
+        }
+        Err(e) => common::telemetry::warn!("seed[ngac]: admin→git_meta 关联自愈失败: {e}"),
+    }
+    match ensure_ua_collection_rights_multi(pool, "user", "git_meta", &["read", "create", "delete"])
+        .await
+    {
+        Ok(created) => {
+            if created > 0 {
+                stats.healed += created as usize;
+            }
+        }
+        Err(e) => common::telemetry::warn!("seed[ngac]: user→git_meta 关联自愈失败: {e}"),
+    }
     // 4f. org 三集合 OA + ownership + operator 关联（cover-org-resources-ngac / B-2）：
     //     positions/departments/organizations:0 恒定集合 OA 是 identity-org
     //     ngac_org_ensure 行级 OA 的挂载点（缺失时其降级空祖先并 warn，网关自愈后收敛）。
@@ -270,55 +289,6 @@ async fn ensure_policy_class(pool: &PgPool) -> Result<bool, sqlx::Error> {
     )
     .execute(pool)
     .await?;
-
-    Ok(false)
-}
-
-/// UA 幂等确保（按 o_name；空层级，不触碰层级写一致性校验义务）。
-async fn ensure_user_attribute(pool: &PgPool, name: &str, desc: &str) -> Result<bool, sqlx::Error> {
-    let exists: bool = sqlx::query_scalar(
-        "SELECT EXISTS (SELECT 1 FROM isahl_auth.ngac_user_attribute WHERE o_name = $1 AND deleted_at IS NULL)",
-    )
-    .bind(name)
-    .fetch_one(pool)
-    .await?;
-    if exists {
-        return Ok(true);
-    }
-
-    sqlx::query(
-        r#"INSERT INTO isahl_auth.ngac_user_attribute
-           (id, o_name, fk_policy_class, ancestor_ids, children_ids, property)
-           SELECT isahl.gen_next_zuid(), $1,
-                  (SELECT id FROM isahl_auth.ngac_policy_class
-                   WHERE o_name = 'default' LIMIT 1),
-                  '{}'::bigint[], '{}'::bigint[], jsonb_build_object('description', $2)
-           WHERE EXISTS (SELECT 1 FROM isahl_auth.ngac_policy_class WHERE o_name = 'default')"#,
-    )
-    .bind(name)
-    .bind(desc)
-    .execute(pool)
-    .await?;
-
-    Ok(false)
-}
-
-/// access_right 幂等确保。
-async fn ensure_access_right(pool: &PgPool, name: &str) -> Result<bool, sqlx::Error> {
-    let exists: bool = sqlx::query_scalar(
-        "SELECT EXISTS (SELECT 1 FROM isahl_auth.ngac_access_right WHERE o_name = $1)",
-    )
-    .bind(name)
-    .fetch_one(pool)
-    .await?;
-    if exists {
-        return Ok(true);
-    }
-
-    sqlx::query("INSERT INTO isahl_auth.ngac_access_right (o_name) VALUES ($1) ON CONFLICT (o_name) DO NOTHING")
-        .bind(name)
-        .execute(pool)
-        .await?;
 
     Ok(false)
 }
@@ -519,17 +489,10 @@ async fn ensure_ua_collection_rights_multi(
 /// - 关联：operator → 三集合 read/create/update（INSERT..SELECT NOT EXISTS，
 ///   仿 ensure_ua_collection_rights_multi）——B-2「operator 建岗挂人放行」授权面。
 ///
-/// UA 均来自 USER_ATTRIBUTES（ensure 步骤 2 先确保；此处兜底 ensure_user_attribute）。
+/// UA（operator/employee）经模型级种子供给（词汇单源化 2026-10-12，启动链重放先于本
+/// 入口）；本函数仅按名消费，MUST NOT 自持词汇清单或兜底补词。
 /// 返回本次新建行数（OA + 属权策略 + 关联合计）。
 async fn ensure_org_resources(pool: &PgPool) -> Result<i64, sqlx::Error> {
-    for ua in ["operator", "employee"] {
-        let desc = match ua {
-            "operator" => "业务操作员",
-            _ => "员工（注册审批通过授予）",
-        };
-        ensure_user_attribute(pool, ua, desc).await?;
-    }
-
     let mut created: i64 = 0;
 
     // 1. 集合 OA（fk_resource=0；o_name `{rt}-collection`，对齐 4d/4e 命名）

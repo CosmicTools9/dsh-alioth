@@ -76,34 +76,10 @@ impl
     }
 
     async fn get(&self, id: i64) -> Result<Option<ApprovalFlow>, AliothError> {
-        sqlx::query_as::<_, ApprovalFlow>(concat!(
-            "SELECT id, notice AS name, code, t_color_, comments, meta, mermaid, \
-             (SELECT rc.ref_right FROM isahl.\"zc_id_process_rr_context\" rc \
-              WHERE rc.ref_left = e.id AND rc.deleted_at IS NULL \
-              ORDER BY rc.id LIMIT 1) AS fk_context, ",
-            common::leaf_relname!(e),
-            " AS branch, \
-             (SELECT c.notice FROM isahl.\"zc_id_proc-context\" c \
-              JOIN isahl.\"zc_id_process_rr_context\" rc2 ON rc2.ref_right = c.id AND rc2.deleted_at IS NULL \
-              WHERE rc2.ref_left = e.id AND rc2.deleted_at IS NULL AND c.deleted_at IS NULL \
-              ORDER BY rc2.id LIMIT 1) AS context_concept, \
-             (SELECT ",
-            common::leaf_relname!(c),
-            " FROM isahl.\"zc_id_proc-context\" c \
-              JOIN isahl.\"zc_id_process_rr_context\" rc3 ON rc3.ref_right = c.id AND rc3.deleted_at IS NULL \
-              WHERE rc3.ref_left = e.id AND rc3.deleted_at IS NULL AND c.deleted_at IS NULL \
-              ORDER BY rc3.id LIMIT 1) AS context_leaf, \
-             (SELECT s.code FROM isahl.\"zc_id_lifecycle_r_primary-status\" ls \
-              JOIN isahl.\"zc_id_stus-process\" s ON s.id = ls.ref_right \
-              WHERE ls.ref_left = e.id AND ls.deleted_at IS NULL) AS status, \
-             e.meta->>'managed' AS managed_by, \
-             created_at, updated_at, deleted_at \
-             FROM isahl.zc_id_process e WHERE e.id = $1 AND e.deleted_at IS NULL"
-        ))
-        .bind(id)
-        .fetch_optional(&self.pool)
-        .await
-        .map_err(AliothError::from)
+        // 展示投影唯一正本 = `ApprovalFlow::SELECT_FIELDS`（QueryBuilder 通用面）：
+        // fk_context / branch / context_concept / context_leaf / status / managed_by
+        // 全部随正本派生，此处禁再手写列集。
+        QueryBuilder::<ApprovalFlow>::get(&self.pool, id, None, None).await
     }
 
     async fn create(
@@ -125,13 +101,16 @@ impl
                     message: format!("context_table '{table}' 不在三域上下文叶表内"),
                 }
             })?;
-            let insert_sql = crate::context_domain::flow_context_insert_sql(domain, table)
-                .ok_or_else(|| AliothError::Validation {
+            let Some(ctx_insert_sql) =
+                crate::context_domain::flow_context_insert_sql(domain, table)
+            else {
+                return Err(AliothError::Validation {
                     field: "context_table".to_string(),
                     message: format!(
                         "context_table '{table}' 非域 '{domain}' 声明叶表——范例行 MUST 落叶表（禁域父表）"
                     ),
-                })?;
+                });
+            };
             // 叶表坐标（§6.12 声明即必须）：静态叶表→code 三元组解析；未声明叶表按
             // §7.3.3 绑 NULL（与 context_meta::leaf_coords 同源，禁硬编码 ZUID）
             let (dk_scene, dk_factor, dk_function) = match crate::context_meta::leaf_coords(table) {
@@ -141,7 +120,7 @@ impl
                 None => (None, None, None),
             };
             resolved_context = Some(
-                sqlx::query_scalar::<_, i64>(insert_sql)
+                sqlx::query_scalar::<_, i64>(ctx_insert_sql)
                     .bind(req.name.trim())
                     .bind(user_id)
                     .bind(dk_scene)
@@ -179,6 +158,12 @@ impl
         // dk 三元组经 dk.rs（JC/FTA/↑_NA 坐标码）解析；失败 warn + NULL，
         // 不写悬空 ZUID（对齐 crud::handler::resolve_dk_ctx 范式）。
         let branch = req.branch.as_deref().unwrap_or("zc_id_proc-approve");
+        let invalid_branch_msg = |other: &str| {
+            format!(
+                "非法流程分支 '{other}'——合法分支：zc_id_proc-approve / zc_id_proc-cicd / \
+                 zc_id_proc-purchase / zc_id_proc-service"
+            )
+        };
         let insert_sql: &'static str = match branch {
             "zc_id_proc-approve" => DESIGN_INSERT_APPROVE,
             "zc_id_proc-cicd" => DESIGN_INSERT_CICD,
@@ -190,10 +175,7 @@ impl
             other => {
                 return Err(AliothError::Validation {
                     field: "branch".to_string(),
-                    message: format!(
-                        "非法流程分支 '{other}'——合法分支：zc_id_proc-approve / zc_id_proc-cicd / \
-                         zc_id_proc-purchase / zc_id_proc-service"
-                    ),
+                    message: invalid_branch_msg(other),
                 });
             }
         };
@@ -212,9 +194,9 @@ impl
         // 流程↔输入范畴绑定经 zc_id_process_rr_context 桥（code='bind-context'）落行：
         // 流程行不再写 fk_context 物理列（模型中心已移除）；桥与流程行同事务提交，
         // 提交后回读派生字段返回（RETURNING 不派生 ctx——同语句桥行尚不可见）。
-        // 静态 match 产出的固定 SQL（表名为编译期常量），AssertSqlSafe 声明已审计
+        // 静态 match 产出的固定 SQL（表名为编译期常量，`&'static str` ⇒ 天然免逃逸）
         let mut tx = self.pool.begin().await.map_err(AliothError::from)?;
-        let created_id: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(insert_sql))
+        let created_id: i64 = sqlx::query_scalar(insert_sql)
             .bind(&req.name)
             .bind(&req.code)
             .bind(&req.comments)
@@ -261,16 +243,6 @@ impl
         }
         let current = current.unwrap();
 
-        // 种子流程守卫（add-model-seed-flow-guard → extend-managed-guard-to-ns-seeds 泛化）：
-        // meta.managed 非空（model-seed 模型级 / ns-seed namespace 级）的行由种子通道持有——
-        // 通用 CRUD 不得改图/改名，否则审批链静默断链且种子幂等键删除后重放不自愈
-        if let Some(managed) = current.managed_by.as_deref() {
-            return Err(AliothError::Validation {
-                field: "managed".to_string(),
-                message: format!("种子流程（{managed}）不可修改——由种子通道持有"),
-            });
-        }
-
         // 乐观锁（fix-flow-designer-editing-gaps E2）：期望值与库中失配 → 409
         //（并发编辑不得静默覆盖他人修改）
         if let Some(expected) = req.expected_updated_at {
@@ -284,7 +256,19 @@ impl
         // code 为引擎发布位/业务码（publish/unpublish 独占），update 不写
         let comments = req.comments.or(current.comments);
         // 设计图 JSON 信封（meta jsonb）+ mermaid 整体结构（保存时引擎自动生成）
-        let meta = req.meta.or(current.meta);
+        // 预置来源标记随保存保留（make-seed-flows-editable）：meta 为整体替换，若新信封未显式
+        // 携带 `managed` 则继承当前值——否则预置流程被用户编辑一次就丢失来源可追溯性。
+        let meta = match (req.meta, current.meta) {
+            (Some(mut next), Some(prev)) => {
+                if let (Some(managed), Some(obj)) =
+                    (prev.get("managed").cloned(), next.as_object_mut())
+                {
+                    obj.entry("managed").or_insert(managed);
+                }
+                Some(next)
+            }
+            (next, prev) => next.or(prev),
+        };
         let mermaid = meta.as_ref().map(crate::mermaid::graph_to_mermaid);
         // 上下文重绑经 zc_id_process_rr_context 桥维护（流程行不再写 fk_context 列）：
         // context_table（新契约）→ 声明域内叶表建 flow-context 范例行；context_id（旧契约）兼容；
@@ -296,13 +280,16 @@ impl
                     message: format!("context_table '{table}' 不在三域上下文叶表内"),
                 }
             })?;
-            let insert_sql = crate::context_domain::flow_context_insert_sql(domain, table)
-                    .ok_or_else(|| AliothError::Validation {
-                        field: "context_table".to_string(),
-                        message: format!(
-                            "context_table '{table}' 非域 '{domain}' 声明叶表——范例行 MUST 落叶表（禁域父表）"
-                        ),
-                    })?;
+            let Some(ctx_insert_sql) =
+                crate::context_domain::flow_context_insert_sql(domain, table)
+            else {
+                return Err(AliothError::Validation {
+                    field: "context_table".to_string(),
+                    message: format!(
+                        "context_table '{table}' 非域 '{domain}' 声明叶表——范例行 MUST 落叶表（禁域父表）"
+                    ),
+                });
+            };
             // 叶表坐标（§6.12 声明即必须）：静态叶表→code 三元组解析；未声明叶表绑 NULL
             let (dk_scene, dk_factor, dk_function) = match crate::context_meta::leaf_coords(table) {
                 Some((s, f, fx)) => ontology_binding::resolve(&self.pool, (s, f, fx))
@@ -311,7 +298,7 @@ impl
                 None => (None, None, None),
             };
             Some(
-                sqlx::query_scalar::<_, i64>(insert_sql)
+                sqlx::query_scalar::<_, i64>(ctx_insert_sql)
                     .bind(name.trim())
                     .bind(user_id)
                     .bind(dk_scene)
@@ -410,25 +397,6 @@ impl
     /// → oper-approve 实例（经 rr_event 桥）→ deta-opinion 意见（fk_list）；
     /// 关系行仅当 ref 端命中删除集才软删。共享值对象不删。
     async fn delete(&self, id: i64, user_id: i64) -> Result<(), AliothError> {
-        // 种子流程守卫（add-model-seed-flow-guard → extend-managed-guard-to-ns-seeds 泛化）：
-        // managed 非空即由种子通道持有；种子幂等键 NOT EXISTS by code 删除后重放不自愈
-        // ——级联软删必须拒绝
-        let managed: Option<String> = sqlx::query_scalar(
-            r#"SELECT meta->>'managed' FROM isahl.zc_id_process
-               WHERE id = $1 AND deleted_at IS NULL"#,
-        )
-        .bind(id)
-        .fetch_optional(&self.pool)
-        .await
-        .map_err(AliothError::from)?
-        .flatten();
-        if let Some(managed) = managed.as_deref() {
-            return Err(AliothError::Validation {
-                field: "managed".to_string(),
-                message: format!("种子流程（{managed}）不可删除——由种子通道持有"),
-            });
-        }
-
         let mut tx = self.pool.begin().await.map_err(AliothError::from)?;
 
         // 模板 op 行集（本流程在册 DAG 节点主体，全叶表经基表 UPDATE 级联）
@@ -646,27 +614,6 @@ impl FlowNodeRepository {
     pub fn new(pool: PgPool) -> Self {
         Self { pool }
     }
-
-    /// 归属守护（add-model-seed-flow-guard → extend-managed-guard-to-ns-seeds 泛化）：
-    /// even-approve 节点行经三跳桥反查归属流程（节点 ← rr_event 桥 ← 节点操作 ←
-    /// rr_operation 桥 ← 流程）；归属 meta.managed 非空的种子流程 → true（写面拒绝）。
-    async fn belongs_to_managed_flow(&self, id: i64) -> Result<bool, AliothError> {
-        sqlx::query_scalar(
-            r#"SELECT EXISTS(
-                 SELECT 1 FROM isahl.zc_id_operation_rr_event oe
-                 JOIN isahl.zc_id_process_rr_operation rro
-                   ON rro.ref_right = oe.ref_left AND rro.deleted_at IS NULL
-                 JOIN isahl.zc_id_process p
-                   ON p.id = rro.ref_left AND p.deleted_at IS NULL
-                 WHERE oe.ref_right = $1 AND oe.deleted_at IS NULL
-                   AND p.meta->>'managed' IS NOT NULL
-               )"#,
-        )
-        .bind(id)
-        .fetch_one(&self.pool)
-        .await
-        .map_err(AliothError::from)
-    }
 }
 
 impl From<PgPool> for FlowNodeRepository {
@@ -734,14 +681,6 @@ impl AliothRepository<FlowNode, CreateFlowNodeRequest, UpdateFlowNodeRequest, Al
             return Ok(None);
         }
         let current = current.unwrap();
-        // 种子流程归属守卫（extend-managed-guard-to-ns-seeds 泛化为 managed 非空）：
-        // 种子流程的节点事件载体行是审批链骨架，不可经节点写面改动
-        if self.belongs_to_managed_flow(id).await? {
-            return Err(AliothError::Validation {
-                field: "managed".to_string(),
-                message: "该节点归属种子流程，不可修改——由种子通道持有".to_string(),
-            });
-        }
         let label = req.label.unwrap_or(current.label);
         let code = req.code.or(current.code);
         sqlx::query_as::<_, FlowNode>(
@@ -760,13 +699,6 @@ impl AliothRepository<FlowNode, CreateFlowNodeRequest, UpdateFlowNodeRequest, Al
     }
 
     async fn delete(&self, id: i64, user_id: i64) -> Result<(), AliothError> {
-        // 种子流程归属守卫（extend-managed-guard-to-ns-seeds 泛化）：同 update
-        if self.belongs_to_managed_flow(id).await? {
-            return Err(AliothError::Validation {
-                field: "managed".to_string(),
-                message: "该节点归属种子流程，不可删除——由种子通道持有".to_string(),
-            });
-        }
         sqlx::query(
             "UPDATE isahl.\"zc_id_even-approve\" SET deleted_at = NOW(), deleted_by_id = $1 WHERE id = $2 AND deleted_at IS NULL",
         )
@@ -818,22 +750,9 @@ impl
     }
 
     async fn get(&self, id: i64) -> Result<Option<ApprovalInstance>, AliothError> {
-        sqlx::query_as::<_, ApprovalInstance>(
-            "SELECT id, notice AS node_name, code, \
-             (SELECT oe.ref_right FROM isahl.zc_id_operation_rr_event oe \
-              WHERE oe.ref_left = \"zc_id_oper-approve\".id AND oe.deleted_at IS NULL \
-                AND EXISTS (SELECT 1 FROM isahl.zc_id_operation_rr_event oe2 \
-                            JOIN isahl.zc_id_process_rr_operation rro2 \
-                              ON rro2.ref_right = oe2.ref_left AND rro2.deleted_at IS NULL \
-                            WHERE oe2.ref_right = oe.ref_right AND oe2.deleted_at IS NULL) \
-              ORDER BY oe.created_at LIMIT 1) AS fk_approve, \
-             fk_subject, comments, created_at, updated_at, deleted_at \
-             FROM isahl.\"zc_id_oper-approve\" WHERE id = $1 AND deleted_at IS NULL",
-        )
-        .bind(id)
-        .fetch_optional(&self.pool)
-        .await
-        .map_err(AliothError::from)
+        // 展示投影唯一正本 = `ApprovalInstance::SELECT_FIELDS`（QueryBuilder 通用面）：
+        // fk_approve 的事件存在性解析随正本派生，此处禁再手写列集。
+        QueryBuilder::<ApprovalInstance>::get(&self.pool, id, None, None).await
     }
 
     async fn create(
@@ -874,7 +793,7 @@ impl
         };
 
         // 注意：raw 字符串内**行尾反斜杠**是字面量（不是续行）⇒ PG 语法错误；SQL 内需要双引号时直接写 `"`。
-        let instance: ApprovalInstance = sqlx::query_as::<_, ApprovalInstance>(
+        let instance: ApprovalInstance = sqlx::query_as::<_, ApprovalInstance>(concat!(
             r#"INSERT INTO isahl."zc_id_oper-approve" (notice, code, comments, fk_subject, created_by_id, dk_scene, dk_factor, dk_function, meta)
                VALUES ($1, $2, $3, $4, $5, $6, $7, $8,
                        CASE WHEN $9::bigint IS NULL THEN NULL
@@ -882,13 +801,12 @@ impl
                RETURNING id, notice AS node_name, code,
                  (SELECT oe.ref_right FROM isahl.zc_id_operation_rr_event oe
                   WHERE oe.ref_left = "zc_id_oper-approve".id AND oe.deleted_at IS NULL
-                    AND EXISTS (SELECT 1 FROM isahl.zc_id_operation_rr_event oe2
-                                JOIN isahl.zc_id_process_rr_operation rro2
-                                  ON rro2.ref_right = oe2.ref_left AND rro2.deleted_at IS NULL
-                                WHERE oe2.ref_right = oe.ref_right AND oe2.deleted_at IS NULL)
+                    AND "#,
+            crate::models::latest_event_exists!(),
+            r#"
                   ORDER BY oe.created_at LIMIT 1) AS fk_approve,
-                 fk_subject, comments, created_at, updated_at, deleted_at"#,
-        )
+                 fk_subject, comments, created_at, updated_at, deleted_at"#
+        ))
         .bind(&req.node_name)
         .bind(&req.code)
         .bind(&req.comments)
@@ -906,7 +824,7 @@ impl
         if let Some(tpl) = effective_fk {
             sqlx::query(
                 r#"INSERT INTO isahl.zc_id_operation_rr_event (id, ref_left, ref_right, created_by_id)
-                   VALUES (isahl.gen_next_uid(267), $1, $2, $3)"#,
+                   VALUES (isahl.gen_next_uid(329), $1, $2, $3)"#,
             )
             .bind(instance.id)
             .bind(tpl)
@@ -932,20 +850,19 @@ impl
         let node_name = req.node_name.unwrap_or(current.node_name);
         let code = req.code.or(current.code);
         let comments = req.comments.or(current.comments);
-        sqlx::query_as::<_, ApprovalInstance>(
+        sqlx::query_as::<_, ApprovalInstance>(concat!(
             r#"UPDATE isahl."zc_id_oper-approve"
                SET notice = $1, code = $2, comments = $3, updated_by_id = $4
                WHERE id = $5 AND deleted_at IS NULL
                RETURNING id, notice AS node_name, code,
                  (SELECT oe.ref_right FROM isahl.zc_id_operation_rr_event oe
                   WHERE oe.ref_left = "zc_id_oper-approve".id AND oe.deleted_at IS NULL
-                    AND EXISTS (SELECT 1 FROM isahl.zc_id_operation_rr_event oe2
-                                JOIN isahl.zc_id_process_rr_operation rro2
-                                  ON rro2.ref_right = oe2.ref_left AND rro2.deleted_at IS NULL
-                                WHERE oe2.ref_right = oe.ref_right AND oe2.deleted_at IS NULL)
+                    AND "#,
+            crate::models::latest_event_exists!(),
+            r#"
                   ORDER BY oe.created_at LIMIT 1) AS fk_approve,
-                 fk_subject, comments, created_at, updated_at, deleted_at"#,
-        )
+                 fk_subject, comments, created_at, updated_at, deleted_at"#
+        ))
         .bind(&node_name)
         .bind(&code)
         .bind(&comments)
@@ -1009,7 +926,7 @@ impl
 
     async fn get(&self, id: i64) -> Result<Option<ApprovalAction>, AliothError> {
         sqlx::query_as::<_, ApprovalAction>(
-            "SELECT id, notice AS summary, opinion AS opinion, code, fk_list, fk_subject AS fk_biller, qk_date, created_at, updated_at, deleted_at \
+            "SELECT id, notice AS summary, opinion AS opinion, code, fk_list, fk_biller, qk_date, created_at, updated_at, deleted_at \
              FROM isahl.\"zc_id_deta-opinion\" WHERE id = $1 AND deleted_at IS NULL",
         )
         .bind(id)
@@ -1039,7 +956,7 @@ impl
         sqlx::query_as::<_, ApprovalAction>(
             r#"INSERT INTO isahl."zc_id_deta-opinion" (notice, code, fk_list, qk_date, created_by_id, dk_scene, dk_factor, dk_function)
                VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
-               RETURNING id, notice AS summary, opinion AS opinion, code, fk_list, fk_subject AS fk_biller, qk_date, created_at, updated_at, deleted_at"#,
+               RETURNING id, notice AS summary, opinion AS opinion, code, fk_list, fk_biller, qk_date, created_at, updated_at, deleted_at"#,
         )
         .bind(&req.summary)
         .bind(&req.code)
@@ -1071,7 +988,7 @@ impl
             r#"UPDATE isahl."zc_id_deta-opinion"
                SET notice = $1, code = $2, updated_by_id = $3
                WHERE id = $4 AND deleted_at IS NULL
-               RETURNING id, notice AS summary, opinion AS opinion, code, fk_list, fk_subject AS fk_biller, qk_date, created_at, updated_at, deleted_at"#,
+               RETURNING id, notice AS summary, opinion AS opinion, code, fk_list, fk_biller, qk_date, created_at, updated_at, deleted_at"#,
         )
         .bind(&summary)
         .bind(&code)
@@ -1140,7 +1057,7 @@ impl DelegationRuleRepository {
         }
         let id = sqlx::query_scalar::<_, i64>(
             r#"INSERT INTO isahl."zc_id_segm-date" (id, date_st, date_ed, notice, created_by_id)
-               VALUES (isahl.gen_next_uid(437), $1, $2, $3, 1)
+               VALUES (isahl.gen_next_uid(578), $1, $2, $3, 1)
                RETURNING id"#,
         )
         .bind(st)
@@ -1259,11 +1176,14 @@ impl
         let comments = req.comments.or(current.comments);
         // 更新起止时间：新 date_st/date_ed 输入 → 重解析 segm-date；缺省沿用当前 qk_period
         let qk_period = if req.date_st.is_some() || req.date_ed.is_some() {
+            // RawValue 零树透传（refs-rawvalue-passthrough）：单行写路径按需一次解析
+            let refs = current
+                ._refs
+                .as_ref()
+                .and_then(|r| serde_json::from_str::<serde_json::Value>(r.0.get()).ok());
             self.resolve_period(
                 req.date_st.or_else(|| {
-                    current
-                        ._refs
-                        .as_ref()
+                    refs.as_ref()
                         .and_then(|r| r.get("qk_period"))
                         .and_then(|v| v.get("date_st"))
                         .and_then(|v| v.as_str())
@@ -1274,9 +1194,7 @@ impl
                         })
                 }),
                 req.date_ed.or_else(|| {
-                    current
-                        ._refs
-                        .as_ref()
+                    refs.as_ref()
                         .and_then(|r| r.get("qk_period"))
                         .and_then(|v| v.get("date_ed"))
                         .and_then(|v| v.as_str())

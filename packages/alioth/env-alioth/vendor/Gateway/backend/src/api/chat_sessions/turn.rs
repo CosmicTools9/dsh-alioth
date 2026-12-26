@@ -7,7 +7,7 @@
 //!
 //! 纪律：
 //! - prompt 文本逐字保留在调用点（本模块只做确定性拼接，不改写文本）。
-//! - `load_llm` MUST NOT 自行读表/解密——LLM 装配单实现在 `approval::llm_assist`
+//! - `load_llm` MUST NOT 自行读表/解密——LLM 装配单实现在 `llm::assist`
 //!   （经 `DbLlmConfigAdapter` 的 `LlmConfigPort`）。
 //! - `JsonObject` 契约不合规 = 可分类错误（`NotJson` / `InvalidJson`）；
 //!   MUST NOT panic、MUST NOT 静默返回原文当结构化结果。
@@ -77,17 +77,18 @@ impl std::fmt::Display for TurnError {
 }
 
 /// fail-closed 装配入口：委托既有 `LlmConfigPort`（`DbLlmConfigAdapter` →
-/// `approval::llm_assist` 单实现），未配置哨兵在 seam 内剥离（用户可见文本 MUST NOT 含哨兵）。
+/// `llm::assist` 单实现），未配置哨兵在 seam 内剥离（用户可见文本 MUST NOT 含哨兵）。
 pub async fn load_llm(pool: &PgPool) -> Result<LlmService, TurnError> {
     DbLlmConfigAdapter::new(pool.clone())
         .load_service()
         .await
-        .map_err(|e| TurnError::Config(approval::llm_assist::visible_message(&e).to_string()))
+        .map_err(|e| TurnError::Config(llm::assist::visible_message(&e).to_string()))
 }
 
 /// 执行一次 assistant turn：组装 prompt → 调用 → 按契约解析。
 pub async fn run_turn(llm: &LlmService, spec: TurnSpec) -> Result<TurnOutcome, TurnError> {
     let prompt = assemble_prompt(&spec.sections);
+    // 结构化起草（NGAC / 审批公式等复杂任务）MUST 显式走旗舰模型：默认档已为 Flash
     let (text, usage) = llm
         .generate_detailed(
             spec.system_preamble,
@@ -96,7 +97,7 @@ pub async fn run_turn(llm: &LlmService, spec: TurnSpec) -> Result<TurnOutcome, T
             spec.max_tokens.map(u64::from),
             None,
             None,
-            None,
+            Some(&llm.config().model),
         )
         .await
         .map_err(|e| TurnError::Call(e.to_string()))?;
@@ -140,9 +141,9 @@ fn apply_contract(
 
 /// 从 LLM 输出提取 JSON（容忍围栏/前后噪声）。
 ///
-/// 单实现在 `approval::llm_assist`（`dmn_assist` 消费同一实现）；本模块仅再导出，
+/// 单实现在 `llm::assist`（`dmn_assist` 消费同一实现）；本模块仅再导出，
 /// MUST NOT 复制实现。
-pub use approval::llm_assist::extract_json;
+pub use llm::assist::extract_json;
 
 #[cfg(test)]
 mod tests {

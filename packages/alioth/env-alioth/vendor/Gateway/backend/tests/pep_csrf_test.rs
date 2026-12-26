@@ -12,7 +12,8 @@
 //!      （`is_session_active` join `auth_users.is_active`；red-before/green-after 判据）。
 //!
 //! 夹具：自持 ES256 密钥对（固定标量派生——零内嵌密钥材料，与生产/其他夹具不共源）；
-//! PDP 决策走 `NGAC_FAIL_OPEN=true`（dev/standalone 交付语义）⇒ 无需 SSO stub 即可观测
+//! PEP 以 **standalone 形态**构造（`sso_service_url` 空 ⇒ 无 PDP 客户端 ⇒ 持有效
+//! JWT 即放行；dev 逃生门开关已退役）⇒ 无需 SSO stub 即可观测
 //! 「CSRF 门之后」的放行；真实测试库仅用于会话吊销校验（`isahl_auth.sso_sessions`）。
 
 use actix_web::{test, web, App, HttpResponse};
@@ -71,7 +72,7 @@ fn issue_token(sub: &str, sid: &str) -> String {
 }
 
 /// 构造 PEP：静态公钥 = 测试公钥，iss/aud 绑定 = [`TEST_ISSUER`]，无 PDP 端点
-/// （决策走 `NGAC_FAIL_OPEN`；pool 提供会话吊销校验与审计落库）。
+/// （standalone 形态：`sso_service_url` 空 ⇒ 持有效 JWT 即放行；pool 提供会话吊销校验与审计落库）。
 fn enforcer(pool: &PgPool) -> NgacEnforcer {
     NgacEnforcer::new(
         pool.clone(),
@@ -82,10 +83,10 @@ fn enforcer(pool: &PgPool) -> NgacEnforcer {
     .with_token_binding(TEST_ISSUER.to_string(), TEST_ISSUER.to_string())
 }
 
-/// 用例公共环境：CSRF 开关打开 + fail-open（无 PDP 时放行）。env 读点均为请求时。
+/// 用例公共环境：CSRF 开关打开。env 读点均为请求时（PEP 为 standalone 形态，
+/// 无 PDP 即放行——不再依赖已退役的 dev 逃生门开关）。
 fn arm_env() {
     std::env::set_var("CSRF_ENFORCE", "on");
-    std::env::set_var("NGAC_FAIL_OPEN", "true");
 }
 
 async fn ok_handler() -> HttpResponse {

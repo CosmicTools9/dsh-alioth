@@ -1,17 +1,15 @@
 ## Phase 2: TDD 模式补充开发 Service 接口
 
-### 2-0: 脚手架生成（NEW — ontology-gen-bridge）
+### 2-0: 脚手架生成（ontology-gen-bridge — OMP 链路唯一生成入口）
 
-在执行 TDD 循环前，**先通过 ontology-gen-bridge 生成 Service 骨架代码**。
-
-**适用性门禁**：若 `ontology-output.json` 中的实体包含 `qk_*` 字段，桥接会 hard-error。
-此类实体需跳过脚手架，直接进入 TDD。
+OMP 链路与 AppAgent 共用**同一模型链路**：`MappingOutput → ModuleSpec → generate_all_legs`（七腿）。
+OMP MUST 经 bridge 生成骨架，MUST NOT 以「字段类型特殊」为由跳过脚手架手写骨架。
 
 ```bash
 # 1. 确认 ontology-output.json 存在
 test -f Pre-Proc/{ns}/local/ontology-output.json || { echo "MISSING: 先执行 alioth-ontology"; exit 1; }
 
-# 2. 生成骨架（内部: MappingOutput → MetaModule → ModuleApiGenerator → 写盘）
+# 2. 生成骨架（内部: MappingOutput → ModuleSpec（information_schema 驱动）→ 七腿）
 #    --input 与 --database-url 为必填；--output / --name 可选（默认 ./backend 与 generated）
 cargo run -p ontology-gen-bridge -- \
   --input Pre-Proc/{ns}/local/ontology-output.json \
@@ -24,13 +22,22 @@ cargo check --manifest-path Pre-Proc/{ns}/Sources/Apps/Services/{service}/backen
 ```
 
 > ⚠️ 生成的是**结构骨架**（entity struct, route 注册, handler 签名, error 类型）。
-> 以下内容**不在生成范围内**，需在 TDD 循环中手工补全：
+> 以下内容**由生成器产出，不需手工补**：
 >
-> - `AliothEntity` trait impl (含 `TABLE_NAME`) — 物理表名无法通过 IR-1 透传
-> - `HasReferenceJoins` trait impl — 关联引用需手工配置
-> - 标量字段 (`qk_*`) — 结构化值对象需手工实现
-> - 业务逻辑、状态机转换、自定义验证
-> - 系统列 (`id`, `domain_`, `dk_*`, `paths` 等) 不出现在 DTO 中
+> - `AliothDbEntity` impl（`table_name` / `SELECT_FIELDS` / `SOFT_DELETE` / 存在的 `DK_*`）
+> - `HasReferenceJoins` impl（关系带 `via` + `target_table` 时生成）
+> - `qk_*` 标量引用按 `i64` 引用 ID 生成（值经 `_refs` 解析；不是 `Scalar*` 值对象）；**DTO/请求响应 wire 仍 MUST 为 string**（`serde_zuid`，`ID_JSON_PRECISION`），实体内部 `i64` 不构成数值型 wire 的先例
+> - 实体文件 / 仓储 / handler / mod.rs（`mod.rs` 合并写，手写段保留）
+>
+> 仍需在 TDD 循环中补全：业务逻辑、状态机转换、自定义验证、跨服务编排；
+> Phase 2 可把 `qk_*` 的 Request DTO 按 `DTO_DESIGN_SPEC` §6/§8 富化为结构化值对象。
+> 系统列（`id`/`domain_`/`dk_*`/`paths` 等）不出现在 DTO 中（生成器已排除，MUST NOT 手工加回）。
+
+> **落库边界（硬约束）**：Service 只写数据，不自建业务表。`db_init.rs::ensure_schema` 的 DDL 目标
+> MUST 为 `isahl`（模型中心持有）或 `Pre-Proc/{ns}/schema-allowlist.tsv` 登记的非语义表；
+> 新表未登记 ⇒ `check-ns-schema-allowlist` 阻断。测试里的 `CREATE TABLE` 同判（直连 ns 库会留真实残留），
+> 需要夹具用 `CREATE TEMP TABLE`。`isahl.*` 结构元数据与 `isahl_meta.meta_collections` / `meta_fields`
+> 行数据仅由 Meta 模型中心处理；OMP/AppAgent 只读，禁止直写或种子补齐。`isahl_*` 各属主工程链不是 NS 应用开发的通用建表或业务写径。
 
 ### 2-1: 先写测试
 

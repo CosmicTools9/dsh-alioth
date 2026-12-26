@@ -118,6 +118,19 @@ fn test_schema_functions() {
 }
 
 #[test]
+fn test_llm_provider_params_field_exposed() {
+    // provider 专属参数 = 非敏感 textarea（落 settings，由 provider 接入代码解析）
+    let fields = schema::get_provider_schema("llm", "bailian").expect("bailian schema");
+    let f = fields
+        .iter()
+        .find(|f| f.key == "provider_params")
+        .expect("provider_params 字段");
+    assert_eq!(f.field_type, "textarea");
+    assert!(!f.sensitive);
+    assert!(!schema::get_sensitive_keys("llm", "bailian").contains(&"provider_params".to_string()));
+}
+
+#[test]
 fn test_sensitive_keys() {
     let keys = schema::get_sensitive_keys("llm", "openai");
     assert!(keys.contains(&"api_key".to_string()));

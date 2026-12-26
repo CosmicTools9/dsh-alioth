@@ -32,36 +32,44 @@ async fn open_test_pool() -> Option<PgPool> {
         eprintln!("skipped: DATABASE_URL 未设置");
         return None;
     }
-    Some(common::testing::connect_test_db().await)
+    let pool = common::testing::connect_test_db().await;
+    common::ngac_org::register_ownership_tables([(
+        RT.to_string(),
+        "zc_id_subj-position".to_string(),
+    )]);
+    Some(pool)
 }
 
 async fn cleanup(pool: &PgPool) {
-    let _ = sqlx::query(
+    let _ = ::common::testing::cleanup_exec!(
+        pool,
         "DELETE FROM isahl_auth.ngac_association a USING isahl_auth.ngac_object_attribute oa \
          WHERE a.fk_object_attribute = oa.id AND oa.resource_type = $1",
-    )
-    .bind(RT)
-    .execute(pool)
-    .await;
-    let _ = sqlx::query("DELETE FROM isahl_auth.ngac_object_attribute WHERE resource_type = $1")
-        .bind(RT)
-        .execute(pool)
-        .await;
-    let _ = sqlx::query("DELETE FROM isahl_auth.ngac_ownership_policy WHERE resource_type = $1")
-        .bind(RT)
-        .execute(pool)
-        .await;
-    let _ =
-        sqlx::query("DELETE FROM isahl.\"zc_id_subj-position\" WHERE notice LIKE 'zz-own-vis%'")
-            .execute(pool)
-            .await;
-    let _ =
-        sqlx::query("DELETE FROM isahl_auth.ngac_user_attribute WHERE o_name LIKE 'zz-own-vis%'")
-            .execute(pool)
-            .await;
-    let _ = sqlx::query("DELETE FROM isahl_auth.auth_users WHERE username LIKE 'zz-own-vis%'")
-        .execute(pool)
-        .await;
+        RT
+    );
+    let _ = ::common::testing::cleanup_exec!(
+        pool,
+        "DELETE FROM isahl_auth.ngac_object_attribute WHERE resource_type = $1",
+        RT
+    );
+    let _ = ::common::testing::cleanup_exec!(
+        pool,
+        "DELETE FROM isahl_auth.ngac_ownership_policy WHERE resource_type = $1",
+        RT
+    );
+    let _ = ::common::testing::cleanup_exec!(
+        pool,
+        "DELETE FROM isahl.\"zc_id_subj-position\" WHERE notice LIKE 'zz-own-vis%'"
+    );
+    let _ = ::common::testing::cleanup_exec!(
+        pool,
+        "DELETE FROM isahl_auth.ngac_user_attribute WHERE o_name LIKE 'zz-own-vis%'"
+    );
+    let _ = ::common::testing::cleanup_exec!(pool, "DELETE FROM isahl_audit.audit_logs WHERE user_id IN (SELECT id FROM isahl_auth.auth_users WHERE username LIKE 'zz-own-vis%')");
+    let _ = ::common::testing::cleanup_exec!(
+        pool,
+        "DELETE FROM isahl_auth.auth_users WHERE username LIKE 'zz-own-vis%'"
+    );
 }
 
 async fn make_user(pool: &PgPool, name: &str) -> i64 {
@@ -153,7 +161,7 @@ async fn setup_fixture(pool: &PgPool, tag: &str) -> (i64, i64, i64) {
     let owner = make_user(pool, &format!("owner-{tag}")).await;
     let stranger = make_user(pool, &format!("stranger-{tag}")).await;
 
-    // 属权派生目标 UA（唯一实现 `ngac_org::OWNERSHIP_CTE` 以 `owner_attr_id` 指向它）
+    // 属权派生目标 UA（唯一实现 `ngac_host::ownership_cte()` 以 `owner_attr_id` 指向它）
     let pc: i64 =
         sqlx::query_scalar("SELECT id FROM isahl_auth.ngac_policy_class WHERE o_name = 'default'")
             .fetch_one(pool)

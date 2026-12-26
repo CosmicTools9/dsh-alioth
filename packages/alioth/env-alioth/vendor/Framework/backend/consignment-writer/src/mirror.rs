@@ -16,6 +16,17 @@ use sqlx::PgConnection;
 use common::AliothError;
 use trigger_registry::lifecycle::derive_form_type;
 
+const MIRROR_INSERT_ROAD: &str = r#"INSERT INTO "isahl"."zc_id_orde-land"
+   (id, code, notice, comments, fk_subject, fk_object, qk_date, fk_contract, created_by_id, "_f_", "_t_",
+    dk_scene, dk_factor, dk_function, ak_permit_user, ak_access_user)
+   VALUES (isahl.gen_next_zuid(), $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, ARRAY[$8]::bigint[], ARRAY[$8]::bigint[])
+   RETURNING id"#;
+const MIRROR_INSERT_RAIL: &str = r#"INSERT INTO "isahl"."zc_id_orde-railway"
+   (id, code, notice, comments, fk_subject, fk_object, qk_date, fk_contract, created_by_id, "_f_", "_t_",
+    dk_scene, dk_factor, dk_function, ak_permit_user, ak_access_user)
+   VALUES (isahl.gen_next_zuid(), $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, ARRAY[$8]::bigint[], ARRAY[$8]::bigint[])
+   RETURNING id"#;
+
 /// 镜像单据行入参（主体由调用方按「甲/乙互换」给定）。
 #[derive(Debug, Clone)]
 pub struct OrderMirrorInput<'a> {
@@ -45,6 +56,16 @@ pub async fn insert_order_mirror_tx(
     main_order_id: i64,
     input: &OrderMirrorInput<'_>,
 ) -> Result<i64, AliothError> {
+    insert_order_mirror_family_tx(conn, main_order_id, input, "road").await
+}
+
+/// 同 [`insert_order_mirror_tx`]，按族落镜像订单叶表（`road` → `orde-land`；`rail` → `orde-railway`）。
+pub async fn insert_order_mirror_family_tx(
+    conn: &mut PgConnection,
+    main_order_id: i64,
+    input: &OrderMirrorInput<'_>,
+    family: &str,
+) -> Result<i64, AliothError> {
     let (form, tier) = derive_form_type(input.fn_code).ok_or_else(|| AliothError::Validation {
         field: "fnCode".into(),
         message: format!(
@@ -56,34 +77,33 @@ pub async fn insert_order_mirror_tx(
     let (dk_scene, dk_factor, dk_function) =
         crate::coords::resolve_coords(conn, crate::coords::WriterDk::OrderDocument).await?;
 
-    let mirror_id: i64 = sqlx::query_scalar(
-        r#"INSERT INTO "isahl"."zc_id_orde-land"
-           (id, code, notice, comments, fk_subject, fk_object, qk_date, fk_contract, created_by_id, "_f_", "_t_",
-            dk_scene, dk_factor, dk_function, ak_permit_user, ak_access_user)
-           VALUES (isahl.gen_next_zuid(), $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, ARRAY[$8]::bigint[], ARRAY[$8]::bigint[])
-           RETURNING id"#,
-    )
-    .bind(input.code)
-    .bind(input.notice)
-    .bind(input.comments)
-    .bind(input.subject)
-    .bind(input.object)
-    .bind(input.qk_date)
-    .bind(input.fk_contract)
-    .bind(input.user_id)
-    .bind(form)
-    .bind(tier)
-    .bind(dk_scene)
-    .bind(dk_factor)
-    .bind(dk_function)
-    .fetch_one(&mut *conn)
-    .await
-    .map_err(AliothError::from_sqlx)?;
+    let sql = if family == "rail" {
+        MIRROR_INSERT_RAIL
+    } else {
+        MIRROR_INSERT_ROAD
+    };
+    let mirror_id: i64 = sqlx::query_scalar(sql)
+        .bind(input.code)
+        .bind(input.notice)
+        .bind(input.comments)
+        .bind(input.subject)
+        .bind(input.object)
+        .bind(input.qk_date)
+        .bind(input.fk_contract)
+        .bind(input.user_id)
+        .bind(form)
+        .bind(tier)
+        .bind(dk_scene)
+        .bind(dk_factor)
+        .bind(dk_function)
+        .fetch_one(&mut *conn)
+        .await
+        .map_err(AliothError::from_sqlx)?;
 
     sqlx::query(
         r#"INSERT INTO "isahl"."zc_id_lifecycle_rr_form"
            (id, ref_left, ref_right, notice, code, comments, created_by_id)
-           VALUES (isahl.gen_next_uid(262), $1, $2, '一式两份', $3, $4, $5)"#,
+           VALUES (isahl.gen_next_uid(320), $1, $2, '一式两份', $3, $4, $5)"#,
     )
     .bind(main_order_id)
     .bind(mirror_id)
@@ -106,7 +126,7 @@ pub async fn insert_order_mirror_tx(
         sqlx::query(
             r#"INSERT INTO "isahl"."zc_id_order_rr_contract"
                (id, code, notice, ref_left, ref_right, created_by_id)
-               SELECT isahl.gen_next_uid(470), $1, $2, $3, $4, $5
+               SELECT isahl.gen_next_uid(616), $1, $2, $3, $4, $5
                WHERE NOT EXISTS (
                  SELECT 1 FROM "isahl"."zc_id_order_rr_contract"
                  WHERE ref_left = $3 AND ref_right = $4 AND deleted_at IS NULL)"#,

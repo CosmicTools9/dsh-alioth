@@ -35,124 +35,6 @@ fn mint_token(ast: &AuthState, user_id: i64, email: &str) -> String {
     .expect("mint token")
 }
 
-/// NGAC 表兜底（迁移已建则 no-op）——对齐 sso_gap_fixes_test 的 ensure_ngac 模式。
-async fn ensure_ngac(pool: &PgPool) {
-    sqlx::query(
-        "CREATE TABLE IF NOT EXISTS isahl_auth.ngac_policy_class (
-            id BIGINT DEFAULT isahl.gen_next_zuid() NOT NULL,
-            o_name TEXT, description TEXT,
-            created_at TIMESTAMPTZ DEFAULT NOW() NOT NULL, updated_at TIMESTAMPTZ DEFAULT NOW() NOT NULL,
-            CONSTRAINT ngac_policy_class_pkey PRIMARY KEY (id))",
-    )
-    .execute(pool)
-    .await
-    .ok();
-    sqlx::query(
-        "CREATE TABLE IF NOT EXISTS isahl_auth.ngac_user_attribute (
-            id BIGINT DEFAULT isahl.gen_next_zuid() NOT NULL, o_name TEXT, fk_policy_class BIGINT NOT NULL,
-            ancestor_ids BIGINT[] DEFAULT '{}', children_ids BIGINT[] DEFAULT '{}', property JSONB DEFAULT '{}',
-            created_at TIMESTAMPTZ DEFAULT NOW() NOT NULL, updated_at TIMESTAMPTZ DEFAULT NOW() NOT NULL,
-            created_by_id BIGINT, updated_by_id BIGINT, deleted_at TIMESTAMPTZ,
-            CONSTRAINT ngac_user_attribute_pkey PRIMARY KEY (id))",
-    )
-    .execute(pool)
-    .await
-    .ok();
-    sqlx::query(
-        "CREATE TABLE IF NOT EXISTS isahl_auth.ngac_user_rr_attribute (
-            id BIGINT DEFAULT isahl.gen_next_zuid() NOT NULL, created_at TIMESTAMPTZ DEFAULT NOW() NOT NULL,
-            updated_at TIMESTAMPTZ DEFAULT NOW() NOT NULL, created_by_id BIGINT, updated_by_id BIGINT, o_name TEXT,
-            fk_user BIGINT, fk_user_attribute BIGINT, assigned_at TIMESTAMPTZ DEFAULT NOW(), expires_at TIMESTAMPTZ,
-            conditions JSONB DEFAULT '{}', deleted_at TIMESTAMPTZ,
-            CONSTRAINT ngac_user_rr_attribute_pkey PRIMARY KEY (id),
-            CONSTRAINT ngac_user_rr_attribute_fk_user_fkey FOREIGN KEY (fk_user) REFERENCES isahl_auth.auth_users(id) ON DELETE CASCADE,
-            CONSTRAINT ngac_user_rr_attribute_fk_user_attribute_fkey FOREIGN KEY (fk_user_attribute) REFERENCES isahl_auth.ngac_user_attribute(id) ON DELETE CASCADE)",
-    )
-    .execute(pool)
-    .await
-    .ok();
-    sqlx::query(
-        "CREATE TABLE IF NOT EXISTS isahl_auth.ngac_object_attribute (
-            id BIGINT DEFAULT isahl.gen_next_zuid() NOT NULL, o_name TEXT, fk_policy_class BIGINT,
-            ancestor_ids BIGINT[] DEFAULT '{}', children_ids BIGINT[] DEFAULT '{}',
-            resource_type VARCHAR(64) NOT NULL, fk_resource BIGINT NOT NULL DEFAULT 0,
-            resource_identifier VARCHAR(255), property JSONB DEFAULT '{}',
-            created_at TIMESTAMPTZ DEFAULT NOW() NOT NULL, updated_at TIMESTAMPTZ DEFAULT NOW() NOT NULL,
-            created_by_id BIGINT, updated_by_id BIGINT, deleted_at TIMESTAMPTZ,
-            CONSTRAINT ngac_object_attribute_pkey PRIMARY KEY (id),
-            CONSTRAINT uq_ngac_oa_resource UNIQUE (resource_type, fk_resource))",
-    )
-    .execute(pool)
-    .await
-    .ok();
-    // reset-db 预建的 ngac_object_attribute 可能无 uq_ngac_oa_resource（Gateway 012 迁移
-    // 不在 SSO 测试建表路径），CREATE IF NOT EXISTS 不会重建 → 显式幂等补约束。
-    sqlx::query(
-        r#"
-        DO $$ BEGIN
-            IF NOT EXISTS (
-                SELECT 1 FROM pg_constraint
-                WHERE conname = 'uq_ngac_oa_resource'
-                  AND conrelid = 'isahl_auth.ngac_object_attribute'::regclass
-            ) THEN
-                ALTER TABLE isahl_auth.ngac_object_attribute
-                    ADD CONSTRAINT uq_ngac_oa_resource UNIQUE (resource_type, fk_resource);
-            END IF;
-        END $$;
-        "#,
-    )
-    .execute(pool)
-    .await
-    .ok();
-    sqlx::query(
-        "CREATE TABLE IF NOT EXISTS isahl_auth.ngac_association (
-            id BIGINT DEFAULT isahl.gen_next_zuid() NOT NULL, fk_user_attribute BIGINT NOT NULL,
-            fk_object_attribute BIGINT NOT NULL, ak_access_rights BIGINT[] NOT NULL DEFAULT '{}',
-            conditions JSONB, created_at TIMESTAMPTZ DEFAULT NOW() NOT NULL, deleted_at TIMESTAMPTZ,
-            CONSTRAINT ngac_association_pkey PRIMARY KEY (id))",
-    )
-    .execute(pool)
-    .await
-    .ok();
-    sqlx::query(
-        "CREATE TABLE IF NOT EXISTS isahl_auth.ngac_access_right (
-            id BIGINT DEFAULT isahl.gen_next_zuid() NOT NULL, o_name VARCHAR(64) NOT NULL UNIQUE,
-            CONSTRAINT ngac_access_right_pkey PRIMARY KEY (id))",
-    )
-    .execute(pool)
-    .await
-    .ok();
-    sqlx::query(
-        "INSERT INTO isahl_auth.ngac_policy_class (id, o_name) \
-         SELECT isahl.gen_next_zuid(), 'default' \
-         WHERE NOT EXISTS (SELECT 1 FROM isahl_auth.ngac_policy_class WHERE o_name = 'default')",
-    )
-    .execute(pool)
-    .await
-    .ok();
-    for right in ["read", "create", "update", "delete"] {
-        sqlx::query(
-            "INSERT INTO isahl_auth.ngac_access_right (o_name) VALUES ($1) ON CONFLICT (o_name) DO NOTHING",
-        )
-        .bind(right)
-        .execute(pool)
-        .await
-        .ok();
-    }
-    // 测试库可能被无约束重建（id 序列默认丢失，致 INSERT...RETURNING 报 null id）——
-    // 幂等补 gen_next_zuid() 默认（isahl_auth 属 zuid 域）。
-    for stmt in [
-        "ALTER TABLE isahl_auth.ngac_user_attribute ALTER COLUMN id SET DEFAULT isahl.gen_next_zuid()",
-        "ALTER TABLE isahl_auth.ngac_user_rr_attribute ALTER COLUMN id SET DEFAULT isahl.gen_next_zuid()",
-        "ALTER TABLE isahl_auth.ngac_object_attribute ALTER COLUMN id SET DEFAULT isahl.gen_next_zuid()",
-        "ALTER TABLE isahl_auth.ngac_association ALTER COLUMN id SET DEFAULT isahl.gen_next_zuid()",
-        "ALTER TABLE isahl_auth.ngac_access_right ALTER COLUMN id SET DEFAULT isahl.gen_next_zuid()",
-        "ALTER TABLE isahl_auth.ngac_prohibition ALTER COLUMN id SET DEFAULT isahl.gen_next_zuid()",
-    ] {
-        sqlx::query(stmt).execute(pool).await.ok();
-    }
-}
-
 async fn access_right_id(pool: &PgPool, name: &str) -> i64 {
     sqlx::query_scalar("SELECT id FROM isahl_auth.ngac_access_right WHERE o_name = $1")
         .bind(name)
@@ -261,43 +143,48 @@ async fn grant_relation(
 }
 
 async fn cleanup(pool: &PgPool, user_id: i64, ua_ids: &[i64], oa_ids: &[i64]) {
-    sqlx::query("DELETE FROM isahl_auth.ngac_user_rr_attribute WHERE fk_user = $1")
-        .bind(user_id)
-        .execute(pool)
-        .await
-        .ok();
+    ::common::testing::cleanup_exec!(
+        pool,
+        "DELETE FROM isahl_auth.ngac_user_rr_attribute WHERE fk_user = $1",
+        user_id
+    )
+    .ok();
     for ua in ua_ids {
-        sqlx::query("DELETE FROM isahl_auth.ngac_user_attribute WHERE id = $1")
-            .bind(ua)
-            .execute(pool)
-            .await
-            .ok();
+        ::common::testing::cleanup_exec!(
+            pool,
+            "DELETE FROM isahl_auth.ngac_user_attribute WHERE id = $1",
+            ua
+        )
+        .ok();
     }
     for oa in oa_ids {
-        sqlx::query("DELETE FROM isahl_auth.ngac_object_attribute WHERE id = $1")
-            .bind(oa)
-            .execute(pool)
-            .await
-            .ok();
+        ::common::testing::cleanup_exec!(
+            pool,
+            "DELETE FROM isahl_auth.ngac_object_attribute WHERE id = $1",
+            oa
+        )
+        .ok();
     }
     // auth_user_emails 入边 FK 无 ON DELETE CASCADE：先删邮箱行再删账号
-    sqlx::query("DELETE FROM isahl_auth.auth_user_emails WHERE fk_user = $1")
-        .bind(user_id)
-        .execute(pool)
-        .await
-        .ok();
-    sqlx::query("DELETE FROM isahl_auth.auth_users WHERE id = $1")
-        .bind(user_id)
-        .execute(pool)
-        .await
-        .ok();
+    ::common::testing::cleanup_exec!(
+        pool,
+        "DELETE FROM isahl_auth.auth_user_emails WHERE fk_user = $1",
+        user_id
+    )
+    .ok();
+    ::common::testing::cleanup_exec!(
+        pool,
+        "DELETE FROM isahl_auth.auth_users WHERE id = $1",
+        user_id
+    )
+    .ok();
 }
 
 #[tokio::test]
 async fn me_returns_permission_matrix_from_associations() {
     let pool = connect().await;
     common::setup_schema(&pool).await.expect("schema");
-    ensure_ngac(&pool).await;
+
     let ast = test_auth_state();
 
     sqlx::query(
@@ -467,7 +354,7 @@ async fn me_permissions_empty_for_user_without_relations() {
 async fn me_matrix_subtracts_prohibition() {
     let pool = connect().await;
     common::setup_schema(&pool).await.expect("schema");
-    ensure_ngac(&pool).await;
+
     // prohibition 表兜底（扩展表，运行时 ensure 同源）
     sqlx::query(
         "CREATE TABLE IF NOT EXISTS isahl_auth.ngac_prohibition (
@@ -601,7 +488,7 @@ async fn me_matrix_subtracts_prohibition() {
 async fn me_matrix_evaluates_rhai_and_per_row_closure() {
     let pool = connect().await;
     common::setup_schema(&pool).await.expect("schema");
-    ensure_ngac(&pool).await;
+
     let ast = test_auth_state();
 
     sqlx::query(

@@ -91,7 +91,7 @@ pub(crate) async fn issue_login_response(
         &user_id.to_string(),
         "",
         false,
-        state.jwt_access_expiry_secs,
+        crate::auth::token_ttl::access_secs(),
     );
     // 绑定 SSO 会话，供 Gateway PEP 实现登出即时失效
     claims.sid = session.session_token.clone();
@@ -107,7 +107,7 @@ pub(crate) async fn issue_login_response(
     let refresh_token = match encode_refresh_token(
         &claims,
         &state.jwt_private_key,
-        state.jwt_refresh_expiry_secs,
+        crate::auth::token_ttl::refresh_secs(),
     ) {
         Ok(t) => t,
         Err(_) => {
@@ -118,7 +118,7 @@ pub(crate) async fn issue_login_response(
     };
 
     use chrono::TimeDelta;
-    let expires_at = Utc::now() + TimeDelta::seconds(state.jwt_refresh_expiry_secs);
+    let expires_at = Utc::now() + TimeDelta::seconds(crate::auth::token_ttl::refresh_secs());
     if let Err(e) = store_refresh_token(pool, user_id, &refresh_token, expires_at).await {
         log::error!("Failed to store refresh token: {}", e);
     }
@@ -135,13 +135,13 @@ pub(crate) async fn issue_login_response(
     let response = set_access_cookie(
         response,
         &access_token,
-        state.jwt_access_expiry_secs,
+        crate::auth::token_ttl::access_secs(),
         cookie_scope(req).as_deref(),
     );
     let response = set_refresh_cookie(
         response,
         &refresh_token,
-        state.jwt_refresh_expiry_secs,
+        crate::auth::token_ttl::refresh_secs(),
         cookie_scope(req).as_deref(),
     );
     attach_csrf_cookie(response, cookie_scope(req).as_deref())
@@ -694,15 +694,14 @@ pub async fn login_mfa(
     };
 
     // Decrypt MFA secret
-    let secret_bytes =
-        match base32::decode(base32::Alphabet::Rfc4648 { padding: false }, &base32_secret) {
-            Some(s) => s,
-            None => {
-                return HttpResponse::Unauthorized().json(AuthError {
-                    error: "Invalid MFA secret".to_string(),
-                })
-            }
-        };
+    let secret_bytes = match base32::RFC4648_NOPAD.decode(&base32_secret) {
+        Ok(s) => s,
+        Err(_) => {
+            return HttpResponse::Unauthorized().json(AuthError {
+                error: "Invalid MFA secret".to_string(),
+            })
+        }
+    };
 
     // Verify TOTP code
     if !verify_totp_code(&secret_bytes, &body.code) {
@@ -768,7 +767,8 @@ pub async fn login_mfa(
     };
 
     // Issue tokens bound to the session
-    let mut claims = Claims::with_expiry_seconds(&user_id, "", true, state.jwt_access_expiry_secs); // mfa_verified = true
+    let mut claims =
+        Claims::with_expiry_seconds(&user_id, "", true, crate::auth::token_ttl::access_secs()); // mfa_verified = true
     claims.sid = session_token.clone();
 
     let access_token = match encode_access_token(&claims, &state.jwt_private_key) {
@@ -783,7 +783,7 @@ pub async fn login_mfa(
     let refresh_token = match encode_refresh_token(
         &claims,
         &state.jwt_private_key,
-        state.jwt_refresh_expiry_secs,
+        crate::auth::token_ttl::refresh_secs(),
     ) {
         Ok(t) => t,
         Err(_) => {
@@ -796,7 +796,8 @@ pub async fn login_mfa(
     // 持久化 refresh token（与非 MFA 登录路径一致），
     // 否则 MFA 用户无法在 /auth/refresh 中校验、且登出时无法被 revoke-all 覆盖。
     use chrono::TimeDelta;
-    let refresh_expires_at = Utc::now() + TimeDelta::seconds(state.jwt_refresh_expiry_secs);
+    let refresh_expires_at =
+        Utc::now() + TimeDelta::seconds(crate::auth::token_ttl::refresh_secs());
     if let Ok(user_id_i64) = user_id.parse::<i64>() {
         if let Err(e) = store_refresh_token(
             pool.get_ref(),
@@ -821,13 +822,13 @@ pub async fn login_mfa(
     let response = set_access_cookie(
         response,
         &access_token,
-        state.jwt_access_expiry_secs,
+        crate::auth::token_ttl::access_secs(),
         cookie_scope(&req).as_deref(),
     );
     let response = set_refresh_cookie(
         response,
         &refresh_token,
-        state.jwt_refresh_expiry_secs,
+        crate::auth::token_ttl::refresh_secs(),
         cookie_scope(&req).as_deref(),
     );
     attach_csrf_cookie(response, cookie_scope(&req).as_deref())
@@ -1066,7 +1067,7 @@ pub async fn refresh(
     let (new_access_token, _new_claims) = match jwt::refresh_access_token(
         &claims,
         &state.jwt_private_key,
-        state.jwt_access_expiry_secs,
+        crate::auth::token_ttl::access_secs(),
     ) {
         Ok(result) => result,
         Err(e) => {
@@ -1081,7 +1082,7 @@ pub async fn refresh(
     let new_refresh_token = match encode_refresh_token(
         &claims,
         &state.jwt_private_key,
-        state.jwt_refresh_expiry_secs,
+        crate::auth::token_ttl::refresh_secs(),
     ) {
         Ok(t) => t,
         Err(_) => {
@@ -1093,7 +1094,7 @@ pub async fn refresh(
 
     // Store new refresh token in database
     use chrono::TimeDelta;
-    let expires_at = Utc::now() + TimeDelta::seconds(state.jwt_refresh_expiry_secs);
+    let expires_at = Utc::now() + TimeDelta::seconds(crate::auth::token_ttl::refresh_secs());
     // 复用门禁已解析的主体 id（`None` 已在上方 401）——MUST NOT 重新解析或降级为主体 0。
     let user_id_i64 = gate_user_id;
     if let Err(e) =
@@ -1105,19 +1106,19 @@ pub async fn refresh(
         access_token: new_access_token.clone(),
         refresh_token: new_refresh_token.clone(),
         token_type: "Bearer".to_string(),
-        expires_in: state.jwt_access_expiry_secs.max(0) as u64,
+        expires_in: crate::auth::token_ttl::access_secs().max(0) as u64,
     });
 
     let response = set_access_cookie(
         response,
         &new_access_token,
-        state.jwt_access_expiry_secs,
+        crate::auth::token_ttl::access_secs(),
         scope.as_deref(),
     );
     let response = set_refresh_cookie(
         response,
         &new_refresh_token,
-        state.jwt_refresh_expiry_secs,
+        crate::auth::token_ttl::refresh_secs(),
         scope.as_deref(),
     );
     // refresh 成功重签发 CSRF（design.md §6 轮换；亦是 csrf 丢失后的恢复通道 §7）
@@ -1582,6 +1583,7 @@ pub async fn me(
             HttpResponse::Ok().json(serde_json::json!({
                 "user": {
                     "id": id.to_string(),
+                    "username": username,
                     "user_type": user_type,
                     "email": email,
                     "name": name.unwrap_or_default(),

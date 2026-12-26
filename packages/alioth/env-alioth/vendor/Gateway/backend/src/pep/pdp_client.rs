@@ -37,32 +37,6 @@ impl std::error::Error for PdpError {}
 pub type PdpCheckRequest = ngac_contract::PdpCheckRequest;
 pub type PdpCheckResponse = ngac_contract::PdpCheckResponse;
 
-/// 远程调用 SSO NGAC PDP 决策端点
-/// 通过 HTTP 调用 SSO 的 `/api/ngac/decide` 接口，消除编译时耦合
-pub(super) async fn call_pdp_remote(
-    ngac_client: &ngac_contract::HttpNgacClient,
-    auth_token: &str,
-    user_id: i64,
-    resource: &str,
-    action: &str,
-) -> Result<PdpCheckResponse, PdpError> {
-    let request = ngac_contract::PdpCheckRequest {
-        user_id,
-        resource: resource.to_string(),
-        action: action.to_string(),
-    };
-
-    let response = ngac_client
-        .decide(&request, auth_token)
-        .await
-        .map_err(|e| {
-            common::telemetry::error!("NGAC remote decision failed: {}", e);
-            PdpError::NetworkError(e.to_string())
-        })?;
-
-    Ok(response)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -30,13 +30,13 @@ macro_rules! unit_leaf_sql {
             insert_sql: concat!(
                 "INSERT INTO isahl.\"",
                 $table,
-                "\" AS e (notice, code, symbol, system, base, t_color_, created_by_id) ",
-                "VALUES ($1, $2, $3, $4::isahl.zc_id_unit_system_enum, $5, $6, $7) ",
+                "\" AS e (notice, code, symbol, system, base, t_color_, precision_, created_by_id) ",
+                "VALUES ($1, $2, $3, $4::isahl.zc_id_unit_system_enum, $5, $6, $7, $8) ",
                 "RETURNING id, notice AS name, code, symbol, ",
                 "CASE WHEN e.tableoid = 'isahl.zc_id_unit'::regclass THEN NULL ",
                 "ELSE replace((SELECT relname FROM pg_class WHERE oid = e.tableoid), ",
                 "'zc_id_unit-', '') END AS dimension, ",
-                "system::text AS system, base, t_color_, created_at, updated_at, deleted_at"
+                "system::text AS system, base, precision_, t_color_, created_at, updated_at, deleted_at"
             ),
         }
     };

@@ -54,6 +54,15 @@ const SYNC_SET: readonly { readonly source: string; readonly dest: string }[] = 
   // `skill-adapters/`). The vendored dest stays `skill-adapters` — that is the
   // layout the runtime and `unreachableGatePrograms` expect.
   { source: 'Meta/backend/app-agent/skill-adapters', dest: 'skill-adapters' },
+  // Upstream adapters reference capture-direction.ts and direction-docs/source.md
+  // by repo-root path (Meta/backend/app-agent/skill-adapters/...) resolved against
+  // vendorRoot and the provisioned contentRoot; mirror those two subtrees at their
+  // upstream paths so both sync checks and program gates resolve them.
+  { source: 'Meta/backend/app-agent/skill-adapters/scripts', dest: 'Meta/backend/app-agent/skill-adapters/scripts' },
+  { source: 'Meta/backend/app-agent/skill-adapters/direction-docs', dest: 'Meta/backend/app-agent/skill-adapters/direction-docs' },
+  { source: 'Framework/frontend/examples/module-template/package.json', dest: 'Framework/frontend/examples/module-template/package.json' },
+  { source: 'Framework/frontend/config/typescript/tsconfig.base.json', dest: 'Framework/frontend/config/typescript/tsconfig.base.json' },
+  { source: '.agents/skills/alioth-module/references/assembly-templates', dest: '.agents/skills/alioth-module/references/assembly-templates' },
   { source: 'scripts/prototype-tool.js', dest: 'scripts/prototype-tool.js' },
   { source: 'scripts/build-ns.sh', dest: 'scripts/build-ns.sh' },
   { source: 'scripts/cargo-check.sh', dest: 'scripts/cargo-check.sh' },
@@ -65,6 +74,9 @@ const SYNC_SET: readonly { readonly source: string; readonly dest: string }[] = 
   { source: 'scripts/check/check-block-json.ts', dest: 'scripts/check/check-block-json.ts' },
   { source: 'scripts/check/audit-service-spec.ts', dest: 'scripts/check/audit-service-spec.ts' },
   { source: 'scripts/check/audit-css-framework.mjs', dest: 'scripts/check/audit-css-framework.mjs' },
+  { source: 'scripts/check/check-block-briefs.ts', dest: 'scripts/check/check-block-briefs.ts' },
+  { source: 'scripts/check/check-module-json-placeholders.ts', dest: 'scripts/check/check-module-json-placeholders.ts' },
+  { source: 'scripts/check/check-ns-schema-allowlist.ts', dest: 'scripts/check/check-ns-schema-allowlist.ts' },
   // Gate data the check scripts read (check-block-json.ts loads
   // baselines/block-json-baseline.json). Synced as a directory so a gate that
   // starts depending on another baseline cannot ship without its data.

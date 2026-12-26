@@ -11,22 +11,33 @@ use crud::AliothRepository as _;
 
 #[tokio::test]
 async fn flow_branch_and_context_leaf_are_bare_under_public_search_path() {
-    let url = std::env::var("DATABASE_URL")
-        .unwrap_or_else(|_| "postgres://isahl@localhost:5432/aliothstudio_test".to_string());
-    let pool = sqlx::postgres::PgPoolOptions::new()
-        .max_connections(1)
-        .connect(&url)
-        .await
-        .expect("connect test db");
-    let db: String = sqlx::query_scalar("SELECT current_database()")
-        .fetch_one(&pool)
-        .await
-        .expect("current_database");
-    assert!(db.contains("_test"), "REFUSED: non-test db {db}");
+    let pool = common::testing::connect_test_db_with_options(
+        sqlx::postgres::PgPoolOptions::new().max_connections(1),
+    )
+    .await;
     sqlx::query("SET search_path = public")
         .execute(&pool)
         .await
         .expect("set search_path=public");
+
+    // 自带夹具（环境自足）：断言依赖「库内有带 branch 的流程行」——空库/被清库
+    // 上原为环境性假失败；插入一条 proc-approve 流程行消除该依赖（用后即清）。
+    let (dk_scene, dk_factor, dk_function) =
+        ontology_binding::resolve(&pool.clone(), ("JC", "FTA", "↑_NA"))
+            .await
+            .expect("resolve dk");
+    sqlx::query(
+        r#"INSERT INTO isahl."zc_id_proc-approve"
+           (id, notice, code, comments, created_by_id, dk_scene, dk_factor, dk_function)
+           VALUES (isahl.gen_next_zuid(), $1, $1, 'leaf-derivation fixture', 1, $2, $3, $4)"#,
+    )
+    .bind("LEAF-DERIVATION-FIXTURE")
+    .bind(dk_scene)
+    .bind(dk_factor)
+    .bind(dk_function)
+    .execute(&pool)
+    .await
+    .expect("insert fixture flow");
 
     let repo = ApprovalFlowRepository::new(pool.clone());
     let page = repo
@@ -70,4 +81,11 @@ async fn flow_branch_and_context_leaf_are_bare_under_public_search_path() {
             "context_leaf MUST 为裸叶表名: {leaf}"
         );
     }
+
+    // 夹具清理
+    sqlx::query(r#"DELETE FROM isahl."zc_id_proc-approve" WHERE code = $1"#)
+        .bind("LEAF-DERIVATION-FIXTURE")
+        .execute(&pool)
+        .await
+        .expect("cleanup fixture flow");
 }

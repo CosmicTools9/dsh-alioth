@@ -143,7 +143,7 @@ async fn approve_action_writes_qk_date_anchor() {
     .unwrap();
     sqlx::query(
         r#"INSERT INTO isahl.zc_id_operation_rr_event (id, ref_left, ref_right, created_by_id)
-           VALUES (isahl.gen_next_uid(267), $1, $2, 1)"#,
+           VALUES (isahl.gen_next_uid(329), $1, $2, 1)"#,
     )
     .bind(instance_id)
     .bind(approve_event_id)
@@ -151,7 +151,7 @@ async fn approve_action_writes_qk_date_anchor() {
     .await
     .unwrap();
 
-    common::grant_user_access(&pool, eng_id, "approval-instances", &["approve", "reject"])
+    common::grant_user_access(&pool, eng_id, "approval_instances", &["approve", "reject"])
         .await
         .expect("grant approval access");
 

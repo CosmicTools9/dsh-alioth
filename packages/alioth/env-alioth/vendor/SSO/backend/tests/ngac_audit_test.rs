@@ -17,8 +17,12 @@ use ::common::testing::connect_test_db;
 use actix_web::{test, web, App};
 use gateway_sso::auth::jwt::{configure_token_validation, encode_access_token, Claims};
 use gateway_sso::auth::AuthState;
+use gateway_sso::ngac::pip::{Pip, PostgresPip};
+use gateway_sso::ngac::policy_write::{self, Actor};
 use serde_json::{json, Value};
 use sqlx::PgPool;
+
+type AuditRow = (String, String, Option<i64>, Option<Value>, Option<Value>);
 
 struct Seed {
     admin_user: i64,
@@ -78,52 +82,40 @@ async fn ensure_user(pool: &PgPool, email: &str) -> i64 {
 
 /// 清理 audx-* 测试数据（含审计行——entity_id 引用测试实体或 actor 为测试用户）。
 async fn cleanup(pool: &PgPool) {
-    sqlx::query(
-        "DELETE FROM isahl_auth.ngac_policy_audit_log \
-         WHERE fk_user IN (SELECT fk_user FROM isahl_auth.auth_user_emails WHERE email LIKE 'audx-%@test.local') \
-            OR new_values::text LIKE '%audx-%' OR old_values::text LIKE '%audx-%'",
-    )
-    .execute(pool)
-    .await
+    ::common::testing::cleanup_exec!(pool, "DELETE FROM isahl_auth.ngac_policy_audit_log \
+     WHERE fk_user IN (SELECT fk_user FROM isahl_auth.auth_user_emails WHERE email LIKE 'audx-%@test.local') \
+        OR new_values::text LIKE '%audx-%' OR old_values::text LIKE '%audx-%'")
     .ok();
-    sqlx::query(
-        "DELETE FROM isahl_auth.ngac_user_rr_attribute \
-         WHERE fk_user IN (SELECT fk_user FROM isahl_auth.auth_user_emails WHERE email LIKE 'audx-%@test.local')",
-    )
-    .execute(pool)
-    .await
+    ::common::testing::cleanup_exec!(pool, "DELETE FROM isahl_auth.ngac_user_rr_attribute \
+     WHERE fk_user IN (SELECT fk_user FROM isahl_auth.auth_user_emails WHERE email LIKE 'audx-%@test.local')")
     .ok();
     // 邮箱行（唯一存储）先行；主行按 username（由同一 email 派生，1:1 句柄）删——入边 FK 不阻断
-    sqlx::query("DELETE FROM isahl_auth.auth_user_emails WHERE email LIKE 'audx-%@test.local'")
-        .execute(pool)
-        .await
-        .ok();
-    sqlx::query("DELETE FROM isahl_auth.auth_users WHERE username LIKE 'audx\\_%'")
-        .execute(pool)
-        .await
-        .ok();
-    sqlx::query(
-        "DELETE FROM isahl_auth.ngac_prohibition \
-         WHERE fk_user_attribute IN (SELECT id FROM isahl_auth.ngac_user_attribute WHERE o_name LIKE 'audx-%')",
+    ::common::testing::cleanup_exec!(
+        pool,
+        "DELETE FROM isahl_auth.auth_user_emails WHERE email LIKE 'audx-%@test.local'"
     )
-    .execute(pool)
-    .await
     .ok();
-    sqlx::query(
-        "DELETE FROM isahl_auth.ngac_association \
-         WHERE fk_user_attribute IN (SELECT id FROM isahl_auth.ngac_user_attribute WHERE o_name LIKE 'audx-%')",
+    ::common::testing::cleanup_exec!(
+        pool,
+        "DELETE FROM isahl_auth.auth_users WHERE username LIKE 'audx\\_%'"
     )
-    .execute(pool)
-    .await
     .ok();
-    sqlx::query("DELETE FROM isahl_auth.ngac_object_attribute WHERE resource_type = 'audxmod'")
-        .execute(pool)
-        .await
-        .ok();
-    sqlx::query("DELETE FROM isahl_auth.ngac_user_attribute WHERE o_name LIKE 'audx-%'")
-        .execute(pool)
-        .await
-        .ok();
+    ::common::testing::cleanup_exec!(pool, "DELETE FROM isahl_auth.ngac_prohibition \
+     WHERE fk_user_attribute IN (SELECT id FROM isahl_auth.ngac_user_attribute WHERE o_name LIKE 'audx-%')")
+    .ok();
+    ::common::testing::cleanup_exec!(pool, "DELETE FROM isahl_auth.ngac_association \
+     WHERE fk_user_attribute IN (SELECT id FROM isahl_auth.ngac_user_attribute WHERE o_name LIKE 'audx-%')")
+    .ok();
+    ::common::testing::cleanup_exec!(
+        pool,
+        "DELETE FROM isahl_auth.ngac_object_attribute WHERE resource_type = 'audxmod'"
+    )
+    .ok();
+    ::common::testing::cleanup_exec!(
+        pool,
+        "DELETE FROM isahl_auth.ngac_user_attribute WHERE o_name LIKE 'audx-%'"
+    )
+    .ok();
 }
 
 /// seed：admin 用户（真实 admin UA）+ audx-operator UA + audx-user 绑定 +
@@ -385,6 +377,600 @@ async fn audit_noop_bind_leaves_no_row() {
     .await
     .expect("count");
     assert_eq!(count, 1, "ON CONFLICT no-op must not write audit row");
+
+    cleanup(&pool).await;
+}
+
+#[tokio::test]
+async fn audit_rebind_after_unbind_restores_active_row_and_writes_update_audit() {
+    let pool = connect_test_db().await;
+    common::setup_schema(&pool).await.expect("setup schema");
+    let _serial = SERIAL.lock().await;
+    cleanup(&pool).await;
+    let s = seed(&pool).await;
+    let app = test::init_service(
+        App::new()
+            .app_data(web::Data::new(pool.clone()))
+            .app_data(web::Data::new(test_auth_state()))
+            .configure(gateway_sso::admin::configure),
+    )
+    .await;
+    let token = admin_token(&pool, s.admin_user, &s.email).await;
+
+    // seed 直插绑定行，先物理清掉以从干净态走 bind
+    sqlx::query(
+        "DELETE FROM isahl_auth.ngac_user_rr_attribute WHERE fk_user=$1 AND fk_user_attribute=$2",
+    )
+    .bind(s.audx_user)
+    .bind(s.operator_ua)
+    .execute(&pool)
+    .await
+    .ok();
+
+    let bind_request = || {
+        test::TestRequest::post()
+            .uri(&format!("/api/admin/users/{}/attributes/bind", s.audx_user))
+            .insert_header(("Authorization", format!("Bearer {}", token)))
+            .set_json(json!({"fk_user_attribute": s.operator_ua.to_string()}))
+            .to_request()
+    };
+
+    // 1. 首次 bind：insert + insert 审计
+    let resp = test::call_service(&app, bind_request()).await;
+    assert!(resp.status().is_success(), "first bind: {}", resp.status());
+    let body: Value = test::read_body_json(resp).await;
+    assert_eq!(body["status"], "bound");
+
+    let binding_id: i64 = sqlx::query_scalar(
+        "SELECT id FROM isahl_auth.ngac_user_rr_attribute \
+         WHERE fk_user=$1 AND fk_user_attribute=$2",
+    )
+    .bind(s.audx_user)
+    .bind(s.operator_ua)
+    .fetch_one(&pool)
+    .await
+    .expect("binding id");
+
+    // 2. 经 DELETE 端点解绑：软删同一行
+    let resp = test::call_service(
+        &app,
+        test::TestRequest::delete()
+            .uri(&format!(
+                "/api/admin/users/{}/attributes/{}",
+                s.audx_user, s.operator_ua
+            ))
+            .insert_header(("Authorization", format!("Bearer {}", token)))
+            .to_request(),
+    )
+    .await;
+    assert!(resp.status().is_success(), "unbind: {}", resp.status());
+    let body: Value = test::read_body_json(resp).await;
+    assert_eq!(body["status"], "unbound");
+    let (id_after_unbind, active_after_unbind): (i64, bool) = sqlx::query_as(
+        "SELECT id, deleted_at IS NULL FROM isahl_auth.ngac_user_rr_attribute \
+         WHERE fk_user=$1 AND fk_user_attribute=$2",
+    )
+    .bind(s.audx_user)
+    .bind(s.operator_ua)
+    .fetch_one(&pool)
+    .await
+    .expect("binding after unbind");
+    assert_eq!(id_after_unbind, binding_id, "unbind soft-deletes same row");
+    assert!(!active_after_unbind, "binding is soft-deleted after unbind");
+
+    // 3. 软删后重新 bind：恢复同一 active 行，返回 bound（非 already_bound）
+    let resp = test::call_service(&app, bind_request()).await;
+    assert!(resp.status().is_success(), "rebind: {}", resp.status());
+    let body: Value = test::read_body_json(resp).await;
+    assert_eq!(
+        body["status"], "bound",
+        "soft-deleted rebind must restore active binding, not already_bound"
+    );
+    let (id_after_rebind, active_after_rebind, updated_by): (i64, bool, Option<i64>) =
+        sqlx::query_as(
+            "SELECT id, deleted_at IS NULL, updated_by_id \
+             FROM isahl_auth.ngac_user_rr_attribute \
+             WHERE fk_user=$1 AND fk_user_attribute=$2",
+        )
+        .bind(s.audx_user)
+        .bind(s.operator_ua)
+        .fetch_one(&pool)
+        .await
+        .expect("binding after rebind");
+    assert_eq!(id_after_rebind, binding_id, "rebind restores same row");
+    assert!(active_after_rebind, "rebind restores deleted_at = NULL");
+    assert_eq!(
+        updated_by,
+        Some(s.admin_user),
+        "rebind records operator in updated_by_id"
+    );
+
+    // 同事务 update 审计：old/new 双镜像
+    let audit: Option<AuditRow> = sqlx::query_as(
+        "SELECT action, entity_type, fk_user, old_values, new_values \
+         FROM isahl_auth.ngac_policy_audit_log \
+         WHERE entity_type='user_assignment' AND entity_id=$1 \
+         ORDER BY id DESC LIMIT 1",
+    )
+    .bind(binding_id)
+    .fetch_optional(&pool)
+    .await
+    .expect("rebind audit query");
+    let (action, entity_type, fk_user, old_values, new_values) =
+        audit.expect("rebind must write update audit row");
+    assert_eq!(action, "update");
+    assert_eq!(entity_type, "user_assignment");
+    assert_eq!(fk_user, Some(s.admin_user));
+    let old_values = old_values.expect("update audit old_values mirror");
+    let new_values = new_values.expect("update audit new_values mirror");
+    assert!(
+        old_values
+            .get("deleted_at")
+            .map(|v| !v.is_null())
+            .unwrap_or(false),
+        "old_values keeps pre-restore soft-delete marker: {old_values}"
+    );
+    assert!(
+        new_values
+            .get("deleted_at")
+            .map(|v| v.is_null())
+            .unwrap_or(false),
+        "new_values mirrors restored row with deleted_at NULL: {new_values}"
+    );
+
+    // 4. 已有有效绑定再 bind：already_bound + 零新审计
+    let count_before: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM isahl_auth.ngac_policy_audit_log \
+         WHERE entity_type='user_assignment' AND entity_id=$1",
+    )
+    .bind(binding_id)
+    .fetch_one(&pool)
+    .await
+    .expect("count before noop");
+    assert_eq!(count_before, 3, "insert + delete + update audit rows");
+
+    let resp = test::call_service(&app, bind_request()).await;
+    assert!(
+        resp.status().is_success(),
+        "duplicate bind: {}",
+        resp.status()
+    );
+    let body: Value = test::read_body_json(resp).await;
+    assert_eq!(body["status"], "already_bound");
+    let count_after: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM isahl_auth.ngac_policy_audit_log \
+         WHERE entity_type='user_assignment' AND entity_id=$1",
+    )
+    .bind(binding_id)
+    .fetch_one(&pool)
+    .await
+    .expect("count after noop");
+    assert_eq!(
+        count_after, count_before,
+        "active duplicate bind writes no audit row"
+    );
+
+    cleanup(&pool).await;
+}
+
+#[tokio::test]
+async fn policy_write_assign_rebind_after_soft_delete_restores_and_audits() {
+    let pool = connect_test_db().await;
+    common::setup_schema(&pool).await.expect("setup schema");
+    let _serial = SERIAL.lock().await;
+    cleanup(&pool).await;
+    let s = seed(&pool).await;
+    let actor = Actor::internal(s.admin_user);
+
+    sqlx::query(
+        "DELETE FROM isahl_auth.ngac_user_rr_attribute WHERE fk_user=$1 AND fk_user_attribute=$2",
+    )
+    .bind(s.audx_user)
+    .bind(s.operator_ua)
+    .execute(&pool)
+    .await
+    .ok();
+
+    assert!(
+        policy_write::assign_user_attribute(&pool, &actor, s.audx_user, s.operator_ua)
+            .await
+            .expect("first assign"),
+        "first assign inserts binding"
+    );
+    let binding_id: i64 = sqlx::query_scalar(
+        "SELECT id FROM isahl_auth.ngac_user_rr_attribute \
+         WHERE fk_user=$1 AND fk_user_attribute=$2",
+    )
+    .bind(s.audx_user)
+    .bind(s.operator_ua)
+    .fetch_one(&pool)
+    .await
+    .expect("binding id");
+
+    assert!(
+        policy_write::remove_user_attribute(&pool, &actor, s.audx_user, s.operator_ua)
+            .await
+            .expect("remove"),
+        "remove soft-deletes binding"
+    );
+    let active_after_remove: bool = sqlx::query_scalar(
+        "SELECT deleted_at IS NULL FROM isahl_auth.ngac_user_rr_attribute \
+         WHERE fk_user=$1 AND fk_user_attribute=$2",
+    )
+    .bind(s.audx_user)
+    .bind(s.operator_ua)
+    .fetch_one(&pool)
+    .await
+    .expect("binding after remove");
+    assert!(!active_after_remove);
+
+    assert!(
+        policy_write::assign_user_attribute(&pool, &actor, s.audx_user, s.operator_ua)
+            .await
+            .expect("rebind"),
+        "soft-deleted rebind must report change (true)"
+    );
+    let (id, active, updated_by): (i64, bool, Option<i64>) = sqlx::query_as(
+        "SELECT id, deleted_at IS NULL, updated_by_id \
+         FROM isahl_auth.ngac_user_rr_attribute \
+         WHERE fk_user=$1 AND fk_user_attribute=$2",
+    )
+    .bind(s.audx_user)
+    .bind(s.operator_ua)
+    .fetch_one(&pool)
+    .await
+    .expect("binding after rebind");
+    assert_eq!(id, binding_id, "rebind restores same row");
+    assert!(active, "rebind clears deleted_at");
+    assert_eq!(updated_by, Some(s.admin_user));
+
+    let audit: Option<(String, Option<Value>, Option<Value>)> = sqlx::query_as(
+        "SELECT action, old_values, new_values FROM isahl_auth.ngac_policy_audit_log \
+         WHERE entity_type='user_assignment' AND entity_id=$1 ORDER BY id DESC LIMIT 1",
+    )
+    .bind(binding_id)
+    .fetch_optional(&pool)
+    .await
+    .expect("audit query");
+    let (action, old_values, new_values) = audit.expect("update audit row");
+    assert_eq!(action, "update");
+    let old_values = old_values.expect("old_values");
+    let new_values = new_values.expect("new_values");
+    assert!(
+        old_values
+            .get("deleted_at")
+            .map(|v| !v.is_null())
+            .unwrap_or(false),
+        "old_values keeps soft-delete marker"
+    );
+    assert!(
+        new_values
+            .get("deleted_at")
+            .map(|v| v.is_null())
+            .unwrap_or(false),
+        "new_values mirrors restored row"
+    );
+
+    let count_before: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM isahl_auth.ngac_policy_audit_log \
+         WHERE entity_type='user_assignment' AND entity_id=$1",
+    )
+    .bind(binding_id)
+    .fetch_one(&pool)
+    .await
+    .expect("count before noop");
+    assert_eq!(count_before, 3, "insert + delete + update audit rows");
+    assert!(
+        !policy_write::assign_user_attribute(&pool, &actor, s.audx_user, s.operator_ua)
+            .await
+            .expect("duplicate assign"),
+        "active duplicate assign returns false"
+    );
+    let count_after: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM isahl_auth.ngac_policy_audit_log \
+         WHERE entity_type='user_assignment' AND entity_id=$1",
+    )
+    .bind(binding_id)
+    .fetch_one(&pool)
+    .await
+    .expect("count after noop");
+    assert_eq!(
+        count_after, count_before,
+        "active duplicate assign writes no audit"
+    );
+
+    cleanup(&pool).await;
+}
+
+#[tokio::test]
+async fn pip_set_user_attribute_rebind_restores_conditions_expires_at_and_audits() {
+    let pool = connect_test_db().await;
+    common::setup_schema(&pool).await.expect("setup schema");
+    let _serial = SERIAL.lock().await;
+    cleanup(&pool).await;
+    let s = seed(&pool).await;
+
+    // 复用 admin 路由做 DELETE unbind；pip 路由单独挂载（handler 自验 JWT，无需 PEP 中间件）
+    let app = test::init_service(
+        App::new()
+            .app_data(web::Data::new(pool.clone()))
+            .app_data(web::Data::new(test_auth_state()))
+            .service(
+                web::scope("/api/admin/ngac/pip")
+                    .configure(gateway_sso::ngac::pip::configure_routes),
+            )
+            .configure(gateway_sso::admin::configure),
+    )
+    .await;
+    let token = admin_token(&pool, s.admin_user, &s.email).await;
+
+    sqlx::query(
+        "DELETE FROM isahl_auth.ngac_user_rr_attribute WHERE fk_user=$1 AND fk_user_attribute=$2",
+    )
+    .bind(s.audx_user)
+    .bind(s.operator_ua)
+    .execute(&pool)
+    .await
+    .ok();
+
+    let pip_uri = format!("/api/admin/ngac/pip/users/{}/attributes", s.audx_user);
+    let bind = |conditions: Value, expires_at: &str| {
+        test::TestRequest::post()
+            .uri(&pip_uri)
+            .insert_header(("Authorization", format!("Bearer {}", token)))
+            .set_json(json!({
+                "fk_user_attribute": s.operator_ua.to_string(),
+                "conditions": conditions,
+                "expires_at": expires_at,
+            }))
+            .to_request()
+    };
+
+    // 1. 首次 assign：201 + insert 审计
+    let resp = test::call_service(
+        &app,
+        bind(
+            json!({"not_before": "2026-01-01T00:00:00Z"}),
+            "2030-01-01T00:00:00Z",
+        ),
+    )
+    .await;
+    assert_eq!(resp.status().as_u16(), 201, "first assign must be 201");
+    let body: Value = test::read_body_json(resp).await;
+    let binding_id = id_of(&body);
+
+    let count_after_insert: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM isahl_auth.ngac_policy_audit_log \
+         WHERE entity_type='user_assignment' AND entity_id=$1",
+    )
+    .bind(binding_id)
+    .fetch_one(&pool)
+    .await
+    .expect("audit count");
+
+    // 2. 经 DELETE 端点 unbind：软删同一行
+    let resp = test::call_service(
+        &app,
+        test::TestRequest::delete()
+            .uri(&format!(
+                "/api/admin/users/{}/attributes/{}",
+                s.audx_user, s.operator_ua
+            ))
+            .insert_header(("Authorization", format!("Bearer {}", token)))
+            .to_request(),
+    )
+    .await;
+    assert!(resp.status().is_success(), "unbind: {}", resp.status());
+
+    // 3. 软删后再次 assign：恢复同一 active 行，conditions/expires_at 取新值 + update 双镜像审计
+    let new_conditions = json!({"not_after": "2030-06-01T00:00:00Z"});
+    let resp = test::call_service(&app, bind(new_conditions.clone(), "2031-01-01T00:00:00Z")).await;
+    assert_eq!(resp.status().as_u16(), 201, "rebind must be 201");
+    let body: Value = test::read_body_json(resp).await;
+    assert_eq!(
+        id_of(&body),
+        binding_id,
+        "rebind must restore the same active row id"
+    );
+
+    let row: (Option<String>, bool, Option<i64>, Value, bool) = sqlx::query_as(
+        "SELECT deleted_at::text, deleted_at IS NULL, updated_by_id, conditions, \
+                (expires_at = '2031-01-01T00:00:00Z'::timestamptz) \
+         FROM isahl_auth.ngac_user_rr_attribute WHERE id = $1",
+    )
+    .bind(binding_id)
+    .fetch_one(&pool)
+    .await
+    .expect("binding row after rebind");
+    let (_deleted_at, active, updated_by, conditions, expires_matches) = row;
+    assert!(active, "rebind restores deleted_at = NULL");
+    assert_eq!(updated_by, Some(s.admin_user));
+    assert_eq!(conditions, new_conditions, "rebind writes new conditions");
+    assert!(
+        expires_matches,
+        "rebind writes new expires_at (2031-01-01T00:00:00Z)"
+    );
+
+    // 审计：最后一行是 update，old/new 双镜像
+    let audit: Option<AuditRow> = sqlx::query_as(
+        "SELECT action, entity_type, fk_user, old_values, new_values \
+             FROM isahl_auth.ngac_policy_audit_log \
+             WHERE entity_type='user_assignment' AND entity_id=$1 \
+             ORDER BY id DESC LIMIT 1",
+    )
+    .bind(binding_id)
+    .fetch_optional(&pool)
+    .await
+    .expect("rebind audit query");
+    let (action, entity_type, fk_user, old_values, new_values) =
+        audit.expect("rebind must write update audit row");
+    assert_eq!(action, "update");
+    assert_eq!(entity_type, "user_assignment");
+    assert_eq!(fk_user, Some(s.admin_user));
+    let old_values = old_values.expect("old_values mirror");
+    let new_values = new_values.expect("new_values mirror");
+    assert!(
+        old_values
+            .get("deleted_at")
+            .map(|v| !v.is_null())
+            .unwrap_or(false),
+        "old_values keeps pre-restore soft-delete marker: {old_values}"
+    );
+    assert!(
+        new_values
+            .get("deleted_at")
+            .map(|v| v.is_null())
+            .unwrap_or(false),
+        "new_values mirrors restored row: {new_values}"
+    );
+    assert_eq!(
+        new_values["conditions"], new_conditions,
+        "new_values mirrors new conditions"
+    );
+
+    let count_after_rebind: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM isahl_auth.ngac_policy_audit_log \
+         WHERE entity_type='user_assignment' AND entity_id=$1",
+    )
+    .bind(binding_id)
+    .fetch_one(&pool)
+    .await
+    .expect("audit count");
+    assert_eq!(
+        count_after_rebind,
+        count_after_insert + 2,
+        "insert + delete(unbind) + update(rebind) audit rows"
+    );
+
+    // 4. active 重复 assign：幂等返回同一 id、业务行不变、无新审计
+    let resp = test::call_service(
+        &app,
+        bind(
+            json!({"not_before": "2027-01-01T00:00:00Z"}),
+            "2032-01-01T00:00:00Z",
+        ),
+    )
+    .await;
+    assert_eq!(resp.status().as_u16(), 201, "duplicate assign must be 201");
+    let body: Value = test::read_body_json(resp).await;
+    assert_eq!(id_of(&body), binding_id, "duplicate assign returns same id");
+    let (conditions, expires): (Value, bool) = sqlx::query_as(
+        "SELECT conditions, (expires_at = '2031-01-01T00:00:00Z'::timestamptz) \
+         FROM isahl_auth.ngac_user_rr_attribute WHERE id = $1",
+    )
+    .bind(binding_id)
+    .fetch_one(&pool)
+    .await
+    .expect("row after duplicate assign");
+    assert_eq!(
+        conditions, new_conditions,
+        "active duplicate assign must not rewrite conditions"
+    );
+    assert!(
+        expires,
+        "active duplicate assign must not rewrite expires_at"
+    );
+    let count_after_noop: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM isahl_auth.ngac_policy_audit_log \
+         WHERE entity_type='user_assignment' AND entity_id=$1",
+    )
+    .bind(binding_id)
+    .fetch_one(&pool)
+    .await
+    .expect("audit count after noop");
+    assert_eq!(
+        count_after_noop, count_after_rebind,
+        "active duplicate assign writes no audit row"
+    );
+
+    cleanup(&pool).await;
+}
+
+#[tokio::test]
+async fn postgres_pip_assign_and_remove_soft_delete_roundtrip() {
+    let pool = connect_test_db().await;
+    common::setup_schema(&pool).await.expect("setup schema");
+    let _serial = SERIAL.lock().await;
+    cleanup(&pool).await;
+    let s = seed(&pool).await;
+    let pip = PostgresPip::new(pool.clone());
+
+    sqlx::query(
+        "DELETE FROM isahl_auth.ngac_user_rr_attribute WHERE fk_user=$1 AND fk_user_attribute=$2",
+    )
+    .bind(s.audx_user)
+    .bind(s.operator_ua)
+    .execute(&pool)
+    .await
+    .ok();
+
+    let cond_first = json!({"not_before": "2026-01-01T00:00:00Z"});
+    let id_first = pip
+        .assign_user_attribute(s.audx_user, s.operator_ua, Some(cond_first.clone()))
+        .await
+        .expect("first assign");
+
+    // active 重复 assign：返回同一 id，不改写 conditions
+    let id_dup = pip
+        .assign_user_attribute(
+            s.audx_user,
+            s.operator_ua,
+            Some(json!({"not_after": "2030-01-01T00:00:00Z"})),
+        )
+        .await
+        .expect("duplicate assign");
+    assert_eq!(id_dup, id_first, "active duplicate returns existing id");
+    let conditions: Value = sqlx::query_scalar(
+        "SELECT conditions FROM isahl_auth.ngac_user_rr_attribute WHERE id = $1",
+    )
+    .bind(id_first)
+    .fetch_one(&pool)
+    .await
+    .expect("conditions");
+    assert_eq!(
+        conditions, cond_first,
+        "active duplicate assign must not rewrite conditions"
+    );
+
+    // remove 为软删（行保留、deleted_at 置位）
+    pip.remove_user_attribute(s.audx_user, s.operator_ua)
+        .await
+        .expect("remove");
+    let (id_after_remove, active): (Option<i64>, bool) = sqlx::query_as(
+        "SELECT (SELECT id FROM isahl_auth.ngac_user_rr_attribute \
+                  WHERE fk_user=$1 AND fk_user_attribute=$2), \
+                EXISTS(SELECT 1 FROM isahl_auth.ngac_user_rr_attribute \
+                       WHERE fk_user=$1 AND fk_user_attribute=$2 AND deleted_at IS NOT NULL)",
+    )
+    .bind(s.audx_user)
+    .bind(s.operator_ua)
+    .fetch_one(&pool)
+    .await
+    .expect("row after remove");
+    assert_eq!(
+        id_after_remove,
+        Some(id_first),
+        "remove must soft-delete, not physically delete"
+    );
+    assert!(active, "removed row must stay with deleted_at set");
+
+    // 软删后再次 assign：恢复同一行并写入新 conditions
+    let cond_second = json!({"not_after": "2030-06-01T00:00:00Z"});
+    let id_second = pip
+        .assign_user_attribute(s.audx_user, s.operator_ua, Some(cond_second.clone()))
+        .await
+        .expect("rebind");
+    assert_eq!(id_second, id_first, "rebind restores same row id");
+    let (active, conditions): (bool, Value) = sqlx::query_as(
+        "SELECT deleted_at IS NULL, conditions \
+         FROM isahl_auth.ngac_user_rr_attribute WHERE id = $1",
+    )
+    .bind(id_first)
+    .fetch_one(&pool)
+    .await
+    .expect("row after rebind");
+    assert!(active, "rebind clears deleted_at");
+    assert_eq!(conditions, cond_second, "rebind writes new conditions");
 
     cleanup(&pool).await;
 }

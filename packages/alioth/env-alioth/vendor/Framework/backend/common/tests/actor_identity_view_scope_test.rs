@@ -39,7 +39,7 @@ async fn purge_stale_fixtures(pool: &PgPool) {
         r#"DELETE FROM isahl."zc_id_subj-position" WHERE code LIKE 'AIVS-POS-%'"#,
         r#"DELETE FROM isahl."zc_id_tags-post_view" WHERE code LIKE 'AIVS-TAG-%'"#,
     ] {
-        let _ = sqlx::query(sql).execute(pool).await;
+        let _ = ::common::testing::cleanup_exec!(pool, sql);
     }
 }
 

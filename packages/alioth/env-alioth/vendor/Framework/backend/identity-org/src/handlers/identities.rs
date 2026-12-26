@@ -83,7 +83,7 @@ pub async fn category_id_by_code(pool: &PgPool, code: &str) -> Result<i64, ApiEr
     // 字典缺项 → 自动创建（notice 用 code 原文；前端 CERT_TYPE_OPTIONS 的 PASSPORT/OTHER 免维护）
     let new_id: i64 = sqlx::query_scalar(
         "INSERT INTO \"isahl\".\"zc_id_cate-identity\" (id, code, notice, created_by_id) \
-         VALUES (isahl.gen_next_uid(33), $1, $1, 1) RETURNING id",
+         VALUES (isahl.gen_next_uid(39), $1, $1, 1) RETURNING id",
     )
     .bind(code)
     .fetch_one(pool)
@@ -229,12 +229,15 @@ pub async fn create_subject_identity(
         ontology_binding::resolve_conn(&mut tx, ("TX", "FJA", "↓_GG"))
             .await
             .map_err(ApiError::from_sqlx)?;
+    let (form, layer) = trigger_registry::lifecycle::derive_form_type("↓_GG").ok_or_else(|| {
+        ApiError::Internal("证照 identity function code ↓_GG 无法派生类列".to_string())
+    })?;
 
     // 1. 证照实例
     let identity_id: i64 = sqlx::query_scalar(
         "INSERT INTO \"isahl\".\"zc_id_identity\" \
-         (notice, identity, dname, ck_category, comments, created_by_id, updated_by_id, dk_scene, dk_factor, dk_function) \
-         VALUES ($1, $2, $3, $4, $5, $6, $6, $7, $8, $9) RETURNING id",
+         (notice, identity, dname, ck_category, comments, created_by_id, updated_by_id, dk_scene, dk_factor, dk_function, _f_, _t_) \
+         VALUES ($1, $2, $3, $4, $5, $6, $6, $7, $8, $9, $10, $11) RETURNING id",
     )
     .bind(body.name.trim())
     .bind(&cert_no)
@@ -245,6 +248,8 @@ pub async fn create_subject_identity(
     .bind(dk_scene)
     .bind(dk_factor)
     .bind(dk_function)
+    .bind(form)
+    .bind(layer)
     .fetch_one(&mut *tx)
     .await
     .map_err(ApiError::from_sqlx)?;

@@ -251,3 +251,98 @@ fn test_llm_error_display() {
     let err = LlmError::Config("missing key".to_string());
     assert!(err.to_string().contains("missing key"));
 }
+
+#[test]
+fn test_llm_protocol_parse_and_default() {
+    use llm::LlmProtocol;
+    assert_eq!(LlmProtocol::default(), LlmProtocol::ChatCompletions);
+    assert_eq!(
+        LlmProtocol::parse("anthropic"),
+        Some(LlmProtocol::AnthropicMessages)
+    );
+    assert_eq!(
+        LlmProtocol::parse("ANTHROPIC_MESSAGES"),
+        Some(LlmProtocol::AnthropicMessages)
+    );
+    assert_eq!(
+        LlmProtocol::parse("responses"),
+        Some(LlmProtocol::Responses)
+    );
+    assert_eq!(
+        LlmProtocol::parse("chat"),
+        Some(LlmProtocol::ChatCompletions)
+    );
+    assert_eq!(LlmProtocol::parse("bogus"), None);
+    assert_eq!(LlmProtocol::Responses.as_str(), "responses");
+}
+
+#[test]
+fn test_llm_service_config_from_env_protocol() {
+    std::env::set_var("LLM_PROTOCOL", "anthropic");
+    let config = LlmServiceConfig::from_env();
+    assert_eq!(config.protocol, llm::LlmProtocol::AnthropicMessages);
+    std::env::remove_var("LLM_PROTOCOL");
+    let config = LlmServiceConfig::from_env();
+    assert_eq!(config.protocol, llm::LlmProtocol::ChatCompletions);
+}
+
+// ═══════════════════════════════════════════════════════════════════════════════
+// LlmProvider::Bailian（阿里云百炼按量计费接入）
+// ═══════════════════════════════════════════════════════════════════════════════
+
+#[test]
+fn test_bailian_provider_from_str_aliases_and_defaults() {
+    use std::str::FromStr;
+    for alias in ["bailian", "dashscope", "aliyun", "BaiLian"] {
+        assert_eq!(
+            LlmProvider::from_str(alias).expect("alias must parse"),
+            LlmProvider::Bailian,
+            "{alias} 必须解析为 Bailian"
+        );
+    }
+    // env 解析单一真相源 = FromStr（from_env 不得维护第二份别名表）
+    assert_eq!(
+        LlmProvider::from_str("moonshot").expect("moonshot"),
+        LlmProvider::Kimi
+    );
+    assert!(LlmProvider::from_str("balian").is_err());
+    assert_eq!(LlmProvider::Bailian.as_str(), "bailian");
+    assert_eq!(LlmProvider::Bailian.default_model(), "qwen4-max");
+    assert_eq!(LlmProvider::Bailian.default_flash_model(), "qwen3.8-flash");
+    assert_eq!(
+        LlmProvider::Bailian.default_base_url(),
+        "https://dashscope.aliyuncs.com/compatible-mode/v1"
+    );
+}
+
+// ═══════════════════════════════════════════════════════════════════════════════
+// Capability 声明（插件式 provider 能力路由）
+// ═══════════════════════════════════════════════════════════════════════════════
+
+#[test]
+fn test_capability_declaration_matches_backends() {
+    use llm::Capability;
+    let ds = LlmProvider::DeepSeek.capabilities();
+    for cap in [
+        Capability::Chat,
+        Capability::Asr,
+        Capability::Tts,
+        Capability::Ocr,
+        Capability::WebTools,
+        Capability::Fim,
+    ] {
+        assert!(ds.contains(&cap), "DeepSeek 必须声明 {cap}");
+        assert!(LlmProvider::DeepSeek.supports(cap));
+    }
+    // deepseek_tools()/fim() 仅 DeepSeek 实现 ⇒ 其它 provider 只声明 chat
+    for p in [
+        LlmProvider::Kimi,
+        LlmProvider::MiniMax,
+        LlmProvider::Glm,
+        LlmProvider::Bailian,
+    ] {
+        assert_eq!(p.capabilities(), &[Capability::Chat], "{p:?}");
+        assert!(!p.supports(Capability::Asr));
+        assert!(!p.supports(Capability::WebTools));
+    }
+}
