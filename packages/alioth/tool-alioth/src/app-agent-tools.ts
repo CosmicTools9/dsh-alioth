@@ -26,13 +26,13 @@ import {
 /**
  * `PIPELINE_TOOLS` names mirrored from Meta
  * `Meta/backend/app-agent/src/tool_face.rs` (verified against that table).
- * Explicitly excluded below: `publish`, `rollback`, `refresh_manifest`,
- * `exec_sql`, `ask_user` — the bridge rejects them as well.
+ * Explicitly excluded below: `publish`, `rollback`, `exec_sql`, `ask_user` —
+ * the bridge rejects them as well. `refresh_manifest` only rewrites the local
+ * pipeline_manifest.json (requires confirmed:true, never deploys) and is allowed.
  */
 export const APP_AGENT_EXCLUDED_PIPELINE_TOOLS: readonly string[] = [
   "publish",
   "rollback",
-  "refresh_manifest",
   "exec_sql",
   "ask_user",
 ];
@@ -355,7 +355,7 @@ export function registerAppAgentTools(
     defineTool({
       name: "alioth_app_agent_tool",
       description:
-        "AppAgent 通用流水线工具桥（渐近披露）。action=list/describe 经 pipeline_catalog 返回白名单工具的 JSON schema；action=call 经 pipeline 调用白名单内单个工具（显式排除 publish/rollback/refresh_manifest/exec_sql/ask_user）。DB 类工具经桥 --database-url 连接部署库（默认 ALIOTH_DATABASE_URL）；load_skill 由本地完整性校验知识包直接应答（离线/沙箱均可用）；decide_design_direction 支持 interactionMode（默认 direction_id 非空→human_in_loop 并绑定本会话真实最近 user/message 锚点，否则→unattended 自动策略；模型自报 user_message_id 一律剥离）。ok=true 仅当真实执行成功且未降级。",
+        "AppAgent 通用流水线工具桥（渐近披露）。action=list/describe 经 pipeline_catalog 返回白名单工具的 JSON schema；action=call 经 pipeline 调用白名单内单个工具（显式排除 publish/rollback/exec_sql/ask_user；支持 refresh_manifest 本地重写 pipeline_manifest.json，需 confirmed=true 且不部署）。DB 类工具经桥 --database-url 连接部署库（默认 ALIOTH_DATABASE_URL）；load_skill 由本地完整性校验知识包直接应答（离线/沙箱均可用）；decide_design_direction 支持 interactionMode（默认 direction_id 非空→human_in_loop 并绑定本会话真实最近 user/message 锚点，否则→unattended 自动策略；模型自报 user_message_id 一律剥离）。ok=true 仅当真实执行成功且未降级。",
       parameters: {
         action: {
           type: "string",

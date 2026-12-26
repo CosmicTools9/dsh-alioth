@@ -8,8 +8,9 @@
  *
  * Upstream parity (`run_skill.rs` / `tool_registry/mod.rs`):
  * - `npx tsc` / `npx vite` gates run with cwd = the module/service `frontend/`
- *   dir (NOT the repo root); missing dir or missing local binary fails closed
- *   rather than letting `npx` fetch an arbitrary package from the registry.
+ *   dir (NOT the repo root); missing local deps are self-healed via the ns
+ *   workspace (or standalone `pnpm install --no-frozen-lockfile`) first, and
+ *   missing dir or still-missing binary fails closed — never npx registry fetch.
  * - `target/debug/ontology-mapping` resolves to a provisioned/prebuilt binary
  *   (contract path, `ALIOTH_ONTOLOGY_MAPPING_BIN`, `/opt/alioth-tools/...`,
  *   or `Meta/backend/target/{release,debug}/ontology-mapping`).
@@ -17,8 +18,8 @@
  * @module @dsh-alioth/skill-alioth/bun
  */
 
-import { existsSync } from "node:fs";
-import { spawn } from "node:child_process";
+import { existsSync, readFileSync, realpathSync, readdirSync } from "node:fs";
+import { execFile, spawn } from "node:child_process";
 import path from "node:path";
 import type { ProgramResult, ProgramRunner } from "./gates.ts";
 import { isAllowedGateProgram } from "./gate-programs.ts";
@@ -114,6 +115,115 @@ function localBinAvailable(
   }
 }
 
+/** Upstream `frontend_deps_present`: `node_modules` exists and is non-empty. */
+function frontendDepsPresent(frontendDir: string): boolean {
+  try {
+    return readdirSync(path.join(frontendDir, "node_modules")).length > 0;
+  } catch {
+    return false;
+  }
+}
+
+/** One bounded child-process dependency step (no shell, captures output tail). */
+function runDepCommand(
+  program: string,
+  args: readonly string[],
+  cwd: string,
+  timeoutMs: number,
+  env: NodeJS.ProcessEnv,
+): Promise<{ ok: boolean; detail: string }> {
+  const { promise, resolve } = Promise.withResolvers<{ ok: boolean; detail: string }>();
+  execFile(
+    program,
+    [...args],
+    { cwd, timeout: timeoutMs, maxBuffer: 8 * 1024 * 1024, env },
+    (error, stdout, stderr) => {
+      const tailText = `${stderr ?? ""}\n${stdout ?? ""}`.trim().slice(-500);
+      if (error === null) {
+        resolve({ ok: true, detail: tailText });
+      } else {
+        resolve({ ok: false, detail: `${error.message}${tailText ? `: ${tailText}` : ""}` });
+      }
+    },
+  );
+  return promise;
+}
+
+/**
+ * 上游 `ensure_ns_frontend_workspace` + `install_ns_frontend_deps` 对齐（run_skill.rs）：
+ * 挂载 ns 仓（`<ns-repo>/.alioth/platform.conf`）走平台同步通道 + ns 仓根 `pnpm install`；
+ * 非挂载工作区在 contentRoot 根（缺根 package.json 的独立容器回退到 frontend 目录）执行
+ * `pnpm install --no-frozen-lockfile`。任何步骤失败或安装后本地 bin 仍缺失均 fail-closed。
+ */
+async function ensureFrontendNpxDeps(
+  gateCwd: string,
+  bin: string,
+  baseCwd: string,
+  options: ProgramRunnerOptions,
+): Promise<string | null> {
+  if (localBinAvailable(gateCwd, baseCwd, bin)) return null;
+  const env = { ...process.env, ...options.env };
+  if (env.ALIOTH_FRONTEND_AUTO_INSTALL === "0" || env.ALIOTH_FRONTEND_AUTO_INSTALL === "false") {
+    return `frontend dependency not found: ${bin} 不在 node_modules/.bin 中且 ALIOTH_FRONTEND_AUTO_INSTALL 已禁用——拒绝 npx 联网拉包`;
+  }
+  const variables = options.variables ?? {};
+  const ns = variables.ns ?? "";
+  const preProcRoot = options.preProcRoot ?? path.join(baseCwd, "Pre-Proc");
+  const mount = ns === "" ? "" : path.join(preProcRoot, ns);
+  let installRoot = existsSync(path.join(baseCwd, "package.json")) ? baseCwd : gateCwd;
+  let needInstall = !frontendDepsPresent(gateCwd);
+
+  if (mount !== "" && existsSync(mount)) {
+    let realMount = mount;
+    try {
+      realMount = realpathSync(mount);
+    } catch {
+      realMount = mount;
+    }
+    const nsRepo = path.dirname(path.dirname(realMount));
+    if (existsSync(path.join(nsRepo, ".alioth", "platform.conf"))) {
+      // Block 归属回填为 best-effort（上游 warn 后继续）；workspace sync/link 失败则硬失败。
+      await runDepCommand("bun", ["scripts/ns/sync-app-block-ownership.ts", ns, "--write"], baseCwd, 120_000, env);
+      const wsFile = path.join(nsRepo, "pnpm-workspace.yaml");
+      const pkgFile = path.join(gateCwd, "package.json");
+      const readSafe = (file: string): string => {
+        try {
+          return readFileSync(file, "utf8");
+        } catch {
+          return "";
+        }
+      };
+      const beforeWs = readSafe(wsFile);
+      const beforePkg = readSafe(pkgFile);
+      for (const verb of ["sync", "link"] as const) {
+        const step = await runDepCommand(
+          "bun",
+          ["scripts/ns/ns-frontend-workspace.ts", verb, "--ns", ns, "--write"],
+          baseCwd,
+          120_000,
+          env,
+        );
+        if (!step.ok) {
+          return `前端依赖补齐失败：ns 仓自持 workspace ${verb} 未通过（${step.detail}）`;
+        }
+      }
+      needInstall = beforeWs !== readSafe(wsFile) || beforePkg !== readSafe(pkgFile) || !frontendDepsPresent(gateCwd);
+      installRoot = nsRepo;
+    }
+  }
+
+  if (needInstall) {
+    const install = await runDepCommand("pnpm", ["install", "--no-frozen-lockfile"], installRoot, 900_000, env);
+    if (!install.ok) {
+      return `前端依赖补齐失败：pnpm install 未通过（cwd=${installRoot}）——${install.detail}；手工：cd ${installRoot} && pnpm install --no-frozen-lockfile`;
+    }
+  }
+  if (!localBinAvailable(gateCwd, baseCwd, bin)) {
+    return `frontend dependency not found: 依赖补齐后 ${bin} 仍不在 ${gateCwd} 及其父链 node_modules/.bin 中——拒绝 npx 联网拉包`;
+  }
+  return null;
+}
+
 /**
  * Locate the `ontology-mapping` executable without spawning or building.
  * Returns an absolute path so spawning works with any gate cwd.
@@ -174,7 +284,7 @@ export function resolveOntologyMappingBinary(
 export function createProgramRunner(
   options: ProgramRunnerOptions = {},
 ): ProgramRunner {
-  return (program, args, gate) => {
+  return async (program, args, gate) => {
     const allowed = options.allowedPrograms;
     if (
       allowed !== undefined &&
@@ -227,12 +337,12 @@ export function createProgramRunner(
         });
       }
       const bin = args.includes("vite") ? "vite" : "tsc";
-      if (!localBinAvailable(gateCwd, baseCwd, bin)) {
-        return Promise.resolve({
-          ok: false,
-          exitCode: 1,
-          detail: `frontend dependency not found: ${bin} 不在 ${gateCwd}（及其至 ${baseCwd} 父链）的 node_modules/.bin 中——拒绝 npx 联网拉包；请先完成该 ns 前端工作区依赖安装`,
-        });
+      const depError = await ensureFrontendNpxDeps(gateCwd, bin, baseCwd, {
+        ...options,
+        cwd: baseCwd,
+      });
+      if (depError !== null) {
+        return { ok: false, exitCode: 1, detail: depError };
       }
       cwd = gateCwd;
     }

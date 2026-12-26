@@ -199,13 +199,13 @@ describe("registerAppAgentTools", () => {
     for (const excluded of [
       "publish",
       "rollback",
-      "refresh_manifest",
       "exec_sql",
       "ask_user",
     ]) {
       expect(APP_AGENT_EXCLUDED_PIPELINE_TOOLS).toContain(excluded);
       expect(APP_AGENT_ALLOWED_PIPELINE_TOOLS.has(excluded)).toBe(false);
     }
+    expect(APP_AGENT_ALLOWED_PIPELINE_TOOLS.has("refresh_manifest")).toBe(true);
     for (const allowed of [
       "build_module",
       "build_block",
@@ -548,12 +548,12 @@ describe("real app_agent_verify_bridge integration", () => {
       for (const excluded of [
         "publish",
         "rollback",
-        "refresh_manifest",
         "exec_sql",
         "ask_user",
       ]) {
         expect(names).not.toContain(excluded);
       }
+      expect(names).toContain("refresh_manifest");
       const entry = raw.tools?.find((t) => t.name === "build_module");
       expect(entry?.description.length).toBeGreaterThan(0);
       expect(entry?.input_schema).toBeTruthy();

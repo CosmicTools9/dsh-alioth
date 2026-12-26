@@ -50,6 +50,14 @@ if [ ! -x "${GEN_BRIDGE_BIN}" ]; then
   exit 1
 fi
 echo "ontology-gen-bridge binary OK: ${GEN_BRIDGE_BIN}"
+for toolchain_cmd in cargo rustc cc pnpm bun; do
+  if ! command -v "${toolchain_cmd}" >/dev/null 2>&1; then
+    echo "FAIL: gate toolchain command '${toolchain_cmd}' is not on PATH in runtime image";
+    exit 1
+  fi
+done
+cargo --version && rustc --version && pnpm --version
+echo "runtime gate toolchain OK (cargo/rustc/cc/pnpm/bun)"
 echo "--- doctor (assembled fixture model source, environment PostgreSQL) ---"
 # `builtin` is retired and a container self-check must stay keyless: assemble a fixture source
 # (vendored kit + a tiny registry seed) for the check itself. A real deployment passes its own

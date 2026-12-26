@@ -24,6 +24,7 @@ import { validateCoordinates, flowPlanFromWire, } from '@dsh-alioth/skill-alioth
 import type {} from '@deepseek-ai/dsh-user-approval'
 import { findFrameworkBackend, runBridgeGenerate, verifyCargoCompile, type CargoVerifyMode } from './gen-bridge.ts'
 import { runVerifyBridge } from './verify-bridge.ts'
+import { ensureModelSchemaRefDatabase } from './model-schema-ref.ts'
 import { registerKnowledgeVerifyTools } from './knowledge-verify-tools.ts'
 import { registerModelingBridgeTools } from './modeling-tools.ts'
 import { registerAppAgentTools } from './app-agent-tools.ts'
@@ -966,8 +967,11 @@ export function apply(ctx: Context, config: Config): void {
       + 'generated legs; never an empty mount-only shell). Services with zero entities get contract '
       + 'service.json only (bridge codegen deferred until entities are declared). Existing namespace '
       + 'Cargo.toml is kept and updated idempotently by the bridge (members + workspace dependencies). '
-      + 'Requires configured ALIOTH_GEN_BRIDGE_BIN and ALIOTH_MODEL_SCHEMA_DATABASE_URL (reference DB '
-      + 'carrying physical isahl tables; ALIOTH_DATABASE_URL is registry-only). Refuses overwriting an '
+      + 'Requires configured ALIOTH_GEN_BRIDGE_BIN. Reference DB (carrying physical isahl tables for '
+      + 'information_schema introspection) resolves from modelSchemaDatabaseUrl / '
+      + 'ALIOTH_MODEL_SCHEMA_DATABASE_URL, or auto-provisions an isolated <db>_model_ref database on the '
+      + 'ALIOTH_DATABASE_URL server from model snapshot 001/002 DDL when unset (registry DB never mutated). '
+      + 'Refuses overwriting an '
       + 'existing service.json unless regenerate: true (which preserves handwritten lib.rs/Cargo.toml/'
       + 'handlers). Optional cargo verification follows cargoVerify policy inside an AliothMeta checkout. '
       + '后端与原型生成后，进入 workflow 验证步时用 alioth_verify_artifacts 与 alioth_e2e_verify 两个原子验证工具验收。',
@@ -1111,7 +1115,7 @@ export function apply(ctx: Context, config: Config): void {
       // Services needing bridge codegen require binary + reference DB + Framework preflight BEFORE writing.
       const needsBridge = servicePlans.some(p => p.keepExistingManifest || p.entitiesCount !== 0)
       const binaryPath = config.genBridgeBin ?? process.env.ALIOTH_GEN_BRIDGE_BIN ?? ''
-      const modelSchemaDatabaseUrl = config.modelSchemaDatabaseUrl ?? process.env.ALIOTH_MODEL_SCHEMA_DATABASE_URL ?? ''
+      let modelSchemaDatabaseUrl = config.modelSchemaDatabaseUrl ?? process.env.ALIOTH_MODEL_SCHEMA_DATABASE_URL ?? ''
       const cargoVerify: CargoVerifyMode = config.cargoVerify
         ?? (process.env.ALIOTH_CARGO_VERIFY as CargoVerifyMode | undefined)
         ?? 'if-available'
@@ -1120,7 +1124,27 @@ export function apply(ctx: Context, config: Config): void {
           throw new Error('alioth_sources_scaffold: ontology-gen-bridge binaryPath not configured — set tool-alioth config genBridgeBin or env ALIOTH_GEN_BRIDGE_BIN (no TS shell fallback)')
         }
         if (modelSchemaDatabaseUrl === '') {
-          throw new Error('alioth_sources_scaffold: modelSchemaDatabaseUrl not configured — set ALIOTH_MODEL_SCHEMA_DATABASE_URL to a read-only reference DB carrying physical isahl tables (ALIOTH_DATABASE_URL is registry-only)')
+          const envService = ctx.get('aliothEnv') as {
+            ready?: () => Promise<{ databaseUrl: string; modelDir: string }>;
+          } | undefined;
+          try {
+            if (envService?.ready === undefined) {
+              throw new Error('aliothEnv service unavailable (cannot resolve modelDir / databaseUrl for auto ref DB)');
+            }
+            const envInfo = await envService.ready();
+            const ref = await ensureModelSchemaRefDatabase({
+              adminDatabaseUrl: envInfo.databaseUrl || process.env.ALIOTH_DATABASE_URL || '',
+              modelDir: envInfo.modelDir,
+            });
+            modelSchemaDatabaseUrl = ref.databaseUrl;
+            ctx.logger.info(`alioth_sources_scaffold: using model schema reference DB (${ref.mode}, isahl tables=${ref.tableCount})`);
+          } catch (autoErr) {
+            throw new Error(
+              'alioth_sources_scaffold: modelSchemaDatabaseUrl not configured and auto-provisioning a local '
+              + `isahl reference DB failed (${autoErr instanceof Error ? autoErr.message : String(autoErr)}) — `
+              + 'set ALIOTH_MODEL_SCHEMA_DATABASE_URL to a read-only reference DB carrying physical isahl tables',
+            );
+          }
         }
         if (findFrameworkBackend(nsRoot) === null) {
           const envService = ctx.get('aliothEnv') as { provisionContentRoot?: (root: string) => string } | undefined

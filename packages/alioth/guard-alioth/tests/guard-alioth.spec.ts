@@ -458,3 +458,52 @@ describe('服务面', () => {
     expect(summary.cost).toEqual({ kind: 'estimated', totalCents: 0.036 })
   })
 })
+
+describe('task anchor after compaction (upstream TaskAnchor parity)', () => {
+  it('re-injects disk flow-plan goal + top-2 core_constraints once per successful compaction, not on failed compaction', async () => {
+    const sessionId = 'anchor-compact-session'
+    const appDir = path.join(preProcRoot, 'AnchorNs', 'Apps', 'anchor-app')
+    await mkdir(appDir, { recursive: true })
+    await writeFile(
+      path.join(appDir, 'flow-plan.json'),
+      JSON.stringify({
+        app_meta: { goal: '保持库存账务一致' },
+        core_constraints: ['同一 App 内多 Block 数据同源', '必须使用 ReferenceSelect', '第三条不应进核心锚'],
+      }),
+    )
+    // Observe a workflow call so scopeKey {namespace, app} resolves synchronously.
+    emit(sessionId, 'tool/call', {
+      callId: 'call-anchor-1',
+      name: 'alioth_workflow_step',
+      arguments: JSON.stringify({ namespace: 'AnchorNs', app: 'anchor-app' }),
+    }, 50_000)
+
+    emit(sessionId, 'compaction/end', { compactionId: 'cmp-failed', error: 'boom' }, 50_100)
+    expect(injectedTexts(await stepDecision(fakeAgent(sessionId), 91))).toEqual([])
+
+    emit(sessionId, 'compaction/end', { compactionId: 'cmp-1', turn: 91 }, 50_200)
+    const first = injectedTexts(await stepDecision(fakeAgent(sessionId), 91))
+    expect(first).toHaveLength(1)
+    expect(first[0]).toContain('[任务锚（压缩后常驻重注）]')
+    expect(first[0]).toContain('goal（原始任务目标）：\n保持库存账务一致')
+    expect(first[0]).toContain('同一 App 内多 Block 数据同源')
+    expect(first[0]).toContain('必须使用 ReferenceSelect')
+    expect(first[0]).not.toContain('第三条不应进核心锚')
+
+    // Same compaction id never re-injects; a later failed compaction does not re-inject either.
+    expect(injectedTexts(await stepDecision(fakeAgent(sessionId), 92))).toEqual([])
+    emit(sessionId, 'compaction/end', { compactionId: 'cmp-failed-2', error: 'aborted' }, 50_300)
+    expect(injectedTexts(await stepDecision(fakeAgent(sessionId), 93))).toEqual([])
+
+    // A subsequent successful compaction re-anchors from updated disk truth.
+    await writeFile(
+      path.join(appDir, 'flow-plan.json'),
+      JSON.stringify({ app_meta: { goal: '更新后的目标' }, core_constraints: ['新约束'] }),
+    )
+    emit(sessionId, 'compaction/end', { compactionId: 'cmp-2', turn: 94 }, 50_400)
+    const second = injectedTexts(await stepDecision(fakeAgent(sessionId), 94))
+    expect(second).toHaveLength(1)
+    expect(second[0]).toContain('更新后的目标')
+    expect(second[0]).toContain('新约束')
+  })
+})

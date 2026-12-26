@@ -159,19 +159,25 @@
 
 ### 仍然存在的诚实差距（不对齐冒充已对齐）
 
-- **刻意排除项**：`alioth_app_agent_tool` 与桥共同拒绝 `publish`/`rollback`/`refresh_manifest`/`exec_sql`/`ask_user`。替代面 =
-  `alioth_publish`（`confirmed:true`）/`alioth_version`（rollback 需 `confirmed:true`）/发布时落 `pipeline_manifest.json` 与
-  `alioth_verify(action='progress')` 只读投影/`alioth_schema_info` 注册表查询/harness `ask_user_question`。`refresh_manifest` 无独立
-  按需写 `pipeline_manifest.json` 的工具（只在 `alioth_publish` 前置全过时写）。
-- **容器内 Rust 手写 TDD 轨道**：`alioth-service.yaml` 1.3 的 `cargo test` / `cargo-check.sh` 门禁要求执行环境有 Rust toolchain；
-  runtime 镜像（`node:24.20-slim`）不装 cargo/rustc，故 `alioth-service` 轨道在容器内跑到 cargo 门禁会诚实失败。dsh 标准后端链是
-  `alioth_sources_scaffold`（预编译 `ontology-gen-bridge` 全腿生成）+ `alioth_generate_service_api`。
-- **前端依赖自愈差异**：上游门禁前会自动经 ns 仓 workspace 跑 `pnpm install`；dsh runner 只做预检、缺依赖即 fail-closed（部署侧须先完成
-  前端依赖安装），避免运行期改写租户 lockfile / 第二依赖 store。
-- **上下文压缩锚点**：dsh 用宿主 `compaction-basic` + `tool-result-pruner` 与 `tool-goal`/`todo`，未实现上游 `context_guard`/`task_anchor`
-  在压缩后按 `flow-plan.json` 确定性重注 `core_constraints` 锚点的专属逻辑。
-- **外部运行前置**：`alioth_sources_scaffold` 仍需 `ALIOTH_MODEL_SCHEMA_DATABASE_URL`（含物理 `isahl` 表的只读参考库 DSN，镜像容器本地
-  PG 只装 `isahl_meta` 注册表、不装 `isahl` 物理表，故未默认指向本地库）；`alioth_visual_verify` 与 `alioth-design-directions` 的
-  `capture-direction` 程序门仍需环境提供 `ego-browser`（缺失时前者 precheck 报 `unavailable` 不伪造 PASS，后者按程序门失败如实回灌）。
+- **刻意排除项（收缩为 4 项）**：`alioth_app_agent_tool` 与桥共同拒绝 `publish`/`rollback`/`exec_sql`/`ask_user`（替代面分别为
+  `alioth_publish`/`alioth_version` 带 `confirmed:true`、`alioth_schema_info` 注册表查询与 harness `ask_user_question`）。
+  `refresh_manifest` 已于第二轮放开（仅原子重写本地 `pipeline_manifest.json` 与 bundle，`deployment.mode=skipped`，不部署不推送且要求
+  `confirmed:true`），消除「清单陈旧 ↔ 发布前置」死锁；`ALIOTH_MODEL_SCHEMA_DATABASE_URL` 缺省时会自动派生独立参考库。
+- **第二轮已补齐的原残余项**：
+  - 容器 Rust 工具链：`Dockerfile` runtime 阶段从 `bridge-build` 拷贝 `rustup` + `cargo`（默认 toolchain = workspace channel `1.100.1`，含 rsproxy
+    源配置，所有工具链目录 `node` 可写），补装 `build-essential`/`pkg-config`/`libssl-dev`/`git` 与 `pnpm@12.8.1`；`docker-check.sh` 断言
+    `cargo`/`rustc`/`cc`/`pnpm`/`bun` 可执行。容器内可跑 `alioth-service.yaml` 的 `cargo test` 门禁（首次 crates 下载走 rsproxy）。
+  - 前端依赖自愈：runner `npx` 门禁在本地 `bin` 缺失时先按上游 `ensure_ns_frontend_workspace` 通道补齐——挂载 ns 仓跑 `sync`/`link --write`
+    并在 ns 仓根 `pnpm install --no-frozen-lockfile`，非挂载在 `contentRoot`（无根 `package.json` 时回退 frontend 目录）安装；安装失败或安装后
+    本地 bin 仍缺失一律 fail-closed，绝不交 `npx` 联网拉包。可用 `ALIOTH_FRONTEND_AUTO_INSTALL=0` 关闭自动安装。
+  - 压缩后确定性任务锚：`guard-alioth` 新增 `anchor.ts`，`session/event` 观察成功的 `compaction/end`（带 `error` 的不计），在随后的
+    `agent/pre-step` 向消息尾重注一次 `[任务锚（压缩后常驻重注）]`（正文按上游 `task_anchor.rs` 格式从磁盘 `flow-plan.json` 的 `app_meta.goal`
+    与前 2 条 `core_constraints` 现读派生，不进 LLM 摘要链）；同一 compactionId 幂等去重，`taskAnchorOnCompact` 默认 true。
+  - 物理 `isahl` 参考库自动供给：`model-schema-ref.ts` 在显式 `ALIOTH_MODEL_SCHEMA_DATABASE_URL` 缺省时，先用含 `isahl` 表的既有 DSN，
+    否则在同一 PG 实例派生独立库 `<db>_model_ref`（绝不污染注册表库），从已同步模型快照 `001_schema.sql` + `002_isahl_tables.sql`
+    装载物理 DDL（逐语句执行释放表锁；`002` 无 COPY stdin 流），失败清除缓存可重试并给出显式配置指引。
+- **外部运行前置（仍保留）**：`alioth_visual_verify` 与 `alioth-design-directions` 的 `capture-direction` 程序门依赖 `ego-browser`
+  （macOS 原生 AppKit 应用助手，`visual-verify.ts` 硬编码其 `nodejs` 租约协议，Linux 容器内无对应官方后端可分发）——缺失时前者 precheck 报
+  `unavailable` 不伪造 PASS，后者按程序门失败如实回灌。不要为此在 Linux 伪造截图或假浏览器桩。
 - **`check:dicts` 新鲜度（非本轮引入）**：字典数据文件本轮零改动。本机 `~/WorkSpace/Alioth`（1305 表口径不同）与公网
   `CosmicTools9/Alioth@main`（重新生成 physical-tables=1298 vs 字典 1305，且无 sidecar fk-index）均已推进到另一模型发布时点；字典再生成与发布属独立模型版本窗口流程，不在本对齐改动中混入模型迁移。

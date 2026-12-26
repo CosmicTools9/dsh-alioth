@@ -20041,6 +20041,9 @@ importers:
       '@deepseek-ai/schemastery':
         specifier: ^3.18.6-alpha.1
         version: link:../../../../deepseek-harness/vendor/schemastery
+      '@dsh-alioth/env-alioth':
+        specifier: workspace:*
+        version: link:../env-alioth
       '@dsh-alioth/gen-alioth':
         specifier: workspace:*
         version: link:../gen-alioth

@@ -41,6 +41,7 @@ import { AccountMeter, type MeteringSink } from './metering.ts'
 import { decideClosureNudge, type NudgeDecision } from './nudge.ts'
 import { GUARD_RULE_IDS, guardFeedback, type GuardRuleId } from './rules.ts'
 import { RunScopeResolver, WORKFLOW_SCOPE_TOOLS, type ActiveScope } from './scope.ts'
+import { readFlowPlanAnchor, TASK_ANCHOR_MESSAGE_PREFIX } from './anchor.ts'
 import {
   fullAccessVerdict,
   planWriteVerdict,
@@ -98,6 +99,8 @@ export interface Config {
   readonly readFence?: boolean
   /** 闭环证据追问开关；默认 true。 */
   readonly nudge?: boolean
+  /** 压缩完成后在下一步确定性重注磁盘任务锚（goal + core_constraints）；默认 true。 */
+  readonly taskAnchorOnCompact?: boolean
   /** 同一调用签名连续重复上限（死循环判定）；默认由 skill-alioth 给出。 */
   readonly maxRepeatCall?: number
   /** 同一错误签名重复上限（第 2 次裁剪重试，第 N 次转人工）。 */
@@ -120,6 +123,7 @@ export const Config: z<Config> = z.object({
   enforceToolSurface: z.boolean().default(true),
   readFence: z.boolean().default(true),
   nudge: z.boolean().default(true),
+  taskAnchorOnCompact: z.boolean().default(true),
   maxRepeatCall: z.number(),
   maxRepeatError: z.number(),
   maxStepsPerTurn: z.number(),
@@ -374,9 +378,20 @@ export function apply(ctx: Context, config: Config): void {
   }
 
   // ── 观察面：会话事件（唯一的观测入口） ──────────────────────────────────
+  const compactionBySession = new Map<string, string>()
+  const lastAnchoredCompactionId = new Map<string, string>()
   ctx.on('session/event', (session: Session, event) => {
     const sessionId = String(session.id)
     ledger.observe(sessionId, event)
+    if (String(event.type) === 'compaction/end') {
+      const raw: unknown = event.data
+      if (typeof raw === 'object' && raw !== null && 'compactionId' in raw) {
+        const hasError = 'error' in raw && raw.error !== undefined
+        if (!hasError && typeof raw.compactionId === 'string') {
+          compactionBySession.set(sessionId, raw.compactionId)
+        }
+      }
+    }
     if (event.type === 'tool/call') {
       resolver.observeCall(sessionId, event.data.name, parseArguments(event.data.arguments))
       if (event.data.callId !== undefined) callToolNames.set(String(event.data.callId), event.data.name)
@@ -576,24 +591,39 @@ export function apply(ctx: Context, config: Config): void {
       nudgeEnabled,
       ledger.turnRecord(sessionId, turn),
     )
-    if (!decision.nudge) {
-      return next()
-    }
     const admitted = await next()
     if (admitted.kind !== 'enter') {
       return admitted
     }
-    ledger.markNudged(sessionId, turn)
-    ctx.logger.warn(`guard-alioth: 注入闭环证据追问（turn ${turn}）`)
+    const messages = [...admitted.messages]
+    if (config.taskAnchorOnCompact !== false) {
+      const compactionId = compactionBySession.get(sessionId)
+      if (compactionId !== undefined && lastAnchoredCompactionId.get(sessionId) !== compactionId) {
+        const scopeKey = resolver.sessionScope(sessionId)
+        const body = scopeKey === null ? null : readFlowPlanAnchor(preProcRoot, scopeKey.namespace, scopeKey.app)
+        if (body !== null) {
+          messages.push(createUserMessage({
+            content: [{ type: 'text', text: `${TASK_ANCHOR_MESSAGE_PREFIX}\n${body}` }],
+            source: { kind: 'alioth-guard' },
+          }))
+          lastAnchoredCompactionId.set(sessionId, compactionId)
+          ctx.logger.info(`guard-alioth: 压缩后确定性重注任务锚（session ${sessionId}）`)
+        }
+      }
+    }
+    if (decision.nudge) {
+      ledger.markNudged(sessionId, turn)
+      ctx.logger.warn(`guard-alioth: 注入闭环证据追问（turn ${turn}）`)
+      messages.push(createUserMessage({
+        content: [{ type: 'text', text: decision.text }],
+        source: { kind: 'alioth-guard' },
+      }))
+    }
+    if (messages.length === admitted.messages.length) return admitted
     return {
+      ...admitted,
       kind: 'enter',
-      messages: [
-        ...admitted.messages,
-        createUserMessage({
-          content: [{ type: 'text', text: decision.text }],
-          source: { kind: 'alioth-guard' },
-        }),
-      ],
+      messages,
       ...admitted.startsRequestSeries === true ? { startsRequestSeries: true as const } : {},
     }
   })

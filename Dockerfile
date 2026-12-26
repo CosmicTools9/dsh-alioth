@@ -47,9 +47,11 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry,sharing=locked \
  && if ! /usr/local/cargo/bin/rustup toolchain list | grep -q "^${CHANNEL}"; then \
       /usr/local/cargo/bin/rustup toolchain install "${CHANNEL}" --profile minimal; \
     fi \
+ && /usr/local/cargo/bin/rustup default "${CHANNEL}" \
  && PATH="/tmp/bridge-bin:${PATH}" \
     CARGO_TARGET_DIR=/alioth-target \
     BUILD_DATABASE_URL="postgres://postgres@127.0.0.1:1/bridge_build_offline" \
+    CARGO_BUILD_JOBS=4 \
     /usr/local/cargo/bin/cargo +${CHANNEL} \
       --config 'source.crates-io.replace-with="rsproxy-sparse"' \
       --config 'source.rsproxy-sparse.registry="sparse+https://rsproxy.cn/index/"' \
@@ -144,15 +146,23 @@ RUN pnpm --filter '@dsh-alioth/env-alioth' deploy --legacy --prod /app/runtime-e
   && pnpm --filter '@dsh-alioth/tool-alioth-orchestrator' deploy --legacy --prod /app/runtime-orchestrator \
   && pnpm --filter '@dsh-alioth/bundle-alioth' deploy --legacy --prod /app/runtime-bundle
 
-# ── runtime stage: slim, no toolchain ──
+# ── runtime stage: slim + Rust toolchain (cargo test / cargo-check.sh gates) ──
 FROM node:24.20-slim AS runtime
 # bun — the declared prototype-gate runtime (distribution dependency).
-# bun pinned to the AliothMeta stack version (prototype gates must match).
-RUN npm install -g bun@1.4.2 --silent
+# bun pinned to the AliothMeta stack version (prototype gates must match); pnpm for frontend gate dependency self-heal.
+RUN npm install -g bun@1.4.2 pnpm@12.8.1 --silent
+# Rust toolchain + rustup settings (default = workspace channel) from bridge-build
+# (same bookworm glibc; no second download). cargo test / cargo-check.sh gates and
+# linking crates like ring need a C toolchain + git (cargo git checkouts).
+COPY --chown=node:node --from=bridge-build /usr/local/rustup /usr/local/rustup
+COPY --chown=node:node --from=bridge-build /usr/local/cargo /usr/local/cargo
+RUN printf '[source.crates-io]\nreplace-with = "rsproxy-sparse"\n[source.rsproxy-sparse]\nregistry = "sparse+https://rsproxy.cn/index/"\n' \
+      > /usr/local/cargo/config.toml \
+  && chown node:node /usr/local/cargo/config.toml
 # PostgreSQL 18.6 via PGDG — aligned with the AliothMeta stack (Homebrew 18.6)
 # and with the host deployments. This is THE database the container uses:
 # env-alioth takes it through ALIOTH_DATABASE_URL (set by docker-entry.sh).
-RUN apt-get update && apt-get install -y --no-install-recommends locales curl ca-certificates gnupg \
+RUN apt-get update && apt-get install -y --no-install-recommends locales curl ca-certificates gnupg build-essential pkg-config libssl-dev git \
   && sed -i 's/# en_US.UTF-8/en_US.UTF-8/' /etc/locale.gen && locale-gen en_US.UTF-8 \
   && curl -fsSL https://www.postgresql.org/media/keys/ACCC4CF8.asc | gpg --dearmor -o /usr/share/keyrings/pgdg.gpg \
   && echo "deb [signed-by=/usr/share/keyrings/pgdg.gpg] http://apt.postgresql.org/pub/repos/apt bookworm-pgdg main" > /etc/apt/sources.list.d/pgdg.list \
@@ -209,7 +219,9 @@ ENV DSH_WEB_PORT=3100 \
     APPAGENT_VERIFY_BRIDGE_BIN=/opt/alioth-bridge/app_agent_verify_bridge \
     ALIOTH_ONTOLOGY_MAPPING_BIN=/opt/alioth-tools/ontology-mapping \
     ALIOTH_GEN_BRIDGE_BIN=/opt/alioth-bridge/ontology-gen-bridge \
-    PATH="/usr/lib/postgresql/18/bin:${PATH}" \
+    RUSTUP_HOME=/usr/local/rustup \
+    CARGO_HOME=/usr/local/cargo \
+    PATH="/usr/local/cargo/bin:/usr/lib/postgresql/18/bin:${PATH}" \
     PGPASSWORD=alioth
 
 # Entry/check scripts (root-owned, world-readable, executable) and the data
