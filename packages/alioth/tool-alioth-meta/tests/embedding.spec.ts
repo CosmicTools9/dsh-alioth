@@ -140,28 +140,51 @@ describe('semantic embedding index', () => {
     expect(rebuilt.vectors.length).toBe(ENTRIES.length * rebuilt.meta.dimension)
     expect((await rebuilt.search('库存', 2)).length).toBe(2)
   })
+
+  it('rebuilds when embedder fingerprint (dtype/pool config) changes despite same model name and entries', async () => {
+    let embedCalls = 0
+    const countingWithFp = (fp: string): Embedder => ({
+      model: 'same-model-name',
+      fingerprint: fp,
+      embed: async texts => {
+        embedCalls += 1
+        return new FakeEmbedder().embed(texts)
+      },
+    })
+    await ensureSemanticIndex(dataRoot, ENTRIES, countingWithFp('dtype=q8'), undefined, false)
+    expect(embedCalls).toBe(1)
+    // Same model & entries, different dtype fingerprint: MUST NOT silently reuse q8 cache for fp32 queries.
+    await ensureSemanticIndex(dataRoot, ENTRIES, countingWithFp('dtype=fp32'), undefined, false)
+    expect(embedCalls).toBe(2)
+    // Matching fingerprint hits cache without re-embedding.
+    await ensureSemanticIndex(dataRoot, ENTRIES, countingWithFp('dtype=fp32'), undefined, false)
+    expect(embedCalls).toBe(2)
+  })
 })
 
 describe('TransformersEmbedder memory bounding', () => {
-  it('chunks large text sets into bounded batches with token-length truncation', async () => {
-    const calls: Array<{ size: number; maxLength: number; truncation: boolean }> = []
+  it('chunks large text sets into bounded batches and actually truncates long input strings', async () => {
+    const calls: Array<{ size: number; maxLen: number }> = []
     const model = `fake-chunk-model-${Date.now()}`
     const embedder = new TransformersEmbedder(model, 'https://example.invalid', {
       batchSize: 16,
-      maxLength: 64,
+      maxChars: 64,
       extractor: async (texts, opts) => {
-        calls.push({ size: texts.length, maxLength: opts.max_length, truncation: opts.truncation })
+        expect(opts).toEqual({ pooling: 'mean', normalize: false })
+        calls.push({ size: texts.length, maxLen: Math.max(...texts.map(t => t.length)) })
         const data = new Float32Array(texts.length * 4)
         for (let i = 0; i < texts.length; i++) data[i * 4] = (texts[i]?.length ?? 1) + 1
         return { data, dims: [texts.length, 4] }
       },
     })
     expect(embedder.model).toBe(model)
-    const texts = Array.from({ length: 1000 }, (_, i) => `term-${i}`)
+    // 1,000 entries each 200 chars long: without real truncation pipeline tokenizer would pad to model max (512).
+    const texts = Array.from({ length: 1000 }, (_, i) => `term-${i}-` + '长'.repeat(200))
     const vectors = await embedder.embed(texts)
     expect(vectors).toHaveLength(1000)
     expect(calls.length).toBe(Math.ceil(1000 / 16))
-    expect(calls.every(call => call.size <= 16 && call.maxLength === 64 && call.truncation)).toBe(true)
+    expect(calls.every(call => call.size <= 16 && call.maxLen <= 64)).toBe(true)
+    expect(embedder.fingerprint).toContain(`maxChars=64`)
     const norm = Math.sqrt(vectors[0]!.reduce((sum, v) => sum + v * v, 0))
     expect(norm).toBeCloseTo(1, 6)
     expect(await embedder.embed([])).toEqual([])

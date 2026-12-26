@@ -17,7 +17,7 @@ export function registerSemanticSearch(ctx: Context, loadEntries: (ctx: Context)
     name: 'alioth_schema_semantic_search',
     description:
       'Semantic search over the Alioth entity registry — covers synonyms and cross-language '
-      + 'terms that literal matching misses (e.g. "库存余额" or "inventory balance" hits 库存-账户金额). '
+      + 'terms that literal matching misses (e.g. "采购申请" hits 审批-采购申请, "inventory balance" hits 状态-库存). '
       + 'Embeds registry terms in bounded batches with a quantized multilingual model; first use downloads '
       + 'the model and builds an index under the data root (offline afterwards, model session reused). '
       + 'Use for near-miss concepts; for exact '

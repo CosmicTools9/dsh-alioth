@@ -241,10 +241,13 @@
   ② 默认 `cacheDir` 落在包目录 `node_modules/.../.cache`，镜像内属 root，而运行身份是 `node`(uid=1000)；
   ③ `ensureSemanticIndex` 先写 `meta.json` 再写向量文件，崩溃可留下「元数据有效但向量半写」坏缓存；`DSH_EMBEDDING_MODEL` 改变时缓存 `model` 标签硬编码默认值导致跨模型误命中。
 - 修复后行为：
-  - `TransformersEmbedder` 固定按 `batchSize`（默认 16，`DSH_EMBEDDING_BATCH_SIZE` 可调）切批 + `truncation: true, max_length: 128`（`DSH_EMBEDDING_MAX_LENGTH` 可调）执行 ONNX；
-    所有批在同一共享 session 上经 promise 链**串行**执行，并发调用也不会叠批；默认 `dtype: 'q8'`（量化模型 24MB vs fp32 95MB，若镜像/本地只有 `model.onnx` 自动回退一次 `fp32`；`DSH_EMBEDDING_DTYPE` 可覆盖）。
-  - ONNX session 按 `(model, endpoint, dtype, cacheDir)` 进程内复用；`cacheDir` 默认 `~/.cache/dsh-alioth-embeddings`（`DSH_EMBEDDING_CACHE_DIR` 可覆盖，`pipeline` 传 `cache_dir`）。
-  - 缓存 `model` 标签取 `embedder.model`；读缓存校验 `entries.length` 与 `vectors.bin` 字节数严格匹配；写入采用 `.tmp` + `rename` 且 `meta.json` 最后落盘；并发 miss 构建经 `inFlightBuilds` 去重共享同一 Promise；检索用有界 top-K 插入替代每次分配+排序 1.5 万个对象。
+  - `TransformersEmbedder` 固定按 `batchSize`（默认 16，`DSH_EMBEDDING_BATCH_SIZE` 可调）切批，并在入批前按 **`maxChars`（默认 128 字符，`DSH_EMBEDDING_MAX_CHARS` 可调）做真实字符截断**后执行 ONNX。
+    注意：transformers.js v4.2.0 的 `feature-extraction` pipeline `_call` 只解构 `{pooling, normalize, quantize, precision}`，内部 tokenizer 固定 `padding:true, truncation:true`（模型上限 512），**会静默忽略调用方传入的 `max_length`**——因此不能靠传 `max_length` 给 pipeline，必须在进 pipeline 前截断字符串。
+    所有批在同一共享 session 上经 promise 链**串行**执行，并发调用也不会叠批；默认 `dtype: 'q8'`（量化模型 24MB vs fp32 95MB，若镜像/本地只有 `model.onnx` 自动回退一次 `fp32`；`DSH_EMBEDDING_DTYPE` 可覆盖；q8 与 fp32 的 cls/mean 检索排序实测几乎一致，且 dtype 只影响精度不影响显存上限，显存由 batch 决定）。
+  - ONNX session 按 `(model, endpoint, dtype, cacheDir)` 进程内复用；`cacheDir` 默认 `~/.cache/dsh-alioth-embeddings`（`DSH_EMBEDDING_CACHE_DIR` 可覆盖），Dockerfile 显式设 `DSH_EMBEDDING_CACHE_DIR=/data/alioth/embedding-cache`（落在持久卷 `/data` 下、归 `node` 用户所有，容器重建不必重下模型）。
+  - **缓存配置指纹**：`meta.json` 新增 `fingerprint`（`<model>|dtype=<dtype>|maxChars=<n>|pool=mean`，来自 `embedder.fingerprint`），缓存命中同时校验 `model`、`entriesHash`、`fingerprint`——**旧的 fp32 缓存（无 `fingerprint` 字段）或不同 dtype/maxChars 的缓存不会被 q8 查询静默复用**，而是自动重建一次。
+  - 读缓存校验 `entries.length` 与 `vectors.bin` 字节数严格匹配；写入采用 `.tmp` + `rename` 且 `meta.json` 最后落盘；并发 miss 构建经 `inFlightBuilds` 去重共享同一 Promise；检索用有界 top-K 插入替代每次分配+排序 1.5 万个对象。
+  - **工具描述示例校准**：原描述写死的示例「"库存余额"/"inventory balance" hits `库存-账户金额`（`zc_id_inve-money`）」在活库 `isahl_meta.meta_collections` 中**并不存在该表**（仅单元测试假数据里有），实测命中也是其它表。已换成真实活库且实测 top-1 命中的示例：`"采购申请" hits 审批-采购申请`（`zc_id_appr-purchase`，实测 score 0.648）与 `"inventory balance" hits 状态-库存`（`zc_id_stus-inventory`，实测 score 0.574），模型面 golden 快照已同步。
 - 容器 A/B 实测（同一干净镜像 `dsh-alioth:align-e2e`，真实模型 `Xenova/bge-small-zh-v1.5` 实时下载，真实 `aliothstudio_dev` 的 **15,678 条词条**，空 `dataRoot` 从零建索引）：
   - 未修复基线（`--memory=2g --memory-swap=2g`）：**12.5s 即被内核 OOM SIGKILL（exit 137）**，`BUILD_OK` 从未输出。
   - 修复后 `--memory=2g`（默认 `node` uid=1000 用户、非 root）：**rc=0，85.9s 建完 15,678 条索引，`maxRSS=447MB`，cgroup `memory.peak=0.534GiB`（约 547MB），`memory.events` 的 `oom=0 oom_kill=0`**；二次打开缓存命中 `93ms` 返回，`maxRSS` 稳定。
@@ -257,7 +260,10 @@
   ② 守卫自己的拒绝结果（`tool/result` `isError=true` 且正文带 `[rule:repair-wall]` / `[rule:tool-outside-declared-surface]` 等规则码）又回流 `recordError`，守卫拒绝自我喂养错误预算形成永久死锁；
   ③ 错误签名仅按 `tool:ruleId` 聚合不看参数差异，不同修复尝试只要撞同一规则码 3 次即全局锁死。
 - 修复后语义（对齐上游 `retry_budget.rs` 的豁免表与「只阻断同构重试、汇报交还人工」本意）：
-  - **只精确拦截两类特定调用**（拒绝信封 `ruleId=repair-wall`，带 `repairClass=retryable`）：连续重复同一 `(tool, args)` 达到 `maxRepeatCall`（默认 3，ping-pong）；以及**完全相同 `(tool, args)` 已真实失败 ≥ max(2, maxRepeatError-1) 次**后的原样重发。改参数或换工具在**同一 turn 内立即放行**，不重建会话也不清空产物。
+  - **只精确拦截特定调用**（拒绝信封 `ruleId=repair-wall`，带 `repairClass=retryable`）：
+    ① 连续重复同一 `(tool, args)` 达到 `maxRepeatCall`（默认 3，ping-pong）；
+    ② **完全相同 `(tool, args)` 已真实失败 ≥ max(2, maxRepeatError-1) 次**后的原样重发；
+    ③ **工具级防抖动冷却**（防参数微调绕过）：某工具因同一错误签名失败达 `maxRepeatError`（默认 3）次后，该工具进入冷却——再发**全新参数**的同工具调用也被拒，杜绝靠微调参数死磕同一坏路径；但任何**非冷却工具**（`read`/`write`/`edit`/`grep`/`alioth_workflow_*` 等）一旦放行即视为已切换取证/修复面，**立即自动解除冷却**，冷却中的工具本身被拒不会解除冷却也不会自我喂预算。改参数或换工具在**同一 turn 内立即放行**，不重建会话也不清空产物。
   - **第 2 次 / 第 N 次同错误签名改为 `agent/pre-step` 一次性文本引导**：由 `RetryBudget.takeWallSignals()` 按阈值抽取并消费（同一阈值只触发一次，绝不每步重发）；第 2 次提示「禁止原样重发、读证据换方法」，第 3 次提示「停止同构重试、必要时向用户汇报根因并结束本轮等待人工（可用 `ask_user_question`）」。不再做任何未实际执行的「已裁剪上下文」虚假声明。
   - **结构化拒绝身份切断自反馈**：守卫拒绝统一返回 `ToolGuardDenial` 结构体 `{ reason, info: { name: 'GuardDenial', code: 'ALIOTH_GUARD_DENIAL', reason: ruleId } }`（宿主 `tools.guard` 官方契约，写入 `tool/result.error.code`）；`shouldCountToolFailure` 据此豁免守卫拒绝，同时按上游豁免 `ABORTED`/`ABORTED_BEFORE_DISPATCH` 中断、`meta.failure_kind === 'navigation_miss'`、只读工具 `ENOENT` 导航 miss、以及任何 `GUARD_RULE_IDS` 规则码信封。`callToolNames`/`callToolArgs` 有界（1024 条 FIFO），`RetryBudget` 内部签名统计表亦全部有界。
-- 回归证据：三包（guard/skill/tool-alioth-meta）新增 8 个针对性单测覆盖：不同参数同根因错误第 3 次仍放行 `read`/`write`/`workflow`、非连续原样重发第 2 次失败后精确拦截、连续 ping-pong 拦截后同 turn 换参数立即恢复、守卫拒绝码/`ABORTED`/`ENOENT` 豁免不计入预算、一次性 `takeWallSignals` 消费不重复、16 条切批 + `max_length` 截断、并发 `embed` 串行不叠批、并发缓存 miss 仅 embed 一次、损坏 `vectors.bin` 自动重建。
+- 回归证据：三包（guard/skill/tool-alioth-meta）共新增 10 个针对性单测覆盖：不同参数同根因错误第 3 次仍放行 `read`/`write`/`workflow`、非连续原样重发第 2 次失败后精确拦截、连续 ping-pong 拦截后同 turn 换参数立即恢复、工具级防抖动冷却拦截参数抖动并在其它工具放行后自动解除、守卫拒绝码/`ABORTED`/`ENOENT` 豁免不计入预算、一次性 `takeWallSignals` 消费不重复、16 条切批 + 真实字符截断（200 字长文本断言实际入批长度 ≤64）、并发 `embed` 串行不叠批、并发缓存 miss 仅 embed 一次、同模型不同 `fingerprint`（dtype 配置）缓存自动重建、损坏 `vectors.bin` 自动重建。

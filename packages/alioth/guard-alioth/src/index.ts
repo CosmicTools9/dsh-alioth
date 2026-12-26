@@ -17,6 +17,8 @@
  *    结构化 code 不再回喂错误计数；第 2 次 / 第 maxRepeatError 次同错误签名改为在
  *    `agent/pre-step` 注入一次性换方法/汇报阻塞提示。绝不因某工具反复失败而全局锁死
  *    read/write/workflow 等所有工具的下一步（原实现 trim-retry 即拒一切且文案谎称已裁剪）。
+ *    同一错误签名在同一工具上达 maxRepeatError 后，该工具进入「防抖动冷却」：参数微调不能绕过，
+ *    但任何其它非冷却工具（read/write/grep/alioth_workflow_* 等）一旦放行即自动解除冷却。
  * 3. `agent/pre-step`：闭环证据追问（上限 1 次/turn，与澄清提问/终态汇报互斥）与
  *    turn 预算超限后的下一步阻断（`reject`，原因带规则码前缀）。
  *
@@ -232,6 +234,9 @@ export function apply(ctx: Context, config: Config): void {
   const degradations: Degradation[] = []
   const degradedKeys = new Set<string>()
   const budgets = new Map<string, RetryBudget>()
+  /** 会话级工具防抖动冷却集合（某工具同错误签名达 maxRepeatError 后置位；任一非冷却工具放行即清空）。 */
+  const interlockedTools = new Map<string, Set<string>>()
+  const MAX_INTERLOCKED_TOOLS_PER_SESSION = 16
 
   const prices = loadPrices()
   const ledger = new SessionLedger({
@@ -440,13 +445,22 @@ export function apply(ctx: Context, config: Config): void {
           const text = errorTextOf(message.content)
           if (shouldCountToolFailure(tool, text, data.error?.code, data.meta)) {
             const args = callId !== undefined ? callToolArgs.get(callId) : undefined
-            budgetFor(sessionId).recordError(tool, text, args)
+            const count = budgetFor(sessionId).recordError(tool, text, args)
+            if (count >= (config.maxRepeatError ?? MAX_REPEAT_ERROR)) {
+              let locked = interlockedTools.get(sessionId)
+              if (locked === undefined) {
+                locked = new Set<string>()
+                interlockedTools.set(sessionId, locked)
+              }
+              if (locked.size < MAX_INTERLOCKED_TOOLS_PER_SESSION) locked.add(tool)
+            }
           }
         }
       }
     }
     if (event.type === 'turn/start') {
       budgets.delete(sessionId)
+      interlockedTools.delete(sessionId)
     }
     // turn 收口即落账（C2）：把台账增量按 日×模型 汇进账户账本。失败只留痕，
     // 不打断会话——落账是计量义务，不是执行前提。
@@ -482,8 +496,33 @@ export function apply(ctx: Context, config: Config): void {
       : `未完成项：${scope.namespace}/${scope.app} 的当前步骤 ${scope.stepId} 仍未通过`
   }
 
-  /** 同步裁决一次工具调用；返回拒绝对象（含结构化 code）或 undefined 放行。 */
+  /**
+   * 同步裁决入口（带工具级防抖动冷却）：
+   * 冷却中的工具本身被拒且拒绝结果不会解除冷却；任一非冷却工具被放行即证明模型已切换到取证/修复面，清空冷却。
+   */
   function adjudicate(exec: ToolExecution): ToolGuardDenial | undefined {
+    const sessionId = exec.agent === undefined ? null : String(exec.agent.id)
+    const locked = sessionId !== null ? interlockedTools.get(sessionId) : undefined
+    if (sessionId !== null && locked !== undefined && locked.has(exec.name)) {
+      ctx.logger.warn(`guard-alioth: 修复墙防抖动冷却拦截（${exec.name}）`)
+      const reason = guardFeedback({
+        ruleId: GUARD_RULE_IDS.repairWall,
+        repairClass: 'retryable',
+        message: `工具 ${exec.name} 因同一错误签名失败已达 ${String(config.maxRepeatError ?? MAX_REPEAT_ERROR)} 次，处于防抖动冷却中（参数微调不能绕过）`,
+        action: '本条冷却中工具调用被拒：请先用其它非冷却工具（read/grep/edit/write/alioth_workflow_step 等）取证或修改产物；任一非冷却工具放行后冷却立即解除',
+        evidence: wallTarget(sessionId),
+      })
+      return denyWithReason(reason, GUARD_RULE_IDS.repairWall)
+    }
+    const verdict = adjudicateInner(exec)
+    if (verdict === undefined && sessionId !== null && locked !== undefined && locked.size > 0) {
+      interlockedTools.delete(sessionId)
+    }
+    return verdict
+  }
+
+  /** 具体同步裁决（不含冷却门）；返回拒绝对象（含结构化 code）或 undefined 放行。 */
+  function adjudicateInner(exec: ToolExecution): ToolGuardDenial | undefined {
     rememberCall(String(exec.callId), exec.name, exec.arguments)
     // 共享在线空间：完全控制的单次升级在参数层直接拒绝，审批卡不会渲染。
     const escalation = fullAccessVerdict(exec.name, exec.arguments)

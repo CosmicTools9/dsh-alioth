@@ -420,6 +420,31 @@ describe('修复墙', () => {
     expect(secondStep.some(text => text.includes('[修复墙提示'))).toBe(false)
   })
 
+  it('同错误签名达上限后该工具进入防抖动冷却：参数微调不可绕过，其它工具放行即自动解除', async () => {
+    const agent = fakeAgent('interlock-session')
+    emit('interlock-session', 'turn/start', { turn: 1 }, Date.now())
+    const err = 'bun gate exit 1: TS2304 Cannot find name CoolTable'
+    for (let i = 0; i < 3; i += 1) {
+      await callTool('bash', { command: `run-check --variant ${i}` }, agent)
+      emit('interlock-session', 'tool/result', {
+        message: { toolCallId: `guard-${counter}`, isError: true, content: [{ type: 'text', text: err }] },
+      }, Date.now() + i)
+    }
+    // 全新参数（避开连续签名与精确 args 失败表）仍被冷却拦截。
+    for (const cmd of ['run-check --jitter-a', 'run-check --jitter-b']) {
+      const denied = denyMessage(await callTool('bash', { command: cmd }, agent))
+      expect(ruleIdFromError(denied)).toBe(guard.GUARD_RULE_IDS.repairWall)
+      expect(denied).toContain('防抖动冷却')
+    }
+    // 其它非冷却工具放行（read + workflow 元工具）且解除冷却。
+    expect((await callTool('read', { file_path: `${preProcRoot}/Alioth/Sources/fix.ts` }, agent)).isError).toBe(false)
+    const afterRead = await callTool('bash', { command: 'run-check --after-read' }, agent)
+    expect(denyMessage(afterRead)).toContain('fixture 失败') // 走到真实 bash 桩执行，不再是冷却拦截
+    expect(ruleIdFromError(denyMessage(afterRead))).not.toBe(guard.GUARD_RULE_IDS.repairWall)
+    // 恢复后单次正常调用 workflow 元工具同样畅通。
+    expect((await callTool('alioth_workflow_step', { namespace: 'Alioth', app: 'plan-app' }, agent)).isError).toBe(false)
+  })
+
   it('守卫自身策略拒绝、interrupted 中止与 ENOENT 导航 miss 均不喂错误预算', async () => {
     const agent = fakeAgent('exempt-session')
     emit('exempt-session', 'turn/start', { turn: 1 }, Date.now())

@@ -238,6 +238,7 @@ ENV DSH_WEB_PORT=3100 \
     DSH_OPEN=false \
     ALIOTH_DATA_ROOT=/data/alioth \
     ALIOTH_PRE_PROC_ROOT=/data/Pre-Proc \
+    DSH_EMBEDDING_CACHE_DIR=/data/alioth/embedding-cache \
     APPAGENT_VERIFY_BRIDGE_BIN=/opt/alioth-bridge/app_agent_verify_bridge \
     ALIOTH_ONTOLOGY_MAPPING_BIN=/opt/alioth-tools/ontology-mapping \
     ALIOTH_GEN_BRIDGE_BIN=/opt/alioth-bridge/ontology-gen-bridge \

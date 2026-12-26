@@ -30,6 +30,11 @@ export interface SemanticHit {
 export interface Embedder {
   /** Optional model identifier (used as semantic cache model tag when Embedder carries it). */
   readonly model?: string
+  /**
+   * 向量语义配置指纹（如模型+dtype+截断字符数）：纳入磁盘缓存命中键，避免不同量化/截断配置的向量混用。
+   * 未提供时回退为 `model`。
+   */
+  readonly fingerprint?: string
   /** Embed texts, returning L2-normalized vectors. */
   embed(texts: readonly string[]): Promise<readonly Float32Array[]>
 }
@@ -38,8 +43,13 @@ const DEFAULT_MODEL = 'Xenova/bge-small-zh-v1.5'
 const DEFAULT_ENDPOINT = 'https://hf-mirror.com'
 /** Per-ONNX-batch cap: one giant batch over ~15k registry terms allocates multi-GB attention tensors. */
 const DEFAULT_BATCH_SIZE = 16
-/** Registry terms are short; truncating bounds tokenizer padding so one long title cannot pad a whole batch. */
-const DEFAULT_MAX_LENGTH = 128
+/**
+ * 输入文本字符数硬截断（默认 128 字符）：transformers.js v4 的 `feature-extraction` pipeline 的 `_call`
+ * 只解构 `{pooling, normalize, quantize, precision}`，tokenizer 固定 `padding:true, truncation:true` 而**不接收 max_length**
+ * （见 `src/pipelines/feature-extraction.js:81-92`）。因此这里在传入 pipeline 前按字符数硬截断，
+ * 真正保证单条文本 token 序列有界（128 字符对注册表 `标题 字段名 表名` 几乎零信息损失）。
+ */
+const DEFAULT_MAX_CHARS = 128
 const DEFAULT_CACHE_DIR = path.join(homedir(), '.cache', 'dsh-alioth-embeddings')
 
 interface ExtractorOutput {
@@ -49,7 +59,7 @@ interface ExtractorOutput {
 
 type ExtractorFn = (
   texts: readonly string[],
-  options: { pooling: string; normalize: boolean; truncation: boolean; max_length: number },
+  options: { pooling: string; normalize: boolean },
 ) => Promise<ExtractorOutput>
 
 interface SharedSession {
@@ -60,7 +70,7 @@ interface SharedSession {
 
 interface TransformersEmbedderOptions {
   readonly batchSize?: number
-  readonly maxLength?: number
+  readonly maxChars?: number
   readonly dtype?: string
   readonly cacheDir?: string
   /** DI seam for tests: supply the feature-extraction function without downloading/loading ONNX. */
@@ -121,7 +131,7 @@ const sharedSessions = new Map<string, CachedSessionSlot>()
  * files, shipped with the release).
  *
  * 内存硬边界：
- * - 固定按 `batchSize`（默认 16）切批 + `truncation: true, max_length`（默认 128）做 ONNX 推理，
+ * - 固定按 `batchSize`（默认 16）切批 + 入批前按 `maxChars`（默认 128 字符）硬截断文本，再交 ONNX 推理，
  *   绝不把上万条注册表词条合成单个巨型 batch（原实现一次 `extract` 传入全部词条 + fp32，容器 RSS 峰值达 ~11.8GB 被 OOM kill）；
  * - 同一 ONNX session 的所有 `extract` 批经共享 promise 链串行执行，并发查询也不会叠出多个大 batch；
  * - ONNX session 按 `(model, endpoint, dtype, cacheDir)` 进程内复用，不在每次工具调用时重载模型；
@@ -131,8 +141,9 @@ const sharedSessions = new Map<string, CachedSessionSlot>()
 export class TransformersEmbedder implements Embedder {
   readonly model: string
   private readonly ready: Promise<SharedSession>
+  readonly fingerprint: string
   private readonly batchSize: number
-  private readonly maxLength: number
+  private readonly maxChars: number
 
   constructor(
     model: string = process.env.DSH_EMBEDDING_MODEL ?? DEFAULT_MODEL,
@@ -141,21 +152,22 @@ export class TransformersEmbedder implements Embedder {
   ) {
     this.model = model
     this.batchSize = options.batchSize ?? boundedEnvInt('DSH_EMBEDDING_BATCH_SIZE', DEFAULT_BATCH_SIZE, 1)
-    this.maxLength = options.maxLength ?? boundedEnvInt('DSH_EMBEDDING_MAX_LENGTH', DEFAULT_MAX_LENGTH, 8)
+    this.maxChars = options.maxChars ?? boundedEnvInt('DSH_EMBEDDING_MAX_CHARS', DEFAULT_MAX_CHARS, 8)
+    const dtypeSpec = options.dtype ?? process.env.DSH_EMBEDDING_DTYPE ?? 'q8'
+    this.fingerprint = `${model}|dtype=${dtypeSpec}|maxChars=${this.maxChars}|pool=mean`
     const cacheDir = options.cacheDir ?? process.env.DSH_EMBEDDING_CACHE_DIR ?? DEFAULT_CACHE_DIR
-    const dtype = options.dtype ?? process.env.DSH_EMBEDDING_DTYPE ?? 'q8'
     if (options.extractor !== undefined) {
       this.ready = Promise.resolve({ extract: options.extractor, tail: Promise.resolve() })
       return
     }
-    const key = `${model}\n${endpoint}\n${dtype}\n${cacheDir}`
+    const key = `${model}\n${endpoint}\n${dtypeSpec}\n${cacheDir}`
     const existing = sharedSessions.get(key)
     if (existing !== undefined) {
       this.ready = existing.ready
       return
     }
     const entry: CachedSessionSlot = {
-      ready: loadSharedSession(model, endpoint, dtype, cacheDir).catch(error => {
+      ready: loadSharedSession(model, endpoint, dtypeSpec, cacheDir).catch(error => {
         sharedSessions.delete(key)
         throw error
       }),
@@ -171,13 +183,10 @@ export class TransformersEmbedder implements Embedder {
     const run = session.tail.then(async () => {
       const vectors: Float32Array[] = []
       for (let start = 0; start < texts.length; start += this.batchSize) {
-        const batch = texts.slice(start, start + this.batchSize)
-        const output = await session.extract(batch, {
-          pooling: 'mean',
-          normalize: false,
-          truncation: true,
-          max_length: this.maxLength,
-        })
+        const batch = texts
+          .slice(start, start + this.batchSize)
+          .map(text => (text.length > this.maxChars ? text.slice(0, this.maxChars) : text))
+        const output = await session.extract(batch, { pooling: 'mean', normalize: false })
         const data = output.data
         const dims = output.dims
         const dimension = dims?.at(-1) ?? Math.floor(data.length / batch.length)
@@ -196,6 +205,8 @@ export class TransformersEmbedder implements Embedder {
 
 interface SemanticIndexMeta {
   readonly model: string
+  /** 向量配置指纹（dtype/maxChars/pool/model）；旧缓存无此字段视为失配并重建。 */
+  readonly fingerprint?: string
   readonly entriesHash: string
   readonly count: number
   readonly dimension: number
@@ -237,10 +248,11 @@ export async function ensureSemanticIndex(
   const entriesFile = path.join(dir, 'entries.json')
   const vectorsFile = path.join(dir, 'vectors.bin')
   const entriesHash = hashEntries(entries)
+  const fingerprint = embedder.fingerprint ?? model
   if (!force) {
     try {
       const meta = JSON.parse(await readFile(metaFile, 'utf8')) as SemanticIndexMeta
-      if (meta.entriesHash === entriesHash && meta.model === model) {
+      if (meta.entriesHash === entriesHash && meta.model === model && meta.fingerprint === fingerprint) {
         const cachedEntries = JSON.parse(await readFile(entriesFile, 'utf8')) as SemanticEntry[]
         const buffer = await readFile(vectorsFile)
         // Validate byte size before constructing Float32Array (partial write / mismatched dim would throw RangeError).
@@ -268,7 +280,7 @@ export async function ensureSemanticIndex(
     vectors.forEach((vector, index) => {
       flat.set(vector, index * dimension)
     })
-    const meta: SemanticIndexMeta = { model, entriesHash, count: entries.length, dimension }
+    const meta: SemanticIndexMeta = { model, fingerprint, entriesHash, count: entries.length, dimension }
     const tmpSuffix = `.${process.pid}.${Date.now()}.tmp`
     // Write payloads first and meta LAST via atomic rename so meta.json never blesses a partial cache.
     await writeFile(`${vectorsFile}${tmpSuffix}`, Buffer.from(flat.buffer, flat.byteOffset, flat.byteLength))
@@ -281,7 +293,7 @@ export async function ensureSemanticIndex(
   }
 
   if (force) return build()
-  const key = `${dir}\n${model}\n${entriesHash}`
+  const key = `${dir}\n${model}\n${fingerprint}\n${entriesHash}`
   const existing = inFlightBuilds.get(key)
   if (existing !== undefined) return existing
   const promise = build().finally(() => {
