@@ -201,3 +201,35 @@
   - `ensureModelSchemaRefDatabase` 自动派生独立库 `postgres_model_ref`，装载 `1300` 张物理 `isahl` 表，原 `postgres` 库 `isahl` 表保持 `0`（未污染）；
   - 镜像内 `ontology-gen-bridge --strict-tables` 直连该参考库 `information_schema`：按物理列补全 8 个字段映射、生成 45 个文件（`Generated 44 files` 正文 + 报告 JSON 一致）；
   - Linux 桥二进制 `pipeline_catalog` 返回 28 工具，含 `refresh_manifest`，不含 `publish`/`exec_sql`（`ALL_CONTAINER_SMOKE_CHECKS_PASSED`）。
+
+### 容器内真实 headless LLM 端到端应用生成实测（2026-12-26，`dsh-alioth:align-e2e`）
+
+在干净镜像上通过官方 `dsh --profile headless --patch bundle-alioth/cordis.patch.yml`（接真实 `DEEPSEEK_API_KEY` 与官方默认模型 `deepseek-flash`，
+桥 DB 工具通过只读账号 `alioth_readonly` 直连宿主机真实模型库 `aliothstudio_dev`，`cargoVerify=off` 仅关闭生成后全 Rust workspace 编译）跑通端到端：
+
+- 运行条件（全部由镜像自身提供，零手工二进制/profile 链接挂载）：`--check` 自检 3.75s rc=0；所有 19 个 Alioth 业务插件挂载成功（仅两个
+  与本链无关的非致命告警 entry 未激活：`typert-loader` 因 `/deepseek-harness` 包路径缺 `zod` 链接、`credentials-readonly` 子路径未在包 `exports` 声明）。
+- 实测链路（全新 namespace `E2eCleanNs` / App `sensorhub`，headless 进程退出码 `0`，末条文本含 `CLEAN_E2E_PASS`）：
+  1. `alioth_workflow_info` 列出 8 个可驱动 adapter；`load_skill`（本地完整性知识包，`name=alioth-ontology-mapping`）`ok=true status=document`。
+  2. 模型写三方向 HTML 草稿与 `direction-candidates.json` → `alioth_app_agent_tool(tool=decide_design_direction, interactionMode=unattended)` `ok=true`
+     选中 `direction-b`（总分 89，`decided_by: auto_policy`），`direction-approved.md` 与 `AppAgentTraces/*.jsonl` 审批记录（`type=approval, decision=approved`）落盘。
+  3. `alioth-app.yaml` 步骤 1.1 → 1.2（模型写 `llm-tsx/app.tsx`）→ 1.3（程序门禁 `prototype-tool.js build`、`check-nav-hrefs`、`check-prototype-types`、
+     `check-prototype-render` 全过——render 门禁因无 ego-browser 按其契约 SKIP exit 0）依次 `Completed` 直至 `workflow finished`，`alioth_workflow_step` 复验 `Workflow finished`；
+     `a-v1.html`（118,229 字节，含 `design-target: {"host":"gateway",...}`）与 `a-v1.bundle.js` 真实产出。
+  4. `alioth_sources_scaffold` 对真叶表 `isahl.zc_id_devi-sensor` 返回 `Scaffolded ... 1 service(s), 47 files`：Rust crate（model/repo/handler/openapi）+ 前端 TS/Zod/表单表格文件全部落盘，
+     Rust model 含从 `information_schema` 实时补全的物理列（`notice`/`t_color_`/`fk_user` 等）。
+  5. `lookup_model_registry` 经桥 `--database-url` 查真实库 `ok=true`；`clean.jsonl` 共 142 行全为合法 JSON（`non-JSON lines=0`），证明工具内 `console.log` 污染已消除。
+- 实测发现并修复/记录的容器级真实缺陷：
+  - 已修复（提交 `4f1354e` 与本轮 Dockerfile 源镜像调整）：Linux `system.node`/`landlock-run` 原生二进制缺失导致任何回合 flock 崩溃；全新 profile 未跑
+    `link-dsh-profiles.sh` 导致 19 个插件 import 失败；`SYNC_SET` 漏 `labels.catalog.json` 导致 `prototype-tool.js` 启动即 ENOENT；生产镜像根 `.bin` 无 `esbuild`；
+    工具内 `console.log` 污染 `--json` stdout。同时 `bridge-build` 的 crates 源由故障期返回 504 的 rsproxy 改为交大稀疏源（`sparse+https://mirrors.sjtug.sjtu.edu.cn/crates.io-index/`），
+    两阶段 `apt` 的 `deb.debian.org` 改阿里云镜像（包仍由官方 PGDG key 验签），规避实测中的端口 80 连接超时。
+  - 诚实保留的外部/模型契约事实（不伪造通过）：
+    * 方向证据 PNG 与 `layout-*.json` 由脚本/agent 内联生成的**合成测试夹具**（明确写 `synthetic_fixture: true`），非真实浏览器截图；本链不声称视觉验收通过。
+    * 首轮与次轮预置输入为 `app.json`（声明模块）与单个 `module.tsx`（设备列表组件）作为 App 组装输入；App 壳 `app.tsx`、构建产物、方向批准、后端代码均为模型/工具现生成。
+    * `alioth_sources_scaffold` 要求目标实体表为**无子表叶表**：对 `isahl.zc_id_device`（8 个继承子表）报 `ParentTableEntity` 属上游本体硬门禁，换真叶表即成功。
+    * `prototype-tool.js` `preCheckApp` 用字符串包含判定：`embedded={true}` 与 `navGroups=` 必须字面存在，JSX 简写 `<ModuleLayout embedded />` 会被拒。
+    * **`alioth_schema_semantic_search` 容器 OOM 风险（未修，需后续专项）**：首轮调用该工具导致 Node RSS 峰值达 ~11.78GB（cgroup `memory.peak=11783446528`、
+      `memory.events oom_kill=1`），进程被内核 SIGKILL（headless exit 137）。容器内做应用生成应避免调用该工具或另行治理其内存上界。
+    * 守卫 `repair-wall` 对同工具重复错误签名会升级并拒绝后续调用（含 `wait_agent`/部分元工具）；`bash` 在非白名单步骤或 Landlock 沙箱外路径访问会被守卫拦截——
+      干净会话+明确参数下全流程 2 分钟内一次跑通，而陷入 `repair-wall` 后模型难以自行脱困，后续可评估对只读元工具豁免的收敛策略。

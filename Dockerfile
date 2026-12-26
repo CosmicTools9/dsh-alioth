@@ -48,13 +48,15 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry,sharing=locked \
       /usr/local/cargo/bin/rustup toolchain install "${CHANNEL}" --profile minimal; \
     fi \
  && /usr/local/cargo/bin/rustup default "${CHANNEL}" \
+ && printf 'precedence ::ffff:0:0/96 100\n' >> /etc/gai.conf \
  && PATH="/tmp/bridge-bin:${PATH}" \
     CARGO_TARGET_DIR=/alioth-target \
+    CARGO_NET_RETRY=10 \
     BUILD_DATABASE_URL="postgres://postgres@127.0.0.1:1/bridge_build_offline" \
     CARGO_BUILD_JOBS=4 \
     /usr/local/cargo/bin/cargo +${CHANNEL} \
-      --config 'source.crates-io.replace-with="rsproxy-sparse"' \
-      --config 'source.rsproxy-sparse.registry="sparse+https://rsproxy.cn/index/"' \
+      --config 'source.crates-io.replace-with="sjtu-sparse"' \
+      --config 'source.sjtu-sparse.registry="sparse+https://mirrors.sjtug.sjtu.edu.cn/crates.io-index/"' \
       build --release --locked -p app-agent --bin app_agent_verify_bridge \
       -p ontology-mapping --bin ontology-mapping -p ontology-gen-bridge --bin ontology-gen-bridge \
  && cp /alioth-target/release/app_agent_verify_bridge /usr/local/bin/app_agent_verify_bridge \
@@ -91,7 +93,8 @@ RUN printf 'precedence ::ffff:0:0/96 100\n' >> /etc/gai.conf
 # unbuilt Linux image fails every session turn on flock system.node and lacks the
 # workspace-write Landlock sandbox launcher. Compiled into /deepseek-harness below,
 # which the runtime stage copies wholesale.
-RUN apt-get update && apt-get install -y --no-install-recommends musl-tools \
+RUN sed -i 's|deb.debian.org|mirrors.aliyun.com|g' /etc/apt/sources.list.d/debian.sources \
+ && apt-get update && apt-get install -y --no-install-recommends musl-tools \
  && rm -rf /var/lib/apt/lists/* \
  && node native/system/scripts/build.ts --host-addon-only \
  && mkdir -p native/system/packages/linux-arm64/bin \
@@ -173,13 +176,15 @@ RUN npm install -g bun@1.4.2 pnpm@12.8.1 --silent
 # linking crates like ring need a C toolchain + git (cargo git checkouts).
 COPY --chown=node:node --from=bridge-build /usr/local/rustup /usr/local/rustup
 COPY --chown=node:node --from=bridge-build /usr/local/cargo /usr/local/cargo
-RUN printf '[source.crates-io]\nreplace-with = "rsproxy-sparse"\n[source.rsproxy-sparse]\nregistry = "sparse+https://rsproxy.cn/index/"\n' \
+# rsproxy.cn 实测返回 504；SJTU 稀疏索引 + CDN 包实测 ~1s 返回 200。IPv4 优先防 crates 静态域 IPv6 超时。
+RUN printf '[source.crates-io]\nreplace-with = "sjtu-sparse"\n[source.sjtu-sparse]\nregistry = "sparse+https://mirrors.sjtug.sjtu.edu.cn/crates.io-index/"\n' \
       > /usr/local/cargo/config.toml \
   && chown node:node /usr/local/cargo/config.toml
 # PostgreSQL 18.6 via PGDG — aligned with the AliothMeta stack (Homebrew 18.6)
 # and with the host deployments. This is THE database the container uses:
 # env-alioth takes it through ALIOTH_DATABASE_URL (set by docker-entry.sh).
-RUN apt-get update && apt-get install -y --no-install-recommends locales curl ca-certificates gnupg build-essential pkg-config libssl-dev git \
+RUN sed -i 's|deb.debian.org|mirrors.aliyun.com|g' /etc/apt/sources.list.d/debian.sources \
+  && apt-get update && apt-get install -y --no-install-recommends locales curl ca-certificates gnupg build-essential pkg-config libssl-dev git \
   && sed -i 's/# en_US.UTF-8/en_US.UTF-8/' /etc/locale.gen && locale-gen en_US.UTF-8 \
   && curl -fsSL https://www.postgresql.org/media/keys/ACCC4CF8.asc | gpg --dearmor -o /usr/share/keyrings/pgdg.gpg \
   && echo "deb [signed-by=/usr/share/keyrings/pgdg.gpg] https://mirrors.aliyun.com/postgresql/repos/apt bookworm-pgdg main" > /etc/apt/sources.list.d/pgdg.list \
