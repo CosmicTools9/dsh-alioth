@@ -182,3 +182,22 @@
   `unavailable` 不伪造 PASS，后者按程序门失败如实回灌。不要为此在 Linux 伪造截图或假浏览器桩。
 - **`check:dicts` 新鲜度（非本轮引入）**：字典数据文件本轮零改动。本机 `~/WorkSpace/Alioth`（1305 表口径不同）与公网
   `CosmicTools9/Alioth@main`（重新生成 physical-tables=1298 vs 字典 1305，且无 sidecar fk-index）均已推进到另一模型发布时点；字典再生成与发布属独立模型版本窗口流程，不在本对齐改动中混入模型迁移。
+
+### 第二轮镜像实测记录（2026-12-26，真实 `docker build` + 容器运行，非 stub）
+
+- 构建入口：`node scripts/docker-build.mjs --tag dsh-alioth:align-r2 --meta-root /Users/william.d.zk/WorkSpace/AliothMeta`。
+- 最终干净镜像：`dsh-alioth:align-r2`，ID `877c872368f0`，大小 `9.63GB`，console 构建记录 `commit=f22e9ad`（构建上下文含当轮全部提交）。
+- 构建期踩坑与修复（均已提交）：
+  1. BuildKit 内访问 `cdn.sheetjs.com` 因 IPv6 路由挂起 → build 阶段 `/etc/gai.conf` 加 `precedence ::ffff:0:0/96 100`（实测 IPv4 1.6s 下载 2.4MB）。
+  2. harness `tsc -b tsconfig.host.json` 在 6GB V8 阈值 OOM → `--max-old-space-size` 提至 `8192`（与上游 harness `package.json` 自身声明一致）。
+  3. 官方 PGDG apt（Fastly `151.101.91.52`）HTTP:80/HTTPS:443 在 BuildKit 内反复超时 → `pgdg.list` 改用阿里云 PGDG 镜像
+     （同路径包字节一致，仍由官方 PGDG GPG key 经 `signed-by` 验签），runtime apt 层 95.2s 完成并缓存。
+  4. 首轮装载 `002_isahl_tables.sql` 报缺 `isahl.gin_trgm_ops` → `model-schema-ref.ts` 预建 `isahl.pg_trgm` 并改单隐式事务原子装载
+     （删除手写 SQL 分号切分器）。
+- `docker run --rm dsh-alioth:align-r2 --check` → rc=0（组合挂载 SMOKE PASS、console dist 20 文件、三个预编译二进制在位可执行、
+  `cargo/rustc/cc/pnpm/bun` 工具链断言、licenses、doctor `status green`；`semantic-index` 为既有可重建 waiver）。
+- 容器内深度冒烟（**不挂载任何 TS 源码**，直接跑镜像自带 `/app` 代码，仅用 `-v` 挂载模型快照 SQL 与测试驱动脚本）全部通过：
+  - `cargo test`（以非 root `node` uid=1000 编译 + 链接 + 执行）：`1 passed`；
+  - `ensureModelSchemaRefDatabase` 自动派生独立库 `postgres_model_ref`，装载 `1300` 张物理 `isahl` 表，原 `postgres` 库 `isahl` 表保持 `0`（未污染）；
+  - 镜像内 `ontology-gen-bridge --strict-tables` 直连该参考库 `information_schema`：按物理列补全 8 个字段映射、生成 45 个文件（`Generated 44 files` 正文 + 报告 JSON 一致）；
+  - Linux 桥二进制 `pipeline_catalog` 返回 28 工具，含 `refresh_manifest`，不含 `publish`/`exec_sql`（`ALL_CONTAINER_SMOKE_CHECKS_PASSED`）。
