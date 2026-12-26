@@ -48,6 +48,7 @@ import { GUARD_RULE_IDS, guardFeedback, type GuardRuleId } from './rules.ts'
 import { RunScopeResolver, WORKFLOW_SCOPE_TOOLS, type ActiveScope } from './scope.ts'
 import { readFlowPlanAnchor, TASK_ANCHOR_MESSAGE_PREFIX } from './anchor.ts'
 import {
+  debugTraceVerdict,
   fullAccessVerdict,
   planWriteVerdict,
   readPathsOf,
@@ -531,6 +532,20 @@ export function apply(ctx: Context, config: Config): void {
       return denyWithReason(escalation.reason, ruleIdFromError(escalation.reason) ?? GUARD_RULE_IDS.fullAccessEscalation)
     }
     const sessionId = exec.agent === undefined ? null : String(exec.agent.id)
+    // alioth_debug_trace 参数围栏：先于会话范围/工具面分支执行，任何模式下都禁止 metaRoot 重定向、
+    // namespace 路径穿越、跨命名空间调试与 plan 阶段脚本执行。
+    if (exec.name === 'alioth_debug_trace') {
+      const scopeNow = sessionId !== null ? resolver.cachedScope(sessionId) : null
+      const dtVerdict = debugTraceVerdict(exec.arguments, {
+        preProcRoot,
+        sessionNamespace: scopeNow?.namespace ?? (sessionId !== null ? sessionNamespace.get(sessionId) : undefined),
+        phase: scopeNow?.phase,
+      })
+      if (!dtVerdict.ok) {
+        ctx.logger.warn(`guard-alioth: 拒绝 ${exec.name}（调试参数写面/工作区边界）`)
+        return denyWithReason(dtVerdict.reason, ruleIdFromError(dtVerdict.reason) ?? GUARD_RULE_IDS.writeSandbox)
+      }
+    }
     if (sessionId === null) {
       noteDegradation(
         null,
@@ -753,6 +768,7 @@ export { decideClosureNudge, CLOSURE_NUDGE_TEXT, type NudgeDecision, type NudgeV
 export { GUARD_RULE_IDS, guardDenyReason, guardFeedback, type GuardRuleId } from './rules.ts'
 export { RunScopeResolver, WORKFLOW_SCOPE_TOOLS, type ActiveScope, type ScopeKey } from './scope.ts'
 export {
+  debugTraceVerdict,
   declaredToolSurface,
   fullAccessVerdict,
   pathOrigin,
@@ -763,10 +779,12 @@ export {
   toolSurfaceVerdict,
   writePathOf,
   META_TOOL_PREFIX,
+  NON_EXEMPT_META_TOOLS,
   SANDBOX_WRITE_BLACKLIST,
   SANDBOX_ZONES,
   WRITE_TOOL_PATH_ARG,
   type Adjudication,
+  type DebugTraceVerdictContext,
   type PathOrigin,
 } from './surface.ts'
 export {

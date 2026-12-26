@@ -430,7 +430,7 @@ describe("registerAppAgentTools", () => {
     expect(steps[0]!.tool).toBe("debug_start");
     expect(steps[0]!.params?.runtime).toBe("node");
     expect(String(steps[0]!.params?.script)).toMatch(
-      /^Pre-Proc\/\.debug\/.+\.mjs$/,
+      /^Pre-Proc\/Default\/\.debug\/.+\.mjs$/,
     );
     expect(steps[steps.length - 1]!.tool).toBe("debug_stop");
     expect(steps.map((s) => s.tool)).toEqual([
@@ -484,6 +484,59 @@ describe("registerAppAgentTools", () => {
     expect(badStep.ok).toBe(false);
     expect(badStep.status).toBe("bad_request");
     expect(existsSync(stub.captureFile)).toBe(false);
+  });
+
+  it("scopes debug scripts under namespace, rejects namespace traversal and out-of-root metaRoot without touching bridge", async () => {
+    for (const key of ENV_KEYS) delete process.env[key];
+    const workspaceRoot = tmp();
+    const outsideRoot = tmp();
+    const stub = makeStub(workspaceRoot, {
+      tool: "debug_session",
+      success: true,
+      data: { steps: [{ tool: "debug_start", success: true, data: {} }], cleaned_up: true },
+      error: null,
+    });
+    const { ctx, tools } = captureTools();
+    registerAppAgentTools(ctx, {
+      verifyBridgeBin: stub.bin,
+      verifyMetaRoot: workspaceRoot,
+      workspaceRoot,
+    });
+
+    const nsOut = await tools.get("alioth_debug_trace")!.execute({
+      code: "console.log(1)",
+      steps: [],
+      namespace: "../../Outside",
+      metaRoot: workspaceRoot,
+    });
+    expect(nsOut.ok).toBe(false);
+    expect(nsOut.status).toBe("bad_request");
+    expect(existsSync(path.join(workspaceRoot, "Pre-Proc", "Outside"))).toBe(false);
+
+    const metaOut = await tools.get("alioth_debug_trace")!.execute({
+      code: "console.log(1)",
+      steps: [],
+      metaRoot: outsideRoot,
+    });
+    expect(metaOut.ok).toBe(false);
+    expect(metaOut.status).toBe("bad_request");
+    expect(metaOut.summary).toContain("metaRoot");
+    expect(existsSync(stub.captureFile)).toBe(false);
+    expect(existsSync(path.join(outsideRoot, "Pre-Proc", ".debug"))).toBe(false);
+
+    const okCustom = await tools.get("alioth_debug_trace")!.execute({
+      code: "console.log(1)",
+      steps: [],
+      namespace: "CustomNs",
+      metaRoot: workspaceRoot,
+    });
+    expect(okCustom.ok).toBe(true);
+    const captured = stub.read();
+    expect(String(captured.steps?.[0]?.params?.script)).toMatch(
+      /^Pre-Proc\/CustomNs\/\.debug\/.+\.mjs$/,
+    );
+    expect(captured.argv).toContain("CustomNs");
+    expect(captured.argv).toContain("--namespace");
   });
 });
 

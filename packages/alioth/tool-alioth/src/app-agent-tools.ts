@@ -612,7 +612,7 @@ export function registerAppAgentTools(
     defineTool({
       name: "alioth_debug_trace",
       description:
-        "桥接 Meta 真实 CDP 调试工具序列（debug_session）。把 code 写成临时脚本 Pre-Proc/.debug/<id>.mjs，自动前置 debug_start（script/runtime=node）并保证末尾 debug_stop；steps 仅允许 debug_breakpoint/debug_resume/debug_stack/debug_eval/debug_stop。结束时清理脚本与调试进程，ok=true 要求全部步骤成功且 cleaned_up=true。",
+        "桥接 Meta 真实 CDP 调试工具序列（debug_session，仅在步骤声明 debug_* 时由守卫放行）。code 会以完整 Node 权限在 Pre-Proc/<namespace>/.debug/<id>.mjs 落盘并执行（非沙箱代码执行，不可用来绕过 write/edit 面），自动前置 debug_start（script/runtime=node）并保证末尾 debug_stop；steps 仅允许 debug_breakpoint/debug_resume/debug_stack/debug_eval/debug_stop。metaRoot 仅限部署工作区根。结束时清理脚本与调试进程，ok=true 要求全部步骤成功且 cleaned_up=true。",
       parameters: {
         code: {
           type: "string",
@@ -665,6 +665,36 @@ export function registerAppAgentTools(
         ],
       },
       async execute(args) {
+        const ns = typeof args.namespace === "string" && args.namespace.trim() !== ""
+          ? args.namespace.trim()
+          : "Default";
+        if (!/^[A-Z][a-zA-Z0-9-]*$/.test(ns)) {
+          return {
+            ok: false,
+            success: false,
+            tool: "debug_session",
+            status: "bad_request",
+            degraded: false,
+            summary: `非法 namespace（须匹配 ^[A-Z][a-zA-Z0-9-]*$，禁止路径分隔符/穿越）：${ns}`,
+            raw: {},
+          };
+        }
+        if (
+          options.workspaceRoot !== undefined &&
+          typeof args.metaRoot === "string" &&
+          args.metaRoot.trim() !== "" &&
+          path.resolve(args.metaRoot) !== path.resolve(options.workspaceRoot)
+        ) {
+          return {
+            ok: false,
+            success: false,
+            tool: "debug_session",
+            status: "bad_request",
+            degraded: false,
+            summary: `metaRoot 仅限部署工作区根 ${path.resolve(options.workspaceRoot)}，拒绝重定向到：${args.metaRoot}`,
+            raw: {},
+          };
+        }
         const workspace = resolveBridgeWorkspace(
           args.metaRoot,
           options.workspaceRoot,
@@ -687,7 +717,7 @@ export function registerAppAgentTools(
           }
         }
         const id = `${Date.now().toString(36)}-${randomUUID().slice(0, 8)}`;
-        const scriptRel = `Pre-Proc/.debug/${id}.mjs`;
+        const scriptRel = `Pre-Proc/${ns}/.debug/${id}.mjs`;
         const scriptAbs = path.join(workspace, scriptRel);
         try {
           mkdirSync(path.dirname(scriptAbs), { recursive: true });
@@ -730,7 +760,7 @@ export function registerAppAgentTools(
               async (stepsFile) => {
                 const v = await invoke(
                   "debug_session",
-                  { ...args, metaRoot: args.metaRoot },
+                  { ...args, namespace: ns, metaRoot: workspace },
                   { stepsFile },
                 );
                 const rawSteps = Array.isArray(v.data.steps)

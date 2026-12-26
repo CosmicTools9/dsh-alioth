@@ -17,7 +17,7 @@ import { Context, Service } from '@deepseek-ai/cordis'
 import z from '@deepseek-ai/schemastery'
 import { bootstrapDatabase, type BootstrapResult } from './bootstrap.ts'
 import { runDoctor, type DoctorReport } from './doctor.ts'
-import { parseModelSource, resolveModelSnapshot, type ModelSnapshot } from './model-source.ts'
+import { parseModelSource, requireModelSource, resolveModelSnapshot, type ModelSnapshot } from './model-source.ts'
 import { provisionPrototypeRoot } from './prototype-root.ts'
 import type { QueryResult, QueryResultRow } from 'pg'
 import { acquirePostgres, type PgHandle } from './pg.ts'
@@ -37,7 +37,7 @@ export interface Config {
    * source directory (release content plus `skill-adapters/`). Required: the package no longer
    * ships a frozen snapshot, so there is nothing to fall back to.
    */
-  readonly modelSource: string
+  readonly modelSource?: string
   /** State root for model snapshots. Default: XDG data home + `/dsh-alioth`. */
   readonly dataRoot?: string
 }
@@ -96,7 +96,7 @@ export class AliothEnv extends Service {
    * panel must never bootstrap the registry.
    */
   async modelInfo(): Promise<{ readonly version: string; readonly sourceRef: string; readonly dir: string }> {
-    this.model ??= resolveModelSnapshot(parseModelSource(this.config.modelSource), this.dataRoot())
+    this.model ??= resolveModelSnapshot(parseModelSource(requireModelSource(this.config.modelSource)), this.dataRoot())
       .catch((error: unknown) => {
         this.model = undefined
         throw error
@@ -173,7 +173,7 @@ export class AliothEnv extends Service {
     const dataRoot = this.config.dataRoot
       ?? path.join(process.env.XDG_DATA_HOME ?? path.join(homedir(), '.local', 'share'), 'dsh-alioth')
     await mkdir(dataRoot, { recursive: true })
-    const snapshot = await resolveModelSnapshot(parseModelSource(this.config.modelSource), dataRoot)
+    const snapshot = await resolveModelSnapshot(parseModelSource(requireModelSource(this.config.modelSource)), dataRoot)
     if (this.handle === undefined) {
       this.handle = await acquirePostgres({ url: this.config.databaseUrl ?? '' })
     }

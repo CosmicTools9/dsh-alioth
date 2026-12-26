@@ -97,6 +97,29 @@ describe('env-alioth parseModelSource', () => {
     expect(parseModelSource('/abs/path')).toEqual({ kind: 'local', path: '/abs/path' })
     expect(() => parseModelSource('')).toThrow('empty model source')
   })
+
+  it('missing modelSource on ready()/modelInfo() reports actionable ALIOTH_MODEL_SOURCE guidance (no startsWith TypeError)', async () => {
+    const saved = process.env.ALIOTH_MODEL_SOURCE
+    const dir = await mkdtemp(path.join(tmpdir(), 'env-nosrc-'))
+    const ctx = new Context()
+    let cleanup: (() => Promise<unknown>) | undefined
+    try {
+      delete process.env.ALIOTH_MODEL_SOURCE
+      const fiber = await ctx.plugin(AliothEnv, { dataRoot: dir, databaseUrl: 'postgres://127.0.0.1:1/unused' })
+      cleanup = () => fiber.dispose()
+      const readyErr = await ctx.aliothEnv.ready().then(() => '', (e: unknown) => String(e))
+      expect(readyErr).toContain('ALIOTH_MODEL_SOURCE is required')
+      expect(readyErr).not.toContain('startsWith')
+      const infoErr = await ctx.aliothEnv.modelInfo().then(() => '', (e: unknown) => String(e))
+      expect(infoErr).toContain('ALIOTH_MODEL_SOURCE is required')
+      expect(infoErr).not.toContain('startsWith')
+    } finally {
+      if (saved === undefined) delete process.env.ALIOTH_MODEL_SOURCE
+      else process.env.ALIOTH_MODEL_SOURCE = saved
+      await cleanup?.()
+      await rm(dir, { recursive: true, force: true })
+    }
+  })
 })
 
 describe('env-alioth model artifacts', () => {

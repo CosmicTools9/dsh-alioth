@@ -21,8 +21,18 @@ export type Adjudication =
   | { readonly ok: true }
   | { readonly ok: false; readonly reason: string }
 
-/** 本组元工具（推进/验证/编排面）：任何 `alioth_` 前缀工具都不受步骤工具面收窄。 */
+/** 本组元工具（推进/验证/编排面）：除代码执行类外的 `alioth_` 前缀工具不受步骤工具面收窄。 */
 export const META_TOOL_PREFIX = 'alioth_'
+
+/**
+ * 虽有 `alioth_` 前缀但本质是任意脚本/代码执行面、必须被步骤 `tools` 显式声明（经
+ * `ADAPTER_TOOL_TO_DSH` 映射进入 `allowed`）才放行的元工具。
+ * `alioth_debug_trace` 会把 `code` 写成 `.mjs` 并以宿主权限运行 Node（CDP `debug_eval` 亦可执行任意表达式），
+ * 不能因 `alioth_` 前缀在 `write`/`apply_patch` 都被禁用的步骤里放行（实测模型曾借此绕过写工具面）。
+ */
+export const NON_EXEMPT_META_TOOLS: Readonly<Record<string, true>> = {
+  alioth_debug_trace: true,
+}
 
 /**
  * 写类工具 → 其路径参数名。`read` 不需要（只读），`bash` 不做路径推断（§3）——
@@ -182,24 +192,90 @@ export function fullAccessVerdict(tool: string, args: unknown): Adjudication {
 }
 
 /**
- * 工具面强制：调用名必须在声明的 harness 工具面内，元工具（`alioth_*`）不受限。
+ * 工具面强制：调用名必须在声明的 harness 工具面内；除 {@link NON_EXEMPT_META_TOOLS} 外的
+ * 元工具（`alioth_*`）不受限。
  * @param tool - 调用名。
  * @param allowed - 本步声明的 harness 工具名集合。
  */
 export function toolSurfaceVerdict(tool: string, allowed: readonly string[]): Adjudication {
-  if (tool.startsWith(META_TOOL_PREFIX) || allowed.includes(tool)) {
+  if (allowed.includes(tool) || (tool.startsWith(META_TOOL_PREFIX) && NON_EXEMPT_META_TOOLS[tool] !== true)) {
     return { ok: true }
   }
   const listed = allowed.length === 0 ? '（本步未声明任何 harness 工具）' : allowed.join(', ')
+  const metaNote = NON_EXEMPT_META_TOOLS[tool] === true
+    ? `；${tool} 属代码执行类调试工具，必须在本步 adapter tools（debug_*）显式声明才可调用`
+    : '；元工具（代码执行类调试工具除外）不受限'
   return {
     ok: false,
     reason: guardDenyReason(
       'tool-denied',
       tool,
       GUARD_RULE_IDS.toolSurface,
-      `本步允许：${listed}；元工具 alioth_* 不受限`,
+      `本步允许：${listed}${metaNote}`,
     ),
   }
+}
+
+/** 合法 namespace 命名（与上游 `debugger.rs::is_valid_namespace` 同口径，杜绝 `../` 路径穿越）。 */
+const DEBUG_NAMESPACE_RE = /^[A-Z][a-zA-Z0-9-]*$/
+
+/** `alioth_debug_trace` 参数围栏的调用上下文。 */
+export interface DebugTraceVerdictContext {
+  readonly preProcRoot: string
+  /** 当前会话可确定的 namespace（workflow 范围或账户绑定）；已知时未传 namespace 须与之一致。 */
+  readonly sessionNamespace?: string | undefined
+  /** 当前工作流步骤阶段；`plan` 阶段禁止执行写脚本调试。 */
+  readonly phase?: string | undefined
+}
+
+/**
+ * `alioth_debug_trace` 参数级写面围栏（即使步骤声明了 `debug_*` 或无 workflow 范围也生效）：
+ * 1. `metaRoot` 只能指向本部署的 workspace 根（`dirname(preProcRoot)`，即含 `Pre-Proc/` 的目录），
+ *    禁止把桥根重定向到宿主机任意目录写入脚本或以它为 cwd 执行代码；
+ * 2. `namespace` 必须是合法命名空间标识（禁止 `../`、`/` 穿越）；已知会话 namespace 时不得跨命名空间调试
+ *    （未传 `namespace` 时须显式传入会话 namespace，避免工具默认值与守卫预期不一致）；
+ * 3. 临时脚本落点 `Pre-Proc/{ns}/.debug/` 须过 `sandboxVerdict`；`plan` 阶段禁止执行。
+ */
+export function debugTraceVerdict(args: unknown, context: DebugTraceVerdictContext): Adjudication {
+  const deny = (detail: string): Adjudication => ({
+    ok: false,
+    reason: guardDenyReason('write-outside-sandbox', 'alioth_debug_trace', GUARD_RULE_IDS.writeSandbox, detail),
+  })
+  const record = typeof args === 'object' && args !== null ? (args as Record<string, unknown>) : {}
+  const workspaceRoot = path.resolve(context.preProcRoot, '..')
+  if (typeof record.metaRoot === 'string' && record.metaRoot.trim() !== '') {
+    const resolvedMeta = path.resolve(record.metaRoot)
+    if (resolvedMeta !== workspaceRoot) {
+      return deny(
+        `alioth_debug_trace 的 metaRoot 仅限本部署工作区根 ${workspaceRoot}（禁止指向其他目录重定向脚本写入与执行 cwd）：${record.metaRoot}`,
+      )
+    }
+  }
+  if (context.phase === 'plan') {
+    return deny('plan（方案）阶段禁止通过 alioth_debug_trace 写入并执行脚本；如需调试请在声明了 debug_* 的执行步骤中进行')
+  }
+  const givenNs = typeof record.namespace === 'string' && record.namespace.trim() !== ''
+    ? record.namespace.trim()
+    : undefined
+  const effectiveNs = givenNs ?? context.sessionNamespace ?? 'Default'
+  if (!DEBUG_NAMESPACE_RE.test(effectiveNs)) {
+    return deny(`alioth_debug_trace 的 namespace 非法（须匹配 ^[A-Z][a-zA-Z0-9-]*$，禁止路径分隔符或穿越）：${effectiveNs}`)
+  }
+  if (context.sessionNamespace !== undefined && effectiveNs !== context.sessionNamespace) {
+    return deny(
+      context.sessionNamespace === undefined
+        ? ''
+        : `alioth_debug_trace 的 namespace（${effectiveNs}）不得偏离当前会话命名空间（${context.sessionNamespace}）`,
+    )
+  }
+  if (givenNs === undefined && context.sessionNamespace !== undefined) {
+    return deny(`当前会话命名空间为 ${context.sessionNamespace}，调用 alioth_debug_trace 请显式传 namespace="${context.sessionNamespace}"`)
+  }
+  // 临时脚本落点写沙箱不变量校验（Pre-Proc/{ns}/.debug/<id>.mjs）。
+  const scriptProbe = path.join(context.preProcRoot, effectiveNs, '.debug', '__guard_check__.mjs')
+  const sandbox = sandboxVerdict(scriptProbe, effectiveNs, context.preProcRoot)
+  if (!sandbox.ok) return sandbox
+  return { ok: true }
 }
 
 /** 路径切段：只丢弃空段（保留 `.` / `..` 供穿越检查显式拒绝）。 */

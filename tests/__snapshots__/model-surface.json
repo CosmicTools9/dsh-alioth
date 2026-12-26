@@ -673,7 +673,7 @@
   },
   {
     "name": "alioth_debug_trace",
-    "description": "桥接 Meta 真实 CDP 调试工具序列（debug_session）。把 code 写成临时脚本 Pre-Proc/.debug/<id>.mjs，自动前置 debug_start（script/runtime=node）并保证末尾 debug_stop；steps 仅允许 debug_breakpoint/debug_resume/debug_stack/debug_eval/debug_stop。结束时清理脚本与调试进程，ok=true 要求全部步骤成功且 cleaned_up=true。",
+    "description": "桥接 Meta 真实 CDP 调试工具序列（debug_session，仅在步骤声明 debug_* 时由守卫放行）。code 会以完整 Node 权限在 Pre-Proc/<namespace>/.debug/<id>.mjs 落盘并执行（非沙箱代码执行，不可用来绕过 write/edit 面），自动前置 debug_start（script/runtime=node）并保证末尾 debug_stop；steps 仅允许 debug_breakpoint/debug_resume/debug_stack/debug_eval/debug_stop。metaRoot 仅限部署工作区根。结束时清理脚本与调试进程，ok=true 要求全部步骤成功且 cleaned_up=true。",
     "parameters": {
       "type": "object",
       "properties": {
