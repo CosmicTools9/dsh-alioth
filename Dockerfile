@@ -156,7 +156,9 @@ COPY dsh-alioth/scripts ./scripts
 COPY dsh-alioth/tsconfig*.json ./
 # onnxruntime-node / sharp run their native postinstall steps; allowBuilds in
 # pnpm-workspace.yaml already whitelists them.
-RUN pnpm install --frozen-lockfile
+ARG XLSX_TARBALL_MIRROR=""
+RUN if [ -n "${XLSX_TARBALL_MIRROR}" ]; then sed -i "s|https://cdn.sheetjs.com|${XLSX_TARBALL_MIRROR}|g" /app/pnpm-lock.yaml; fi \
+ && pnpm install --frozen-lockfile
 # Native deps must be present for the runtime stage without the toolchain.
 #
 # STALE / DEAD (noted 2026-09-22, left in place deliberately): the runtime stage
