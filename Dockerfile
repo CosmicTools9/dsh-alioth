@@ -170,7 +170,7 @@ ARG XLSX_TARBALL_MIRROR=""
 # before dsh-alioth regenerates its lockfile. --no-frozen-lockfile keeps existing lockfile
 # pins and refreshes only stale sibling importer specs inside the image layer.
 RUN if [ -n "${XLSX_TARBALL_MIRROR}" ]; then sed -i "s|https://cdn.sheetjs.com|${XLSX_TARBALL_MIRROR}|g" /app/pnpm-lock.yaml; fi \
- && node -e 'const fs=require("fs"); const f="/app/pnpm-workspace.yaml"; let s=fs.readFileSync(f,"utf8"); const needle="  - \x27../deepseek-harness/vendor/*\x27\n"; if (!s.includes("../deepseek-harness/vendor/im/*")) { if (!s.includes(needle)) throw new Error("vendor/* anchor missing in pnpm-workspace.yaml"); s=s.replace(needle, needle+"  - \x27../deepseek-harness/vendor/im/*\x27\n"); fs.writeFileSync(f,s); }' \
+ && node -e 'const fs=require("fs"); const f="/app/pnpm-workspace.yaml"; let s=fs.readFileSync(f,"utf8"); const needle="  - \x27../deepseek-harness/vendor/*\x27\n"; if (!s.includes("../deepseek-harness/vendor/im/*")) { if (!s.includes(needle)) throw new Error("vendor/* anchor missing in pnpm-workspace.yaml"); s=s.replace(needle, needle+"  - \x27../deepseek-harness/vendor/im/*\x27\n"); } if (!s.includes("@larksuite/cli")) { if (!s.includes("allowBuilds:\n")) throw new Error("allowBuilds anchor missing"); s=s.replace("allowBuilds:\n", "allowBuilds:\n  \x27@larksuite/cli\x27: false\n  \x27@tencentcloud/tmeet\x27: false\n"); } fs.writeFileSync(f,s);' \
  && pnpm install --no-frozen-lockfile
 # Native deps must be present for the runtime stage without the toolchain.
 #
