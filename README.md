@@ -41,10 +41,12 @@ mise run alioth:doctor       # environment self-check (exit 0 = green)
 dsh --profile headless --patch packages/alioth/bundle-alioth/cordis.patch.yml "<task>"
 ```
 
-Docker: `docker build -t dsh-alioth . && docker run --rm -p 3100:3100 \
-  -e DEEPSEEK_API_KEY=... -e ALIOTH_MODEL_SOURCE=/app/model-source -v alioth-data:/data dsh-alioth`
+Docker: `docker build -t dsh-alioth . && docker run --rm --security-opt seccomp=dsh-alioth/docker/seccomp-bwrap.json \
+  -p 3100:3100 -e DEEPSEEK_API_KEY=... -e ALIOTH_MODEL_SOURCE=/app/model-source -v alioth-data:/data dsh-alioth`
 (mount an assembled model source, or pass its path inside the container; the keyless `--check` assembles a fixture itself).
-(keyless self-check: `docker run --rm --entrypoint /app/scripts/docker-check.sh dsh-alioth`).
+(keyless self-check: `docker run --rm --security-opt seccomp=dsh-alioth/docker/seccomp-bwrap.json --entrypoint /app/scripts/docker-check.sh dsh-alioth`).
+
+Sandbox note: `bash` runs under a bubblewrap (`bwrap`) or Landlock sandbox — it never falls back to an unconfined shell. The image ships a `bwrap` user-namespace wrapper (`/usr/local/bin/bwrap`) for kernels without Landlock (and rootless Docker). On those hosts, Docker's default seccomp blocks user-namespace creation, so pass `--security-opt seccomp=docker/seccomp-bwrap.json` (or a host copy of `seccomp-bwrap.json`). The profile is Docker's default seccomp with only namespace/mount syscalls (`clone`/`clone3`/`unshare`/`mount`/`umount2`/`pivot_root`/`chroot`/`setns`) explicitly allowed; all other default seccomp restrictions remain active. On kernels with Landlock enabled, `bwrap` via this profile or the Landlock rung both satisfy `--check`.
 
 ## Registry & database
 

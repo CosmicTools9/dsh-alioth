@@ -19,8 +19,15 @@
 #         build context and builds the bridge binary automatically in bridge-build;
 #         raw `docker build -f dsh-alioth/Dockerfile` also works when that build
 #         context already contains those three directory names).
-# Run:    docker run --rm -p 3100:3100 -e DEEPSEEK_API_KEY=... -v alioth-data:/data dsh-alioth
-# Self-check (keyless): docker run --rm dsh-alioth --check   # entry starts PG, then runs docker-check.sh
+# Sandbox: the image ships bubblewrap + a user-namespace bwrap wrapper at
+# /usr/local/bin/bwrap (works on kernels without Landlock, e.g. pre). On hosts whose
+# kernel lacks Landlock (or under rootless Docker), start containers with
+# --security-opt seccomp=docker/seccomp-bwrap.json so bwrap's user-namespace syscalls
+# are permitted; other Docker default seccomp rules stay active.
+# Run:    docker run --rm --security-opt seccomp=dsh-alioth/docker/seccomp-bwrap.json \
+#           -p 3100:3100 -e DEEPSEEK_API_KEY=... -v alioth-data:/data dsh-alioth
+# Self-check (keyless): docker run --rm --security-opt seccomp=dsh-alioth/docker/seccomp-bwrap.json \
+#           dsh-alioth --check   # entry starts PG, then runs docker-check.sh
 
 # Default Linux builder base MUST stay on Debian bookworm (glibc 2.36), matching
 # the runtime image node:24.20-slim (glibc 2.36). Default tag follows AliothMeta's
@@ -200,6 +207,14 @@ RUN sed -i -e 's|deb.debian.org|mirrors.tuna.tsinghua.edu.cn|g' -e 's|security.d
   && echo "deb [signed-by=/usr/share/keyrings/pgdg.gpg] https://mirrors.aliyun.com/postgresql/repos/apt bookworm-pgdg main" > /etc/apt/sources.list.d/pgdg.list \
   && apt-get update && apt-get install -y --no-install-recommends postgresql-18 \
   && rm -rf /var/lib/apt/lists/*
+# bubblewrap bash sandbox backend (separate layer so the heavy PG layer stays cached).
+# The /usr/local/bin/bwrap wrapper adapts the harness's bwrap profile for rootless
+# Docker user namespaces; shipped seccomp profile enables CLONE_NEWUSER/mount rules.
+RUN sed -i -e 's|deb.debian.org|mirrors.tuna.tsinghua.edu.cn|g' -e 's|security.debian.org|mirrors.tuna.tsinghua.edu.cn|g' /etc/apt/sources.list.d/debian.sources \
+  && apt-get update && apt-get install -y --no-install-recommends bubblewrap \
+  && rm -rf /var/lib/apt/lists/*
+COPY --chmod=0755 dsh-alioth/docker/bwrap /usr/local/bin/bwrap
+COPY --chmod=0644 dsh-alioth/docker/seccomp-bwrap.json /opt/alioth-tools/bwrap-seccomp.json
 WORKDIR /app
 
 # Workspace sources (tsx runs .ts directly; strip-only compatible). The

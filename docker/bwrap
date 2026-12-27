@@ -1,0 +1,20 @@
+#!/usr/bin/env bash
+# Bubblewrap wrapper for rootless Docker containers.
+#
+# sandbox-local probes and invokes `bwrap` from PATH with the standard
+# bwrapProfileArgs profile. On a rootless Docker host two default profile flags
+# cannot run as-is:
+#   - Without --unshare-user, bwrap creates CLONE_NEWNS in the rootlesskit user
+#     namespace where pivot_root is denied by the kernel.
+#   - With --unshare-pid AND --proc /proc, mounting a fresh proc for the nested
+#     PID namespace fails mount_too_revealing (EPERM) under rootless Docker.
+# Prepending --unshare-user (child user namespace) and omitting --unshare-pid
+# keeps the mount-namespace file-effect confinement (ro-bind /, tmpfs /tmp,
+# writable workspace binds) fully intact while making the sandbox usable.
+args=()
+for a in "$@"; do
+  if [[ "$a" != "--unshare-pid" ]]; then
+    args+=("$a")
+  fi
+done
+exec /usr/bin/bwrap --unshare-user "${args[@]}"

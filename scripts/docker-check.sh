@@ -76,6 +76,29 @@ if ! command -v esbuild >/dev/null 2>&1; then
 fi
 esbuild --version
 echo "esbuild on PATH OK"
+echo "--- sandbox backend functional probe (bwrap wrapper or Landlock launcher) ---"
+if ! command -v bwrap >/dev/null 2>&1; then
+  echo "FAIL: bwrap (bubblewrap) is not on PATH in runtime image";
+  exit 1;
+fi
+if bwrap --ro-bind / / --dev /dev --unshare-pid --proc /proc --die-with-parent --tmpfs /tmp -- true >/dev/null 2>&1; then
+  echo "sandbox backend OK: bubblewrap via /usr/local/bin/bwrap wrapper"
+else
+  case "$(uname -m)" in
+    aarch64) LL_ARCH=arm64 ;;
+    x86_64) LL_ARCH=x64 ;;
+    *) LL_ARCH="" ;;
+  esac
+  LL_RUN="/deepseek-harness/native/system/packages/linux-${LL_ARCH}/bin/landlock-run"
+  if [ -n "${LL_ARCH}" ] && [ -x "${LL_RUN}" ] && "${LL_RUN}" --probe >/dev/null 2>&1; then
+    echo "sandbox backend OK: landlock-run (${LL_RUN})"
+  else
+    echo "FAIL: no usable bash sandbox backend (bwrap probe failed and landlock-run is unsupported)";
+    echo "  On kernels without Landlock (or rootless Docker), run the container with:";
+    echo "    --security-opt seccomp=<repo>/docker/seccomp-bwrap.json";
+    exit 1;
+  fi
+fi
 echo "--- doctor (assembled fixture model source, environment PostgreSQL) ---"
 # `builtin` is retired and a container self-check must stay keyless: assemble a fixture source
 # (vendored kit + a tiny registry seed) for the check itself. A real deployment passes its own

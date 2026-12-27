@@ -105,6 +105,6 @@ jobs:
           help_output="$(docker run --rm --entrypoint /opt/alioth-bridge/app_agent_verify_bridge dsh-alioth:ci --help 2>&1 || true)"
           printf '%s\n' "$help_output"
           printf '%s\n' "$help_output" | grep -q 'pipeline_catalog' || { echo "FAIL: bridge --help lacks pipeline_catalog"; exit 1; }
-      - name: keyless self-check (composition smoke + doctor, no API key)
+      - name: keyless self-check (composition smoke + doctor, sandbox probe, no API key)
         if: steps.meta-source.outputs.available == 'true'
-        run: docker run --rm dsh-alioth:ci --check
+        run: docker run --rm --security-opt seccomp=dsh-alioth/docker/seccomp-bwrap.json dsh-alioth:ci --check
