@@ -164,8 +164,13 @@ COPY dsh-alioth/tsconfig*.json ./
 # onnxruntime-node / sharp run their native postinstall steps; allowBuilds in
 # pnpm-workspace.yaml already whitelists them.
 ARG XLSX_TARBALL_MIRROR=""
+# Not frozen: pnpm-workspace.yaml includes ../deepseek-harness/{packages/*/*,vendor/*,apps/*}
+# as sibling workspace members, so harness manifest bumps (e.g. node-addon-require-builtin
+# ^0.1.9 -> ^0.1.10) make committed dsh-alioth lockfile importer specs fail frozen install
+# before dsh-alioth regenerates its lockfile. --no-frozen-lockfile keeps existing lockfile
+# pins and refreshes only stale sibling importer specs inside the image layer.
 RUN if [ -n "${XLSX_TARBALL_MIRROR}" ]; then sed -i "s|https://cdn.sheetjs.com|${XLSX_TARBALL_MIRROR}|g" /app/pnpm-lock.yaml; fi \
- && pnpm install --frozen-lockfile
+ && pnpm install --no-frozen-lockfile
 # Native deps must be present for the runtime stage without the toolchain.
 #
 # STALE / DEAD (noted 2026-09-22, left in place deliberately): the runtime stage
