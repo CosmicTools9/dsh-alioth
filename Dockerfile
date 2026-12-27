@@ -113,8 +113,7 @@ RUN sed -i -e 's|deb.debian.org|mirrors.tuna.tsinghua.edu.cn|g' -e 's|security.d
 # 对 npmjs 直连不稳定的构建网络在 docker build 传 --build-arg NPM_REGISTRY=https://registry.npmmirror.com 即可。
 ARG NPM_REGISTRY=""
 ARG XLSX_TARBALL_MIRROR=""
-RUN printf 'fetch-timeout=600000\nfetch-retries=5\n' > /root/.npmrc \
- && if [ -n "${NPM_REGISTRY}" ]; then npm config set registry "${NPM_REGISTRY}" --location=global; fi \
+RUN { if [ -n "${NPM_REGISTRY}" ]; then printf 'registry=%s\n' "${NPM_REGISTRY}"; fi; printf 'fetch-timeout=600000\nfetch-retries=5\n'; } > /root/.npmrc \
  && if [ -n "${XLSX_TARBALL_MIRROR}" ]; then sed -i "s|https://cdn.sheetjs.com|${XLSX_TARBALL_MIRROR}|g" pnpm-lock.yaml; fi \
  && pnpm install --no-frozen-lockfile --ignore-scripts
 # AppCreator client patches (session pick gate, namespace isolation, picker
