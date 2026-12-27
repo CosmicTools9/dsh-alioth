@@ -311,6 +311,8 @@ describe('gen-alioth sources scaffold generators', () => {
     expect(manifest).toContain('rust_decimal')
     expect(manifest).toContain('sqlx = { version = "0.9.1"')
     expect(manifest).not.toContain('mount-only')
+    expect(manifest).toContain('[workspace.lints.cargo]')
+    expect(manifest).toContain('unused_workspace_dependencies = "allow"')
   })
 })
 
