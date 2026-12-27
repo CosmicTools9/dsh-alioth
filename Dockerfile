@@ -112,8 +112,9 @@ RUN sed -i -e 's|deb.debian.org|mirrors.tuna.tsinghua.edu.cn|g' -e 's|security.d
 # 可选 npm registry 镜像（如 https://registry.npmmirror.com）：默认留空保持 registry.npmjs.org 不变，
 # 对 npmjs 直连不稳定的构建网络在 docker build 传 --build-arg NPM_REGISTRY=https://registry.npmmirror.com 即可。
 ARG NPM_REGISTRY=""
-RUN if [ -n "${NPM_REGISTRY}" ]; then npm config set registry "${NPM_REGISTRY}" --location=global; fi \
- && pnpm install --no-frozen-lockfile --ignore-scripts
+RUN export npm_config_fetch_timeout=600000 npm_config_fetch_retries=5 \
+ && if [ -n "${NPM_REGISTRY}" ]; then npm config set registry "${NPM_REGISTRY}" --location=global; fi \
+ && pnpm install --no-frozen-lockfile --ignore-scripts --fetch-timeout=600000 --fetch-retries=5
 # AppCreator client patches (session pick gate, namespace isolation, picker
 # controls): replayed from the consumer workspace before building.
 # The two library faces, run as the binaries the package scripts wrap. Explicitly
