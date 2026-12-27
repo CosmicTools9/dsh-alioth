@@ -70,7 +70,9 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry,sharing=locked \
 # ── build stage: install the workspace with production binaries ──
 FROM node:24.20-slim AS build
 # node-pty/koffi compile native bits when prebuilds are missing (linux-arm64).
-RUN apt-get update && apt-get install -y --no-install-recommends python3 make g++ git \
+# 部分网络 deb.debian.org HTTP:80 超时；统一走 TUNA 镜像（含 security 源，aliyun debian 源部分网络返回 403）。
+RUN sed -i -e 's|deb.debian.org|mirrors.tuna.tsinghua.edu.cn|g' -e 's|security.debian.org|mirrors.tuna.tsinghua.edu.cn|g' /etc/apt/sources.list.d/debian.sources \
+  && apt-get update && apt-get install -y --no-install-recommends python3 make g++ git \
   && rm -rf /var/lib/apt/lists/*
 RUN corepack enable && corepack prepare pnpm@12.8.1 --activate
 
@@ -93,7 +95,7 @@ RUN printf 'precedence ::ffff:0:0/96 100\n' >> /etc/gai.conf
 # unbuilt Linux image fails every session turn on flock system.node and lacks the
 # workspace-write Landlock sandbox launcher. Compiled into /deepseek-harness below,
 # which the runtime stage copies wholesale.
-RUN sed -i 's|deb.debian.org|mirrors.aliyun.com|g' /etc/apt/sources.list.d/debian.sources \
+RUN sed -i -e 's|deb.debian.org|mirrors.tuna.tsinghua.edu.cn|g' -e 's|security.debian.org|mirrors.tuna.tsinghua.edu.cn|g' /etc/apt/sources.list.d/debian.sources \
  && apt-get update && apt-get install -y --no-install-recommends musl-tools \
  && rm -rf /var/lib/apt/lists/* \
  && node native/system/scripts/build.ts --host-addon-only \
@@ -183,7 +185,7 @@ RUN printf '[source.crates-io]\nreplace-with = "sjtu-sparse"\n[source.sjtu-spars
 # PostgreSQL 18.6 via PGDG — aligned with the AliothMeta stack (Homebrew 18.6)
 # and with the host deployments. This is THE database the container uses:
 # env-alioth takes it through ALIOTH_DATABASE_URL (set by docker-entry.sh).
-RUN sed -i 's|deb.debian.org|mirrors.aliyun.com|g' /etc/apt/sources.list.d/debian.sources \
+RUN sed -i -e 's|deb.debian.org|mirrors.tuna.tsinghua.edu.cn|g' -e 's|security.debian.org|mirrors.tuna.tsinghua.edu.cn|g' /etc/apt/sources.list.d/debian.sources \
   && apt-get update && apt-get install -y --no-install-recommends locales curl ca-certificates gnupg build-essential pkg-config libssl-dev git \
   && sed -i 's/# en_US.UTF-8/en_US.UTF-8/' /etc/locale.gen && locale-gen en_US.UTF-8 \
   && curl -fsSL https://www.postgresql.org/media/keys/ACCC4CF8.asc | gpg --dearmor -o /usr/share/keyrings/pgdg.gpg \
