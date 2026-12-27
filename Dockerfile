@@ -214,7 +214,7 @@ RUN sed -i -e 's|deb.debian.org|mirrors.tuna.tsinghua.edu.cn|g' -e 's|security.d
   && apt-get update && apt-get install -y --no-install-recommends bubblewrap \
   && rm -rf /var/lib/apt/lists/*
 COPY --chmod=0755 dsh-alioth/docker/bwrap /usr/local/bin/bwrap
-COPY --chmod=0644 dsh-alioth/docker/seccomp-bwrap.json /opt/alioth-tools/bwrap-seccomp.json
+COPY dsh-alioth/docker/seccomp-bwrap.json /opt/alioth-tools/bwrap-seccomp.json
 WORKDIR /app
 
 # Workspace sources (tsx runs .ts directly; strip-only compatible). The
@@ -277,7 +277,7 @@ ENV DSH_WEB_PORT=3100 \
 # and the cluster lives under /data (metadata-only chown, no data copy).
 COPY dsh-alioth/scripts/docker-entry.sh dsh-alioth/scripts/docker-check.sh /app/scripts/
 RUN chmod +x /app/scripts/docker-entry.sh /app/scripts/docker-check.sh \
-  && chmod 0755 /opt/alioth-bridge/app_agent_verify_bridge /opt/alioth-bridge/ontology-gen-bridge /opt/alioth-tools/ontology-mapping \
+  && chmod 0755 /opt/alioth-tools /opt/alioth-bridge/app_agent_verify_bridge /opt/alioth-bridge/ontology-gen-bridge /opt/alioth-tools/ontology-mapping \
   && mkdir -p /data/Pre-Proc \
   && chown -R node:node /app /opt/alioth-bridge /opt/alioth-tools \
   && chown -R node:node /data
