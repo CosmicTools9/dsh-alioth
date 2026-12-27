@@ -109,7 +109,11 @@ RUN sed -i -e 's|deb.debian.org|mirrors.tuna.tsinghua.edu.cn|g' -e 's|security.d
 # lockfile but cannot be checked out here. Lifecycle scripts are skipped: they
 # install git hooks and runtime helpers (lefthook, spawn-helper) that this
 # build-only stage never uses, and the first of them exits without git.
-RUN pnpm install --no-frozen-lockfile --ignore-scripts
+# 可选 npm registry 镜像（如 https://registry.npmmirror.com）：默认留空保持 registry.npmjs.org 不变，
+# 对 npmjs 直连不稳定的构建网络在 docker build 传 --build-arg NPM_REGISTRY=https://registry.npmmirror.com 即可。
+ARG NPM_REGISTRY=""
+RUN if [ -n "${NPM_REGISTRY}" ]; then npm config set registry "${NPM_REGISTRY}" --location=global; fi \
+ && pnpm install --no-frozen-lockfile --ignore-scripts
 # AppCreator client patches (session pick gate, namespace isolation, picker
 # controls): replayed from the consumer workspace before building.
 # The two library faces, run as the binaries the package scripts wrap. Explicitly
