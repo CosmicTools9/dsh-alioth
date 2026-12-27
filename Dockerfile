@@ -114,7 +114,7 @@ RUN sed -i -e 's|deb.debian.org|mirrors.tuna.tsinghua.edu.cn|g' -e 's|security.d
 ARG NPM_REGISTRY=""
 ARG XLSX_TARBALL_MIRROR=""
 RUN { if [ -n "${NPM_REGISTRY}" ]; then printf 'registry=%s\n' "${NPM_REGISTRY}"; fi; printf 'fetch-timeout=600000\nfetch-retries=5\n'; } > /root/.npmrc \
- && if [ -n "${XLSX_TARBALL_MIRROR}" ]; then sed -i "s|https://cdn.sheetjs.com|${XLSX_TARBALL_MIRROR}|g" pnpm-lock.yaml; fi \
+ && if [ -n "${XLSX_TARBALL_MIRROR}" ]; then sed -i "s|https://cdn.sheetjs.com|${XLSX_TARBALL_MIRROR}|g" pnpm-lock.yaml && find packages apps vendor -maxdepth 4 -name package.json -exec sed -i "s|https://cdn.sheetjs.com|${XLSX_TARBALL_MIRROR}|g" {} +; fi \
  && pnpm install --no-frozen-lockfile --ignore-scripts
 # AppCreator client patches (session pick gate, namespace isolation, picker
 # controls): replayed from the consumer workspace before building.
