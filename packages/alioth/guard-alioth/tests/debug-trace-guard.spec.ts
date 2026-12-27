@@ -8,6 +8,7 @@
  */
 
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { existsSync } from "node:fs";
 import * as NativeToolRegistry from "@deepseek-ai/dsh-tool-registry-native";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -357,5 +358,48 @@ describe("debug_trace 参数写面围栏（即使步骤声明 debug_* 也生效�
     );
     expect(ruleIdFromError(denied)).toBe(guard.GUARD_RULE_IDS.writeSandbox);
     expect(stubCalls).toBe(before);
+  });
+
+  it("DB 型 tools/pre-execute 钩子（如 auth-alioth）抛 no PostgreSQL URL 时，纯参数围栏仍优先拒绝且短路 DB 钩子", async () => {
+    const agent = fakeAgent("dbg-no-db-session");
+    let dbHookCalls = 0;
+    // 模拟 auth-alioth 的 DB 型 pre-execute 钩子（非 prepend，位于守卫 prepend 之后）
+    const dispose = ctx.on(
+      "tools/pre-execute",
+      (exec, next) => {
+        if (exec.name.startsWith("alioth_") && (exec.arguments as Record<string, unknown> | undefined)?.namespace !== undefined) {
+          dbHookCalls += 1;
+          throw new Error("env-alioth: no PostgreSQL URL configured");
+        }
+        return next();
+      },
+    );
+    const before = stubCalls;
+    try {
+      const nsDenied = denyMessage(
+        await callTool("alioth_debug_trace", { code: "return 1;", namespace: "../escape", steps: [] }, agent),
+      );
+      expect(nsDenied).toContain("namespace 非法");
+      expect(nsDenied).not.toContain("no PostgreSQL URL configured");
+
+      const metaDenied = denyMessage(
+        await callTool(
+          "alioth_debug_trace",
+          { code: "return 1;", namespace: "Alioth", metaRoot: path.join(workspaceRoot, "evil-redirect"), steps: [] },
+          agent,
+        ),
+      );
+      expect(metaDenied).toContain("metaRoot 仅限本部署工作区根");
+      expect(metaDenied).not.toContain("no PostgreSQL URL configured");
+
+      // 非参数围栏拦截的调用：必须调用 next() 继续传递，DB 型钩子确实执行并暴露其原有失败
+      const passThrough = await callTool("alioth_debug_trace", { code: "return 1;", namespace: "Alioth", steps: [] }, agent);
+      expect(JSON.stringify(passThrough)).toContain("no PostgreSQL URL configured");
+      expect(dbHookCalls).toBe(1);
+      expect(stubCalls).toBe(before);
+      expect(existsSync(path.join(workspaceRoot, "evil-redirect"))).toBe(false);
+    } finally {
+      dispose();
+    }
   });
 });

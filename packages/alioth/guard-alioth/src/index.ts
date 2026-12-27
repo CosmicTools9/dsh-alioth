@@ -522,13 +522,15 @@ export function apply(ctx: Context, config: Config): void {
     return verdict
   }
 
-  /** 具体同步裁决（不含冷却门）；返回拒绝对象（含结构化 code）或 undefined 放行。 */
-  function adjudicateInner(exec: ToolExecution): ToolGuardDenial | undefined {
-    rememberCall(String(exec.callId), exec.name, exec.arguments)
+  /**
+   * 纯同步参数围栏（仅内存缓存与路径计算，绝不访问 aliothEnv/数据库）：
+   * 完全控制升级 + alioth_debug_trace 的 metaRoot / namespace / plan 写面围栏。
+   * 供 `adjudicateInner`（ctx.tools.guard）与前置 `tools/pre-execute` 钩子共用。
+   */
+  function pureParamFence(exec: ToolExecution): ToolGuardDenial | undefined {
     // 共享在线空间：完全控制的单次升级在参数层直接拒绝，审批卡不会渲染。
     const escalation = fullAccessVerdict(exec.name, exec.arguments)
     if (!escalation.ok) {
-      ctx.logger.warn(`guard-alioth: 拒绝 ${exec.name}（完全控制升级）`)
       return denyWithReason(escalation.reason, ruleIdFromError(escalation.reason) ?? GUARD_RULE_IDS.fullAccessEscalation)
     }
     const sessionId = exec.agent === undefined ? null : String(exec.agent.id)
@@ -542,10 +544,35 @@ export function apply(ctx: Context, config: Config): void {
         phase: scopeNow?.phase,
       })
       if (!dtVerdict.ok) {
-        ctx.logger.warn(`guard-alioth: 拒绝 ${exec.name}（调试参数写面/工作区边界）`)
         return denyWithReason(dtVerdict.reason, ruleIdFromError(dtVerdict.reason) ?? GUARD_RULE_IDS.writeSandbox)
       }
     }
+    return undefined
+  }
+
+  // 纯参数围栏前置到 tools/pre-execute（prepend）：harness pipeline 先跑 tools/pre-execute waterfall，
+  // 通过后才 checkGuards（ctx.tools.guard）。auth-alioth 等 DB 型钩子在 ALIOTH_DATABASE_URL 未配/库不可达时
+  // 会先抛 DB 异常中断 waterfall，掩盖参数围栏拒绝原因（返回无关的 DB 报错）。这里在 waterfall 最前执行纯参数围栏：
+  // 命中即短路返回 deny（不调用 next，DB 型钩子与工具本体均不执行）；未命中调用 next() 继续后续策略链与主守卫。
+  ctx.on('tools/pre-execute', async (exec, next) => {
+    const denial = pureParamFence(exec)
+    if (denial !== undefined) {
+      ctx.logger.warn(`guard-alioth: pre-execute 优先拦截 ${exec.name}（纯参数围栏，不依赖 DB）`)
+      return {
+        kind: 'deny' as const,
+        reason: denial.reason,
+        ...(denial.info === undefined ? {} : { info: denial.info }),
+      }
+    }
+    return next()
+  }, { prepend: true })
+
+  /** 具体同步裁决（不含冷却门）；返回拒绝对象（含结构化 code）或 undefined 放行。 */
+  function adjudicateInner(exec: ToolExecution): ToolGuardDenial | undefined {
+    rememberCall(String(exec.callId), exec.name, exec.arguments)
+    const paramFence = pureParamFence(exec)
+    if (paramFence !== undefined) return paramFence
+    const sessionId = exec.agent === undefined ? null : String(exec.agent.id)
     if (sessionId === null) {
       noteDegradation(
         null,
