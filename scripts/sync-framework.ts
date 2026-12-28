@@ -70,6 +70,7 @@ const SYNC_SET: readonly { readonly source: string; readonly dest: string }[] = 
   { source: 'scripts/prototype-tool.js', dest: 'scripts/prototype-tool.js' },
   { source: 'scripts/build-ns.sh', dest: 'scripts/build-ns.sh' },
   { source: 'scripts/cargo-check.sh', dest: 'scripts/cargo-check.sh' },
+  { source: 'scripts/parser-utils.mjs', dest: 'scripts/parser-utils.mjs' },
   { source: 'scripts/check/check-nav-hrefs.ts', dest: 'scripts/check/check-nav-hrefs.ts' },
   // Gate programs the adapters invoke directly: alioth-block 1.1 (check-block-json)
   // and alioth-service 1.5 (audit-service-spec). Absent here they spawn ENOENT →
