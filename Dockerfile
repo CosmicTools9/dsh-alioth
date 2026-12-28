@@ -321,6 +321,15 @@ RUN ln -sf "$( (ls -d /app/node_modules/.pnpm/@esbuild+linux-arm64@*/node_module
  && HOME=/home/node DSH_HOME=/home/node/.dsh DSH_HARNESS_ROOT=/deepseek-harness bash /app/scripts/link-dsh-profiles.sh \
  && chown -R node:node /home/node/.dsh \
  && esbuild --version
+
+# Bare npm imports of vendored Meta scripts (`scripts/lib/parsers.ts` js-yaml/cheerio/css-tree/
+# meriyah etc.) are Meta root tool deps, present in pnpm's hoisted `.pnpm/node_modules` rather
+# than dsh's root node_modules. Link them at container-root `/node_modules` (and vendor parent)
+# so both `/app/.../vendor/scripts/*` and provisioned `/data/scripts/*` resolve them via upward
+# node_modules walk. Appended at the tail so all heavy build layers stay cache-hot.
+RUN ln -sfn /app/node_modules/.pnpm/node_modules /node_modules \
+  && ln -sfn /app/node_modules/.pnpm/node_modules /app/packages/alioth/env-alioth/vendor/node_modules \
+  && chown -h node:node /node_modules /app/packages/alioth/env-alioth/vendor/node_modules
 USER node
 
 ENTRYPOINT ["/app/scripts/docker-entry.sh"]
