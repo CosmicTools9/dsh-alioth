@@ -449,10 +449,16 @@ export function createProgramRunner(
         });
         return;
       }
+      // Diagnostics (ontology-mapping JSON error report, tsc/eslint findings, vite rollup
+      // errors) are printed on stdout OR stderr. Dropping stdout previously left agents with
+      // only "exited 1" and forced blind reverse-engineering of the binary.
+      const errTail = stderr.trim().slice(-1000);
+      const outTail = stdout.trim().slice(-1400);
+      const parts = [errTail, outTail].filter((s) => s.length > 0);
       resolve({
         ok: false,
         exitCode: code,
-        detail: `${program} exited ${String(code)}${stderr.length > 0 ? `: ${stderr.trim().slice(-300)}` : ""}`,
+        detail: `${program} exited ${String(code)}${parts.length > 0 ? `: ${parts.join("\n")}` : ""}`,
       });
     });
     return promise;
