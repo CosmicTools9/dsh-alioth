@@ -32,12 +32,13 @@ function setup() {
   chmodSync(mock, 0o755);
   const base = join(dir, "cargo-homes");
   mkdirSync(base, { recursive: true });
-  const run = (argv: string[]) => {
+  const run = (argv: string[], extraEnv: Record<string, string> = {}) => {
     const res = spawnSync("bash", [WRAPPER, ...argv], {
       env: {
         ...process.env,
         ALIOTH_REAL_BWRAP: mock,
         ALIOTH_CARGO_HOME_BASE: base,
+        ...extraEnv,
       },
       encoding: "utf8",
     });
@@ -121,5 +122,44 @@ describe("docker/bwrap wrapper", () => {
     expect(out).not.toContain("--setenv");
     expect(out).not.toContain("--unshare-pid");
     expect(out).toContain("--unshare-user");
+  });
+
+  it("ro-binds shared content-root trees disjoint from workspace without masking tenant namespaces", () => {
+    const { run } = setup();
+    const dir = mkdtempSync(join(tmpdir(), "bwrap-content-test-"));
+    cleanups.push(dir);
+    const content = join(dir, "content");
+    mkdirSync(join(content, "scripts", "schema"), { recursive: true });
+    mkdirSync(join(content, "Framework", "backend"), { recursive: true });
+    mkdirSync(join(content, "Pre-Proc", "Alioth"), { recursive: true });
+    mkdirSync(join(content, "Pre-Proc", "nsB"), { recursive: true });
+    writeFileSync(join(content, "scripts", "schema", "index.ts"), "export {}\n");
+    writeFileSync(join(content, "Cargo.toml"), "[workspace]\n");
+    const ws = join(content, "Pre-Proc", "nsA");
+    mkdirSync(ws, { recursive: true });
+    const out = run(
+      [...WW_PROFILE, "--bind", ws, ws, "--", "true"],
+      { ALIOTH_CONTENT_ROOT: content },
+    );
+    expect(out).toContain("--ro-bind");
+    const flat = out.join(" ");
+    expect(flat).toContain(`--ro-bind ${join(content, "scripts")} ${join(content, "scripts")}`);
+    expect(flat).toContain(`--ro-bind ${join(content, "Framework")} ${join(content, "Framework")}`);
+    expect(flat).toContain(`--ro-bind ${join(content, "Pre-Proc/Alioth")} ${join(content, "Pre-Proc/Alioth")}`);
+    // Writable workspace itself or the whole Pre-Proc tree must never be ro-bound.
+    expect(flat).not.toContain(`--ro-bind ${ws} ${ws}`);
+    expect(flat).not.toContain(`--ro-bind ${join(content, "Pre-Proc")} ${join(content, "Pre-Proc")}`);
+  });
+
+  it("gives a persistent per-workspace /tmp bind after profile tmpfs so scratch survives calls", () => {
+    const { run } = setup();
+    const a1 = run([...WW_PROFILE, "--", "true"]);
+    const a2 = run([...WW_PROFILE, "--", "true"]);
+    const bindTmp1 = a1.find((v, i, arr) => v === "--bind" && arr[i + 2] === "/tmp");
+    const bindTmp2 = a2.find((v, i, arr) => v === "--bind" && arr[i + 2] === "/tmp");
+    expect(bindTmp1).toBeTruthy();
+    expect(bindTmp1).toBe(bindTmp2);
+    // The later --bind ... /tmp appears after the profile's --tmpfs /tmp.
+    expect(a1.indexOf("/tmp")).toBeLessThan(a1.lastIndexOf("/tmp"));
   });
 });

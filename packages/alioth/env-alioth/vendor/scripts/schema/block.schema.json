@@ -1,0 +1,274 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "Block Configuration Schema",
+  "description": "JSON Schema for AliothStudio Block configuration (block.json)",
+  "type": "object",
+  "required": [
+    "id",
+    "block",
+    "name",
+    "services",
+    "version",
+    "sharing",
+    "coordinates",
+    "aliothVersion"
+  ],
+  "properties": {
+    "id": {
+      "type": "string",
+      "description": "Block 唯一标识 (kebab-case)"
+    },
+    "namespace": {
+      "type": "string",
+      "pattern": "^[A-Z][a-zA-Z0-9-]*$",
+      "description": "构建期隔离域。同 namespace 内的 factor 才可被 Block 引用。内置: Alioth, Cosmic-Tools。"
+    },
+    "block": {
+      "type": "string",
+      "description": "Block code（如 APPROVE, EXCHANGE 等）"
+    },
+    "name": {
+      "type": "string",
+      "description": "Block 显示名称"
+    },
+    "version": {
+      "type": "string",
+      "pattern": "^\\d+\\.\\d+\\.\\d+$",
+      "description": "Block 发布版本（语义版本）"
+    },
+    "prototypeVersion": {
+      "type": "string",
+      "pattern": "^v\\d+$",
+      "description": "Block 设计原型迭代版本（对应 Pre-Proc/{namespace}/Prototypes/Blocks/{id}/b-v{N}.html 的 N）"
+    },
+    "aliothVersion": {
+      "type": "string",
+      "pattern": "^\\d+\\.\\d+\\.\\d+$",
+      "description": "Alioth 元模型版本。真相源 Meta/backend/alioth-gen/src/lib.rs 的 ALIOTH_MODEL_VERSION；全 namespace 一致"
+    },
+    "services": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "description": "此 Block 依赖的 Factor unit ID 列表"
+    },
+    "coordinates": {
+      "type": "object",
+      "description": "本体三维坐标（预处理阶段从 DB 校验并按 code 解析维度行 id）",
+      "required": [
+        "scene",
+        "factor",
+        "function"
+      ],
+      "properties": {
+        "scene": {
+          "type": "object",
+          "required": [
+            "code",
+            "id"
+          ],
+          "properties": {
+            "code": {
+              "type": "string",
+              "description": "语义码，对应 isahl.zc_id_scene.code"
+            },
+            "id": {
+              "type": "integer",
+              "description": "维度行 id（`isahl.zc_id_*` 的 `uid`），预处理阶段从 code 解析"
+            }
+          }
+        },
+        "factor": {
+          "type": "object",
+          "required": [
+            "code",
+            "id"
+          ],
+          "properties": {
+            "code": {
+              "type": "string",
+              "description": "语义码，对应 isahl.zc_id_factor.code"
+            },
+            "id": {
+              "type": "integer",
+              "description": "维度行 id（`isahl.zc_id_*` 的 `uid`），预处理阶段从 code 解析"
+            }
+          }
+        },
+        "function": {
+          "type": "object",
+          "required": [
+            "code",
+            "id"
+          ],
+          "properties": {
+            "code": {
+              "type": "string",
+              "description": "语义码，对应 isahl.zc_id_function.code"
+            },
+            "id": {
+              "type": "integer",
+              "description": "维度行 id（`isahl.zc_id_*` 的 `uid`），预处理阶段从 code 解析"
+            }
+          }
+        }
+      }
+    },
+    "flows": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "steps": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "id",
+          "name"
+        ]
+      },
+      "description": "声明式操作流水线定义"
+    },
+    "sharing": {
+      "type": "object",
+      "required": [
+        "mode",
+        "ownerModule"
+      ],
+      "description": "Block 归属与共享配置",
+      "properties": {
+        "mode": {
+          "type": "string",
+          "enum": [
+            "single",
+            "shared"
+          ],
+          "description": "single=仅属一个 module; shared=多 module 共享"
+        },
+        "ownerModule": {
+          "type": "string",
+          "pattern": "^[A-Z][a-zA-Z0-9-]*/[a-z][a-z0-9-]*$",
+          "description": "归属 module（格式: {namespace}/{moduleId}）"
+        },
+        "consumers": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "shared 模式必填: 所有消费此 block 的 module 列表"
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "mode": {
+                "const": "shared"
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "consumers"
+            ],
+            "properties": {
+              "consumers": {
+                "minItems": 2
+              }
+            }
+          }
+        }
+      ]
+    },
+    "workbenchPosts": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "description": "此 Block 目标的工作台 Post 标识"
+    },
+    "presets": {
+      "type": "array",
+      "description": "Block 预设变体（定义归块、选择归 module.json#blockAssembly.blocks[].preset）：同一 Block 的 UI/配置变体声明，消解相似块复制；缺省 = 无变体（原生形态）",
+      "items": {
+        "type": "object",
+        "required": ["id", "name"],
+        "properties": {
+          "id": {
+            "type": "string",
+            "pattern": "^[a-z][a-z0-9-]*$",
+            "description": "preset 标识（kebab-case，同块内唯一）"
+          },
+          "name": {
+            "type": "string",
+            "minLength": 1,
+            "description": "预设显示名"
+          },
+          "description": {
+            "type": "string",
+            "description": "变体差异说明（可选）"
+          },
+          "settings": {
+            "type": "object",
+            "description": "变体配置载荷（可选）。声明 settingsSchema 后 MUST 符合该契约；未声明时形状由块实现自定义（向后兼容）"
+          },
+          "settingsSchema": {
+            "type": "object",
+            "description": "变体 settings 的声明式契约（可选；JSON Schema 支持子集：type/enum/required/properties/items/additionalProperties + description/title 元数据）。声明后 check-block-json R16 校验 presets[].settings 符合；未声明 = 不校验（向后兼容）"
+          }
+        }
+      }
+     },
+    "configSteps": {
+      "type": "array",
+      "description": "Block 可配置项声明式 step 闭环（add-block-config-steps）：设计态由 uiSchema+uiMode 自动生成配置面板，运行态执行 handler（按名引用前端 settings 注册表），实例持久化只存用户修改的 stepParams 差量；与 presets 分层（presets=出厂变体组装选型，configSteps=实例级运行时配置）。缺省 = 无运行时可配置项",
+      "items": {
+        "type": "object",
+        "required": ["key", "title", "uiSchema", "uiMode", "handler"],
+        "properties": {
+          "key": {
+            "type": "string",
+            "pattern": "^[a-z][a-z0-9-]*$",
+            "description": "step 标识（kebab-case，同块内唯一；差量持久化的键）"
+          },
+          "title": {
+            "type": "string",
+            "minLength": 1,
+            "description": "配置项标题（经模块 locale 解析，flat dot 键）"
+          },
+          "use": {
+            "type": "string",
+            "description": "复用已注册 step 模板名（可选；复用时仍可覆盖 defaultParams）"
+          },
+          "defaultParams": {
+            "type": "object",
+            "description": "step 缺省参数（缺省值单源；面板缺省 MUST 只取此处，MUST NOT 发明业务语义）"
+          },
+          "uiSchema": {
+            "type": "object",
+            "description": "配置面板表单声明（纯数据；内含表达式 MUST 落 Rhai 文法，MUST NOT 引入模板字符串第二文法）"
+          },
+          "uiMode": {
+            "type": "string",
+            "enum": ["switch", "field", "dialog", "drawer"],
+            "description": "面板渲染形态：switch/field 内联项，dialog/drawer 弹层项"
+          },
+          "handler": {
+            "type": "string",
+            "pattern": "^[a-zA-Z][a-zA-Z0-9_-]*$",
+            "description": "运行态处理器名（前端 settings 注册表按名解析；产物保持纯数据，MUST NOT 内联函数体）；解析失败 fail-loud（点名 stepKey，面板禁用不静默）"
+          }
+        }
+      }
+    }
+  },
+  "additionalProperties": false
+}

@@ -11,6 +11,34 @@ PATCH_FILE="${ALIOTH_PATCH:-/app/packages/alioth/bundle-alioth/cordis.patch.yml}
 # cluster of its own, so a container with neither fails loud.
 ensure_pg() {
   if [ -n "${ALIOTH_DATABASE_URL:-}" ]; then
+    # Optional host-Unix-socket -> container-loopback TCP relay: gives every
+    # consumer (env-alioth pg, AppAgent bridge, ontology-mapping CLI reading
+    # DATABASE_URL) a numeric URL host even when host PG listens on socket/loopback only.
+    if [ -n "${ALIOTH_PG_UNIX_RELAY_SOCKET:-}" ]; then
+      relay_port="${ALIOTH_PG_UNIX_RELAY_PORT:-15432}"
+      if [ ! -S "${ALIOTH_PG_UNIX_RELAY_SOCKET}" ]; then
+        echo "dsh-alioth: PG relay socket missing: ${ALIOTH_PG_UNIX_RELAY_SOCKET}" >&2
+        exit 1
+      fi
+      PG_RELAY_UNIX_SOCKET="${ALIOTH_PG_UNIX_RELAY_SOCKET}" \
+      PG_RELAY_LISTEN_HOST=127.0.0.1 \
+      PG_RELAY_LISTEN_PORT="${relay_port}" \
+        node /app/scripts/pg-unix-relay.mjs > /tmp/pg-unix-relay.log 2>&1 &
+      relay_ready=0
+      for _ in $(seq 1 50); do
+        if node -e "const s=require('net').connect({host:'127.0.0.1',port:Number(process.argv[1])});s.on('connect',()=>{s.destroy();process.exit(0)});s.on('error',()=>process.exit(1))" "${relay_port}" 2>/dev/null; then
+          relay_ready=1
+          break
+        fi
+        sleep 0.1
+      done
+      if [ "${relay_ready}" != "1" ]; then
+        echo "dsh-alioth: PG relay failed to listen on 127.0.0.1:${relay_port}" >&2
+        cat /tmp/pg-unix-relay.log >&2 || true
+        exit 1
+      fi
+    fi
+    export DATABASE_URL="${DATABASE_URL:-$ALIOTH_DATABASE_URL}"
     echo "dsh-alioth: using external database ${ALIOTH_DATABASE_URL%%@*}@${ALIOTH_DATABASE_URL##*@}"
     return
   fi
@@ -51,6 +79,16 @@ if [ -z "${DEEPSEEK_API_KEY:-}" ]; then
 fi
 
 ensure_pg
+# Expose image node_modules (incl. .bin/{tsc,vite,esbuild}) at contentRoot for
+# `prototype-tool.js` and `npx tsc`/`vite` gates; /app itself is ro-bound into bwrap.
+if [ ! -e /data/node_modules ]; then
+  ln -s /app/node_modules /data/node_modules 2>/dev/null || true
+fi
+# Existing named volumes provisioned before scripts/schema was vendored keep
+# their old /data/scripts; fill ONLY the missing schema dir (never overwrite).
+if [ -d /data/scripts ] && [ ! -e /data/scripts/schema ] && [ -d /app/packages/alioth/env-alioth/vendor/scripts/schema ]; then
+  cp -r /app/packages/alioth/env-alioth/vendor/scripts/schema /data/scripts/schema 2>/dev/null || true
+fi
 # Idempotent repair for custom DSH_HOME / persisted profile volumes: ensure @dsh-alioth/*
 # entry packages resolve from the active profile's node_modules before boot.
 DSH_HOME="${DSH_HOME:-${HOME}/.dsh}" DSH_HARNESS_ROOT=/deepseek-harness bash /app/scripts/link-dsh-profiles.sh

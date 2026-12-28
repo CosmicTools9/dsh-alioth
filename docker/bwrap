@@ -12,15 +12,20 @@
 # keeps the mount-namespace file-effect confinement (ro-bind /, tmpfs /tmp,
 # writable workspace binds) fully intact while making the sandbox usable.
 #
-# Cargo home fix: bwrap's profile bind-mounts `/` (and `/usr/local`) read-only
-# and mounts `/tmp` as a fresh tmpfs on every call. The image's default
+# Cargo home fix: bwrap's profile bind-mounts individual top-level dirs (or `/`)
+# read-only and mounts `/tmp` as a fresh tmpfs on every call. The image's default
 # CARGO_HOME=/usr/local/cargo is therefore read-only inside sandboxed bash,
 # while an ad-hoc `/tmp/cargo-home` loses its crate cache between bash calls.
 # For workspace-write invocations (detected by `--tmpfs /tmp` plus the harness's
-# first `--bind <ws> <ws>` workspace root) we mount a dedicated persistent
-# per-workspace cargo cache directory writable inside bwrap and point CARGO_HOME
-# at it via `--setenv`. The host `/usr/local/cargo` toolchain dir and
-# RUSTUP_HOME=/usr/local/rustup stay read-only inside the sandbox.
+# first `--bind <ws> <ws>` workspace root) we:
+#   1. mount a dedicated persistent per-workspace CARGO_HOME and point CARGO_HOME at it;
+#   2. bind a dedicated persistent per-workspace scratch dir over `/tmp` (appended
+#      after the profile's `--tmpfs /tmp` so the later mount wins), keeping scratch
+#      files and visual-verify leases across bash calls while isolating namespaces;
+#   3. ro-bind the shared content-root Meta tool/framework trees (`scripts`,
+#      `.agents`, `Framework`, `Meta`, etc.) and `/app` (image node_modules), ONLY
+#      when disjoint from the writable workspace root — sibling tenant namespaces
+#      under `/data/Pre-Proc/<other>` and `/data/dsh-home` stay invisible to bwrap.
 set -u
 
 REAL_BWRAP="${ALIOTH_REAL_BWRAP:-/usr/bin/bwrap}"
@@ -28,7 +33,6 @@ REAL_BWRAP="${ALIOTH_REAL_BWRAP:-/usr/bin/bwrap}"
 args=()
 ws_root=""
 has_tmpfs=0
-in_ro=0
 i=0
 argv=("$@")
 n=${#argv[@]}
@@ -53,9 +57,13 @@ while (( i < n )); do
 done
 
 cargo_home_dir=""
-extra=()
+scratch_dir=""
+tmp_base_root="${ALIOTH_TMP_HOME_BASE:-}"
 if (( has_tmpfs == 1 )) && [[ -n "$ws_root" ]]; then
   base="${ALIOTH_CARGO_HOME_BASE:-/data/alioth/cargo-homes}"
+  if [[ -z "$tmp_base_root" ]]; then
+    tmp_base_root="$(dirname "$base")/ws-tmp"
+  fi
   if mkdir -p "$base" 2>/dev/null && [[ -w "$base" ]]; then
     raw_base="$(basename "$ws_root")"
     slug="$(printf '%s' "$raw_base" | tr -c 'A-Za-z0-9._-' '_' | cut -c1-40)"
@@ -68,8 +76,35 @@ if (( has_tmpfs == 1 )) && [[ -n "$ws_root" ]]; then
       fi
       cargo_home_dir="$cand"
     fi
+    if mkdir -p "${tmp_base_root%/}" 2>/dev/null && [[ -w "${tmp_base_root%/}" ]]; then
+      scand="${tmp_base_root%/}/${slug}-${crc}"
+      if mkdir -p "$scand" 2>/dev/null && [[ -w "$scand" ]]; then
+        scratch_dir="$scand"
+      fi
+    fi
   fi
 fi
+
+# Content root holding Meta scripts/.agents/Framework (default parent of Pre-Proc root).
+content_root="${ALIOTH_CONTENT_ROOT:-${PROTOTYPE_TOOL_ROOT:-}}"
+if [[ -z "$content_root" ]]; then
+  content_root="$(dirname "${ALIOTH_PRE_PROC_ROOT:-/data/Pre-Proc}")"
+fi
+
+# Candidate read-only shared mounts (absolute paths).
+ro_candidates=()
+for rel in scripts .agents Framework Gateway SSO Meta Ext-adapter docs Pre-Proc/Alioth Cargo.toml pnpm-workspace.yaml tsconfig.json; do
+  ro_candidates+=("${content_root%/}/${rel}")
+done
+ro_candidates+=("/app")
+
+# Disjointness guard: never mount a shared ro tree over the writable workspace
+# root or any ancestor/descendant of it (keeps namespace isolation intact).
+disjoint_from_ws() {
+  local src="$1"
+  [[ -n "$ws_root" ]] || return 1
+  [[ "$src" != "$ws_root" && "$src" != "$ws_root/"* && "$ws_root" != "$src/"* ]]
+}
 
 # Insert extra bwrap flags before the `--` command separator so they are parsed
 # as bwrap options, never passed to the sandboxed command.
@@ -80,6 +115,14 @@ for a in "${args[@]}"; do
     if [[ -n "$cargo_home_dir" ]]; then
       final+=(--bind "$cargo_home_dir" "$cargo_home_dir" --setenv CARGO_HOME "$cargo_home_dir")
     fi
+    if [[ -n "$scratch_dir" ]]; then
+      final+=(--bind "$scratch_dir" /tmp)
+    fi
+    for src in "${ro_candidates[@]}"; do
+      if [[ -e "$src" ]] && disjoint_from_ws "$src"; then
+        final+=(--ro-bind "$src" "$src")
+      fi
+    done
     inserted=1
   fi
   final+=("$a")

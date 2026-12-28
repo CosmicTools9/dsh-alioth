@@ -302,8 +302,8 @@ ENV DSH_WEB_PORT=3100 \
 # Entry/check scripts (root-owned, world-readable, executable) and the data
 # volume, then drop to the non-root node user — Postgres refuses to run as root,
 # and the cluster lives under /data (metadata-only chown, no data copy).
-COPY dsh-alioth/scripts/docker-entry.sh dsh-alioth/scripts/docker-check.sh /app/scripts/
-RUN chmod +x /app/scripts/docker-entry.sh /app/scripts/docker-check.sh \
+COPY dsh-alioth/scripts/docker-entry.sh dsh-alioth/scripts/docker-check.sh dsh-alioth/scripts/pg-unix-relay.mjs /app/scripts/
+RUN chmod +x /app/scripts/docker-entry.sh /app/scripts/docker-check.sh /app/scripts/pg-unix-relay.mjs \
   && chmod 0755 /opt/alioth-tools /opt/alioth-bridge/app_agent_verify_bridge /opt/alioth-bridge/ontology-gen-bridge /opt/alioth-tools/ontology-mapping \
   && mkdir -p /data/Pre-Proc \
   && chown -R node:node /app /opt/alioth-bridge /opt/alioth-tools \
@@ -317,6 +317,8 @@ EXPOSE 3100 3900
 # `esbuild`, and production node_modules does not place esbuild at the root .bin.
 RUN ln -sf "$( (ls -d /app/node_modules/.pnpm/@esbuild+linux-arm64@*/node_modules/@esbuild/linux-arm64/bin/esbuild 2>/dev/null || ls -d /app/node_modules/.pnpm/@esbuild+linux-x64@*/node_modules/@esbuild/linux-x64/bin/esbuild) | head -1 )" /usr/local/bin/esbuild \
  && ln -sf /usr/local/bin/esbuild /app/node_modules/.bin/esbuild \
+ && ln -sf /app/node_modules/.bin/tsc /usr/local/bin/tsc \
+ && ln -sf /app/node_modules/.bin/vite /usr/local/bin/vite \
  && chown -h node:node /usr/local/bin/esbuild /app/node_modules/.bin/esbuild \
  && HOME=/home/node DSH_HOME=/home/node/.dsh DSH_HARNESS_ROOT=/deepseek-harness bash /app/scripts/link-dsh-profiles.sh \
  && chown -R node:node /home/node/.dsh \

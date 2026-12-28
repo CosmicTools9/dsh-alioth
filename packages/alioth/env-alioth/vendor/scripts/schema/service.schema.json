@@ -1,0 +1,130 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "Service Configuration Schema",
+  "description": "JSON Schema for AliothStudio Service configuration (service.json).",
+  "type": "object",
+  "required": ["namespace", "version"],
+  "properties": {
+    "id": {
+      "type": "string",
+      "description": "Service 唯一标识 (kebab-case)"
+    },
+    "namespace": {
+      "type": "string",
+      "pattern": "^[A-Z][a-zA-Z0-9-]*$",
+      "description": "构建期隔离域。同 namespace 内的 service 才可被 Scene 引用。内置: Alioth, Cosmic-Tools。"
+    },
+    "version": {
+      "type": "string",
+      "pattern": "^\\d+\\.\\d+\\.\\d+$",
+      "description": "Service 发布版本（语义版本）"
+    },
+    "domain": {
+      "type": "string",
+      "description": "Service 所属业务域分类"
+    },
+    "services": {
+      "type": "array",
+      "description": "服务的**端点声明面**（唯一在用契约；守护门禁 = scripts/check/check-service-declaration-conformance.ts）。每项 = 一个已实现端点的声明：crud_routes/crud_routes_with_refs 工厂展开的路由，或 handlers 中显式注册的路由。MUST NOT 与 dtoDependencies（DTO 依赖的 service id 列表）混用——后者才是「关联 service」语义。",
+      "items": {
+        "type": "object",
+        "required": ["endpoint"],
+        "properties": {
+          "endpoint": {
+            "type": "string",
+            "pattern": "^(GET|POST|PUT|DELETE|PATCH) /",
+            "description": "HTTP 动词 + 路径（如 `GET /certification-plans`；路径参数归一为 `/{id}`）"
+          },
+          "purpose": {
+            "type": "string",
+            "description": "该端点的用途（前端契约说明）"
+          },
+          "operationId": {
+            "type": "string",
+            "description": "流程/操作契约 id；存在时该端点参与操作契约解析，MUST 在当前 NS 内唯一"
+          },
+          "inputContractRef": {
+            "type": "string",
+            "description": "生成输入契约引用（OpenAPI/Zod schema 名或内容地址），MUST NOT 内联手写字段数组"
+          },
+          "outputContractRef": {
+            "type": "string",
+            "description": "生成输出契约引用；缺失时该操作不得声明具备流程输出能力"
+          },
+          "handler": {
+            "type": "string",
+            "description": "NS 组合根注册执行体键；流程派发使用该键，不直接拼 HTTP"
+          },
+          "confirmation": {
+            "type": "string",
+            "enum": ["none", "explicit"],
+            "description": "执行前确认策略；缺省 none"
+          }
+        },
+        "additionalProperties": true
+      }
+    },
+    "layer": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 9,
+      "description": "分层序号（0=基础设施, 9=应用层）"
+    },
+    "dtoDependencies": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "description": "DTO 依赖的其他 service ID"
+    },
+    "dtoExposes": {
+      "type": "object",
+      "description": "暴露给其他 service 的 DTO 接口",
+      "properties": {
+        "refs": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "queries": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "publishes": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "description": "发布的事件类型列表"
+    },
+    "subscribes": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "description": "订阅的事件类型列表"
+    },
+    "backendCrate": {
+      "type": "string",
+      "description": "后端 Cargo crate 名称"
+    },
+    "hasBackend": {
+      "type": "boolean",
+      "description": "是否有后端实现"
+    },
+    "hasFrontend": {
+      "type": "boolean",
+      "description": "是否有前端实现"
+    },
+    "ontology": {
+      "type": "object",
+      "description": "Service 的本体映射（entities 数组）"
+    }
+  },
+  "additionalProperties": true
+}

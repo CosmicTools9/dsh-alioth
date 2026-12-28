@@ -1,0 +1,246 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "App Configuration Schema",
+  "description": "JSON Schema for AliothStudio App configuration (app.json).",
+  "type": "object",
+  "required": ["id", "code", "namespace", "name", "version", "status"],
+  "properties": {
+    "id": {
+      "type": "string",
+      "description": "App 唯一标识（per-namespace 唯一）"
+    },
+    "code": {
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9-]*$",
+      "description": "App 代码标识（用户指定业务 kebab-case 原样保留；未指定时 AI 生成 ai- 前缀）"
+    },
+    "namespace": {
+      "type": "string",
+      "pattern": "^[A-Z][a-zA-Z0-9-]*$",
+      "description": "构建期隔离域。同 namespace 内的 module/scene 才可被 App 引用。"
+    },
+    "name": {
+      "type": "string",
+      "description": "App 展示名称"
+    },
+    "description": {
+      "type": "string",
+      "description": "App 功能描述"
+    },
+    "version": {
+      "type": "string",
+      "pattern": "^\\d+\\.\\d+\\.\\d+$",
+      "description": "App 发布版本（语义版本）"
+    },
+    "status": {
+      "type": "string",
+      "enum": ["developing", "active", "deprecated", "archived"],
+      "description": "App 开发状态"
+    },
+    "environment": {
+      "type": "string",
+      "enum": ["development", "staging", "production"],
+      "description": "部署环境"
+    },
+    "deploymentMode": {
+      "type": ["string", "null"],
+      "enum": [null, "standalone", "embedded"],
+      "description": "部署模式：standalone（独立部署）、embedded（嵌入已有 Gateway）"
+    },
+    "endpointUrl": {
+      "type": ["string", "null"],
+      "format": "uri",
+      "description": "API 端点 URL（null 表示自动发现）"
+    },
+    "host": {
+      "type": "string",
+      "enum": ["gateway", "dubhe-agent"],
+      "description": "Web 宿主；缺省为 gateway，command 壳仅允许 dubhe-agent"
+    },
+    "shell": {
+      "type": "string",
+      "enum": ["command"],
+      "description": "可选 Web 壳变体；仅 DubheAgent 支持 command"
+    },
+    "config": {
+      "type": "object",
+      "description": "App 组合配置",
+      "properties": {
+        "modules": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "引入的 module id。引入 module 即自动包含其 blockAssembly.blocks 声明的所有 block。"
+        },
+        "blocks": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "App 归属同步面：块的 sharing.ownerModule 所属模块已列入本 app 的 modules[] 时 MUST 列全（scripts/ns/sync-app-block-ownership.ts 按 ownerModule 机械回填缺失项，check-app-frontend-isolation 以本字段计算 App 隔离特征）；无任何 module 登记的独立块亦 MAY 声明。每个 id MUST 在同 ns 有对应 block.json（check-composition C3）。"
+        },
+        "ui": {
+          "type": "object",
+          "description": "App 级 UI 默认（经 GET /api/apps 的 config.ui 原样下发；语义由前端解释）。规约 = openspec/specs/workspace-dock :: app-dock-default-declaration",
+          "properties": {
+            "aiDock": {
+              "type": "object",
+              "description": "AI 助理工作区默认开合：defaultOpen 进入该 App 视角时默认打开；defaultExpanded 置扩展宽度（窗口 40%）。仅桌面档生效。",
+              "properties": {
+                "defaultOpen": {
+                  "type": "boolean",
+                  "description": "进入 App 视角时默认打开 AI 工作区（桌面档；同一 App 入口只生效一次）"
+                },
+                "defaultExpanded": {
+                  "type": "boolean",
+                  "description": "进入 App 视角时把工作区置为扩展宽度（窗口 40%）"
+                }
+              },
+              "additionalProperties": false
+            }
+          },
+          "additionalProperties": false
+        },
+        "platformWorkspaces": {
+          "type": "array",
+          "description": "DubheAgent 平台工作区 opt-in（缺省 = 不装配；生成器 scripts/gen-dubhe-workspaces.ts 消费）。值域 = 平台工作区 id；重复值非法。",
+          "items": {
+            "type": "string",
+            "enum": ["knowledge", "ask-data"]
+          },
+          "uniqueItems": true
+        }
+      },
+      "additionalProperties": false
+    },
+    "permissions": {
+      "type": "object",
+      "description": "App 级泛用权限配置",
+      "properties": {
+        "defaultRoles": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "应用的默认角色列表（Gateway 权限解析基准）"
+        },
+        "publicPaths": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "无需认证的公开路径（如 /login, /register）"
+        },
+        "adminRoles": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "管理员角色（可访问所有模块）"
+        }
+      },
+      "additionalProperties": false
+    },
+    "routing": {
+      "type": "object",
+      "description": "App 路由配置",
+      "properties": {
+        "base": {
+          "type": "string",
+          "pattern": "^/",
+          "description": "App 基础路径（Gateway 挂载路径）"
+        },
+        "defaultRoute": {
+          "type": "string",
+          "pattern": "^/",
+          "description": "应用默认落地页面"
+        }
+      },
+      "additionalProperties": false
+    },
+    "brand": {
+      "type": "object",
+      "description": "App 品牌视觉配置",
+      "properties": {
+        "primary": {
+          "type": "string",
+          "pattern": "^\\d+(\\.\\d+)?%?\\s+\\d+(\\.\\d+)?%?\\s+\\d+(\\.\\d+)?%?$",
+          "description": "主色（HSL 色值，格式 'H S% L%'）"
+        },
+        "logo": {
+          "type": ["string", "null"],
+          "description": "Logo 资源路径（null 表示使用默认）"
+        },
+        "logoDark": {
+          "type": ["string", "null"],
+          "description": "深色主题 Logo 资源路径（null 表示复用 logo）"
+        },
+        "loginHero": {
+          "type": ["string", "null"],
+          "description": "登录页主视觉资源路径（null 表示使用中性背景）"
+        }
+      },
+      "additionalProperties": false
+    },
+    "navigation": {
+      "type": "array",
+      "description": "App 导航结构（菜单分组，驱动 app.tsx 的 NAV_GROUPS）",
+      "items": {
+        "type": "object",
+        "properties": {
+          "group": {
+            "type": "string",
+            "description": "导航分组名"
+          },
+          "icon": {
+            "type": "string",
+            "description": "分组图标（ICONS 映射键）"
+          },
+          "modules": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "该分组包含的 module id 列表"
+          }
+        },
+        "required": ["group", "modules"],
+        "additionalProperties": false
+      }
+    },
+    "goal": {
+      "type": "string",
+      "description": "App 核心目标描述"
+    },
+    "non_scope": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "description": "明确排除的功能范围"
+    },
+    "min_alioth_version": {
+      "type": "string",
+      "pattern": "^\\d+\\.\\d+\\.\\d+$",
+      "description": "最低 Alioth 版本要求"
+    }
+  },
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "shell": { "const": "command" }
+        },
+        "required": ["shell"]
+      },
+      "then": {
+        "required": ["host"],
+        "properties": {
+          "host": { "const": "dubhe-agent" }
+        }
+      }
+    }
+  ],
+  "additionalProperties": false
+}
