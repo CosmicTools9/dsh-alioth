@@ -19,7 +19,7 @@
  * @module @dsh-alioth/tool-alioth-workflow
  */
 import type { Context } from "@deepseek-ai/cordis";
-import { provisionPrototypeRoot } from "@dsh-alioth/env-alioth";
+import { ensureNamespaceFaces, provisionPrototypeRoot } from "@dsh-alioth/env-alioth";
 import { existsSync } from "node:fs";
 import path from "node:path";
 import { readdir, readFile } from "node:fs/promises";
@@ -132,6 +132,8 @@ export function apply(ctx: Context, config: Config): void {
       provisionPrototypeRoot(preProcRoot, contentRoot);
       provisioned = true;
     }
+    // Cheap (<1ms) and must also cover namespaces registered AFTER first workflow call.
+    ensureNamespaceFaces(preProcRoot);
     return { contentRoot };
   }
   const adapterCache = new Map<string, Adapter>();

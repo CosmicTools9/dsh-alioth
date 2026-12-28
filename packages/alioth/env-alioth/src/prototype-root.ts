@@ -11,7 +11,7 @@
  * @module @dsh-alioth/env-alioth/prototype-root
  */
 
-import { cpSync, existsSync, lstatSync, mkdirSync, readFileSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs'
+import { cpSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 
@@ -285,7 +285,27 @@ export function provisionPrototypeRoot(preProcRoot: string, contentRoot = path.d
     )
   }
 
+  ensureNamespaceFaces(resolvedPreProc)
+
   return { contentRoot: resolvedContent, preProcRoot: resolvedPreProc, preProcLinked }
+}
+
+/**
+ * dsh-alioth creates user namespaces at `Pre-Proc/<ns>` via `auth-alioth.ensureWorkspace`
+ * (containing `Apps/`, `Prototypes/`, `Sources/`), without upstream's `Cargo.toml` or
+ * `gateway-host/` face marker. Upstream gate scripts enumerate namespaces through
+ * `ns-mounts.isNsFace`, which requires `Cargo.toml` or `gateway-host` to exist — otherwise
+ * `capability-catalog.ts <ns>` reports `未知 namespace` and module gates cannot run.
+ * Materialize ONLY an empty `gateway-host/` marker directory (never `Cargo.toml`, so
+ * Cargo workspace resolution is untouched and nothing executable is implied).
+ */
+export function ensureNamespaceFaces(preProcRoot: string): void {
+  if (!existsSync(preProcRoot)) return
+  for (const entry of readdirSync(preProcRoot, { withFileTypes: true })) {
+    if (!entry.isDirectory() && !entry.isSymbolicLink()) continue
+    if (entry.name.startsWith('.')) continue
+    mkdirSync(path.join(preProcRoot, entry.name, 'gateway-host'), { recursive: true })
+  }
 }
 
 /** Remove a provisioned content root's copied assets (tests). */

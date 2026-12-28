@@ -210,6 +210,7 @@ export { inspectModelArtifacts, parseModelSource, requireModelSource, resolveMod
 // A raw connection for tools that only need the database (no model snapshot).
 export { acquirePostgres, createSerialLane, type PgHandle } from './pg.ts'
 export {
+  ensureNamespaceFaces,
   provisionPrototypeRoot,
   removeProvisionedAssets,
   VENDOR_ROOT,

@@ -1,9 +1,10 @@
 import { mkdtemp, readFile, readdir, rm } from "node:fs/promises";
-import { readFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 import {
+  ensureNamespaceFaces,
   provisionPrototypeRoot,
   removeProvisionedAssets,
   VENDOR_ROOT,
@@ -59,6 +60,23 @@ describe("provisionPrototypeRoot standalone content root", () => {
         }
       }
       expect([...missing].sort()).toEqual([]);
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it("marks late-registered user namespaces as ns faces without adding Cargo.toml", async () => {
+    const root = await mkdtemp(path.join(tmpdir(), "ns-face-test-"));
+    try {
+      const preProcRoot = path.join(root, "Pre-Proc");
+      mkdirSync(path.join(preProcRoot, "U-early", "Apps"), { recursive: true });
+      provisionPrototypeRoot(preProcRoot, path.join(root, "content"));
+      mkdirSync(path.join(preProcRoot, "U-late", "Apps"), { recursive: true });
+      // Namespace registered AFTER provisionPrototypeRoot: workflow's per-call hook adds face.
+      ensureNamespaceFaces(preProcRoot);
+      expect(existsSync(path.join(preProcRoot, "U-early", "gateway-host"))).toBe(true);
+      expect(existsSync(path.join(preProcRoot, "U-late", "gateway-host"))).toBe(true);
+      expect(existsSync(path.join(preProcRoot, "U-late", "Cargo.toml"))).toBe(false);
     } finally {
       await rm(root, { recursive: true, force: true });
     }
