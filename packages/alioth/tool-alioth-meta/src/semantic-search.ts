@@ -28,7 +28,7 @@ export function registerSemanticSearch(ctx: Context, loadEntries: (ctx: Context)
       query: {
         type: 'string',
         required: true,
-        description: 'Free-form concept description in any language (e.g. "库存余额", "purchase order").',
+        description: 'Free-form concept description in any language (e.g. "采购申请" or "inventory balance" — both verified top-1 hits in current registry).',
       },
       topK: {
         type: 'number',

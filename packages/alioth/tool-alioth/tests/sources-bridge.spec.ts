@@ -11,6 +11,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { apply } from "../src/index.ts";
+import type { ScaffoldOpenHandle } from "../src/scaffold-entity-verify.ts";
 import {
   maskDatabaseUrl,
   runBridgeGenerate,
@@ -59,6 +60,12 @@ function mountTool(
   apply(fakeCtx as never, {
     preProcRoot,
     approvalMode: "bypass",
+    scaffoldOpenRefHandle: (async () => ({
+      query: async () => ({
+        rows: [{ table_name: "zc_id_demo-item" }, { table_name: "zc_id_object" }],
+      }),
+      close: async () => {},
+    })) as unknown as ScaffoldOpenHandle,
     ...extraConfig,
   });
   return tools.get("alioth_sources_scaffold")!;
@@ -323,5 +330,57 @@ describe("alioth_sources_scaffold bridge integration", () => {
       ),
     ).toBe("// bridge lib");
     expect(existsSync(path.join(preProc, "Demo", "Cargo.toml"))).toBe(true);
+  });
+
+  it("rejects fabricated entity table or inherits before writing any files", async () => {
+    const root = makeDir("fake-table");
+    const preProc = path.join(root, "Pre-Proc");
+    mkdirSync(path.join(root, "Framework", "backend", "common"), {
+      recursive: true,
+    });
+    mkdirSync(path.join(root, "Framework", "backend", "crud"), {
+      recursive: true,
+    });
+    writeFileSync(
+      path.join(root, "Framework", "backend", "common", "Cargo.toml"),
+      '[package]\nname="common"',
+    );
+    writeFileSync(
+      path.join(root, "Framework", "backend", "crud", "Cargo.toml"),
+      '[package]\nname="crud"',
+    );
+    const binaryPath = writeStubBinary("console.log('should not run')");
+    const tool = mountTool(preProc, {
+      genBridgeBin: binaryPath,
+      modelSchemaDatabaseUrl: "postgres://ro@127.0.0.1:5432/refdb",
+      cargoVerify: "off",
+      scaffoldOpenRefHandle: (async () => ({
+        query: async () => ({ rows: [{ table_name: "zc_id_object" }] }),
+        close: async () => {},
+      })) as unknown as ScaffoldOpenHandle,
+    });
+    await expect(
+      tool.execute(
+        {
+          namespace: "Demo",
+          services: [
+            {
+              id: "inv",
+              domain: "demo",
+              layer: 1,
+              entities: [
+                {
+                  name: "Item",
+                  table: "isahl.zc_id_demo-item",
+                  inherits: "isahl.zc_id",
+                },
+              ],
+            },
+          ],
+        } as never,
+        { callId: "c-fake" },
+      ),
+    ).rejects.toThrow(/在参考库 isahl schema 中不存在/);
+    expect(existsSync(path.join(preProc, "Demo"))).toBe(false);
   });
 });

@@ -25,6 +25,7 @@ import type {} from '@deepseek-ai/dsh-user-approval'
 import { findFrameworkBackend, runBridgeGenerate, verifyCargoCompile, type CargoVerifyMode } from './gen-bridge.ts'
 import { runVerifyBridge } from './verify-bridge.ts'
 import { ensureModelSchemaRefDatabase } from './model-schema-ref.ts'
+import { verifyScaffoldEntityTables, type ScaffoldOpenHandle } from './scaffold-entity-verify.ts'
 import { registerKnowledgeVerifyTools } from './knowledge-verify-tools.ts'
 import { registerModelingBridgeTools } from './modeling-tools.ts'
 import { registerAppAgentTools } from './app-agent-tools.ts'
@@ -44,6 +45,8 @@ export interface Config {
   approvalMode?: 'required' | 'bypass'
   /** `ontology-gen-bridge` binary path (fallback env `ALIOTH_GEN_BRIDGE_BIN`). */
   genBridgeBin?: string
+  /** Test seam for opening the reference DB when verifying scaffold entity tables (defaults to env-alioth `acquirePostgres`). */
+  scaffoldOpenRefHandle?: ScaffoldOpenHandle
   /** `app_agent_verify_bridge` binary path (fallback env `ALIOTH_VERIFY_BRIDGE_BIN`). */
   verifyBridgeBin?: string
   /** DSN handed to `app_agent_verify_bridge` for AppAgent `ctx.pool` tools (fallback env `ALIOTH_DATABASE_URL`; empty string forces offline pool). */
@@ -967,6 +970,8 @@ export function apply(ctx: Context, config: Config): void {
       + 'generated legs; never an empty mount-only shell). Services with zero entities get contract '
       + 'service.json only (bridge codegen deferred until entities are declared). Existing namespace '
       + 'Cargo.toml is kept and updated idempotently by the bridge (members + workspace dependencies). '
+      + 'Before any file is written, every declared entity table and inherits parent table must exist '
+      + 'in the reference DB isahl schema (fabricated names fail fast with zero files written). '
       + 'Requires configured ALIOTH_GEN_BRIDGE_BIN. Reference DB (carrying physical isahl tables for '
       + 'information_schema introspection) resolves from modelSchemaDatabaseUrl / '
       + 'ALIOTH_MODEL_SCHEMA_DATABASE_URL, or auto-provisions an isolated <db>_model_ref database on the '
@@ -1000,8 +1005,8 @@ export function apply(ctx: Context, config: Config): void {
                 additionalProperties: false,
                 properties: {
                   name: { type: 'string', required: true },
-                  table: { type: 'string', required: true },
-                  inherits: { type: 'string', required: true },
+                  table: { type: 'string', required: true, description: 'Real physical table code (bare zc_id_... or isahl.-prefixed); verified against the reference DB.' },
+                  inherits: { type: 'string', required: true, description: 'Real parent/base table code (bare like zc_id_object, isahl. prefix optional); must exist in the reference DB, never a made-up name.' },
                   coordinates: {
                     type: 'object',
                     additionalProperties: false,
@@ -1153,6 +1158,19 @@ export function apply(ctx: Context, config: Config): void {
             throw new Error(`alioth_sources_scaffold: Framework/backend (common, crud) not resolvable above ${nsRoot} — set ALIOTH_PRE_PROC_ROOT under a provisioned content root or AliothMeta Pre-Proc`)
           }
         }
+      }
+
+      // 写任何文件前先核验即将写入的实体 table / inherits 在参考库 isahl schema 中真实存在。
+      const entityClaims = servicePlans
+        .filter(plan => plan.entitiesCount !== null && plan.entitiesCount > 0)
+        .flatMap(plan => (plan.service.entities ?? []).map(entity => ({
+          serviceId: plan.service.id,
+          entityName: entity.name,
+          table: entity.table,
+          inherits: entity.inherits,
+        })))
+      if (entityClaims.length > 0) {
+        await verifyScaffoldEntityTables(modelSchemaDatabaseUrl, entityClaims, config.scaffoldOpenRefHandle)
       }
 
       const written: string[] = []

@@ -96,7 +96,7 @@
 - 全套 `pnpm run test` 51 files / 696 passed | 1 skipped；composed 冒烟 26 工具注册、doctor core 绿（一次性库 + fixture 源）。
 - 门禁：lint（`--deny-warnings`）、strip-only、typecheck、tree-assembly、versions、vendor、dicts 全绿。
 
-## 2026-12-26 AppAgent 能力差距复评与对齐轮次（现行口径）
+## 2026-12-26 AppAgent 能力差距复评与对齐轮次（历史轮次记录；最新收口见文末 2026-12-28 节）
 
 基准：AliothMeta HEAD `acd9b1b1e0`（`dialog_loop` + `tool_face.rs` 33 pipeline tools / 27 step tools + 8 个
 `skill-adapters/*.yaml` + `load_skill`/`iron_rules.md`）；dsh 侧模型面 40 个 `alioth_*` 工具 + 通用桥
@@ -247,10 +247,10 @@
   - ONNX session 按 `(model, endpoint, dtype, cacheDir)` 进程内复用；`cacheDir` 默认 `~/.cache/dsh-alioth-embeddings`（`DSH_EMBEDDING_CACHE_DIR` 可覆盖），Dockerfile 显式设 `DSH_EMBEDDING_CACHE_DIR=/data/alioth/embedding-cache`（落在持久卷 `/data` 下、归 `node` 用户所有，容器重建不必重下模型）。
   - **缓存配置指纹**：`meta.json` 新增 `fingerprint`（`<model>|dtype=<dtype>|maxChars=<n>|pool=mean`，来自 `embedder.fingerprint`），缓存命中同时校验 `model`、`entriesHash`、`fingerprint`——**旧的 fp32 缓存（无 `fingerprint` 字段）或不同 dtype/maxChars 的缓存不会被 q8 查询静默复用**，而是自动重建一次。
   - 读缓存校验 `entries.length` 与 `vectors.bin` 字节数严格匹配；写入采用 `.tmp` + `rename` 且 `meta.json` 最后落盘；并发 miss 构建经 `inFlightBuilds` 去重共享同一 Promise；检索用有界 top-K 插入替代每次分配+排序 1.5 万个对象。
-  - **工具描述示例校准**：原描述写死的示例「"库存余额"/"inventory balance" hits `库存-账户金额`（`zc_id_inve-money`）」在活库 `isahl_meta.meta_collections` 中**并不存在该表**（仅单元测试假数据里有），实测命中也是其它表。已换成真实活库且实测 top-1 命中的示例：`"采购申请" hits 审批-采购申请`（`zc_id_appr-purchase`，实测 score 0.648）与 `"inventory balance" hits 状态-库存`（`zc_id_stus-inventory`，实测 score 0.574），模型面 golden 快照已同步。
+  - **工具描述示例校准**：原描述写死的示例「"库存余额"/"inventory balance" hits `库存-账户金额`（`zc_id_inve-money`）」在活库 `isahl_meta.meta_collections` 中**并不存在该表**（仅单元测试假数据里有），实测命中也是其它表。  已换成真实活库且实测 top-1 命中的示例：`"采购申请" hits 审批-采购申请`（`zc_id_appr-purchase`）与 `"inventory balance" hits 状态-库存`（`zc_id_stus-inventory`），模型面 golden 快照已同步（2026-12-28 在 15,954 条活库词条复测二者仍为 top-1 实体命中；分数随词条/精度配置有小幅波动，不写死为常量）。
 - 容器 A/B 实测（同一干净镜像 `dsh-alioth:align-e2e`，真实模型 `Xenova/bge-small-zh-v1.5` 实时下载，真实 `aliothstudio_dev` 的 **15,678 条词条**，空 `dataRoot` 从零建索引）：
-  - 未修复基线（`--memory=2g --memory-swap=2g`）：**12.5s 即被内核 OOM SIGKILL（exit 137）**，`BUILD_OK` 从未输出。
-  - 修复后 `--memory=2g`（默认 `node` uid=1000 用户、非 root）：**rc=0，85.9s 建完 15,678 条索引，`maxRSS=447MB`，cgroup `memory.peak=0.534GiB`（约 547MB），`memory.events` 的 `oom=0 oom_kill=0`**；二次打开缓存命中 `93ms` 返回，`maxRSS` 稳定。
+  - 未修复基线（`--memory=2g --memory-swap=2g`）：在输出 `BUILD_OK` 前进程终止。更正（2026-12-28）：原记录写的「12.5s / exit 137」在留存日志 `/tmp/oom-baseline.log`（仅 2 行，`uid=0`，无耗时与退出码记录）中无出处，已撤回该精确数字；且基线以 `uid=0` 运行而修复后两组以 `uid=1000` 运行，非严格同条件 A/B。留存日志可直接佐证的仅是：基线未完成建索引即终止，而修复后 1g/2g 两组均 `rc=0`、`BUILD_OK` 且 `oom_kill=0`。
+  - 修复后 `--memory=2g`（默认 `node` uid=1000 用户、非 root）：**rc=0，86.0s 建完 15,678 条索引（日志原文 `BUILD_OK in 86.0s`），`maxRSS=447MB`，cgroup `memory.peak=0.534GiB`（约 547MB），`memory.events` 的 `oom=0 oom_kill=0`**；二次打开缓存命中 `93ms` 返回，`maxRSS` 稳定。
   - 修复后 **`--memory=1g`（仅给 1GB 内存硬上限）**：**rc=0，84.7s 建完，`maxRSS=409MB`，cgroup `memory.peak=0.392GiB`（约 401MB），`oom_kill=0`**；5 个检索探针全部在 15–47ms 返回。
   - 最终修订版（`maxChars` 字符截断 + `fingerprint` 缓存指纹 + Dockerfile ENV 持久卷缓存路径）在 **`--memory=1g` + `/data` 真实命名卷拓扑**下三连续进程复测：
     ① 首次冷建索引 **48.2s**、`maxRSS=421MB`、cgroup 峰值 **`0.527GiB`**、`oomKill=0`，模型权重落盘 `/data/alioth/embedding-cache`（属主 `node:node`），`meta.json` 含完整指纹；
@@ -285,3 +285,16 @@
   - **诚实保留的边界**：在**确实声明了 `debug_*` 的调试步骤**（当前仅上游 `alioth-gui` 指定调试步骤）内，`code` 与 `debug_eval` 仍是完整 Node 权限执行（与上游 AppAgent 的 CDP 调试工具一致），静态参数守卫不声称能判定任意 JS 运行期的文件写入；能绕过普通步骤写面的路径已被步骤工具面闸门关死。
 - **`ALIOTH_MODEL_SOURCE` 未配置时报错只有 `Cannot read properties of undefined (reading 'startsWith')`**：根因是 `env-alioth/src/index.ts` 的 `ready()`（`ensureNow`）与 `modelInfo()` 直接调 `parseModelSource(this.config.modelSource)`，绕过了同文件已有的 `requireModelSource`；`cordis.patch.yml` 传入的 `process.env.ALIOTH_MODEL_SOURCE` 在 env 未设置时为 `undefined`（schemastery `z.string()` 非 `.required()` 放过），进而在 `spec.startsWith` 抛 TypeError。现两处统一经 `parseModelSource(requireModelSource(this.config.modelSource))` 解析，`config.modelSource` 与 `process.env.ALIOTH_MODEL_SOURCE` 双通道回退，缺失时报出完整设置指引（`env-alioth: ALIOTH_MODEL_SOURCE is required — point it at ...`），且 `ready()`/`modelInfo()` 失败后清 memo，补上 env 后可正常重试。
 - 回归证据：新增 `guard-alioth/tests/debug-trace-guard.spec.ts`（工具面 + 参数围栏 + 合法调试放行端到端 fake harness 调用断言，被拒调用确认替身零执行）；`app-agent-tools.spec.ts` 补 namespace 落点/穿越/metaRoot 拒绝测试；`env-alioth.spec.ts` 补缺 `modelSource` 报错文案断言（不含 `startsWith`）。全量 vitest 87 文件全过（975 passed / 2 skipped），`tsc`/`oxlint`/`knip`/`strip-only` rc=0。
+
+## 2026-12-28 编造内容与假证据收口（门禁真实性加固 + 历史结论更正）
+
+- **方向裁决假证据门禁加固（AliothMeta `decide_design_direction`）**：
+  - 原门禁只检查「证据路径存在 + `layout.ready === true`」，不查文件内容。历史多轮容器 E2E（`align-e2e`、`pre-lints` 等）中模型把字符串 `"synthetic_fixture"` 写进 `.png`、把 `{"ready": true, "synthetic_fixture": true}` 写进 `layout-*.json`，门禁均返回 `ok=true` 并落盘 `direction-approved.md`。
+  - 现已在 `Meta/backend/app-agent/src/dialog_tools/decide_design_direction.rs` 收紧（OpenSpec change `fix-direction-evidence-authenticity`）：三档 PNG 校验完整 8 字节签名、IHDR 尺寸（≥200×160）、IEND 结束块及最小字节数，三个方向 `desktop.png` 的 SHA-256 必须两两不同；`layout-{viewport}.json` 除 `ready=true` 外必须含与 `scripts/visual-verify.ts` 一致的 `viewport`、正数 `w`/`h`/`vw`、非负 `vstack`/`realOverlap`/`hOverflow`/`clipped`，并显式拒绝 `synthetic_fixture=true`。任何一项不过均失败且不写批准文件。
+  - **历史结论更正**：`pre-lints` 轮次的汇报曾写「方向裁决 ok=true」而未说明其证据文件是上述假内容（另一轮 `pre-align` 虽有说明文本占位 PNG，同样不能证明方向内容有效）。这些历史轮次可保留的结论仅限于「workflow 与 scaffold 机制链路跑通」，**不得引用为真实视觉方向裁决通过证据**；后续在收紧门禁后重跑验证。
+- **scaffold 实体表/继承父表存在性校验（`alioth_sources_scaffold`）与 crate 验证更正**：
+  - 新增 `tool-alioth/src/scaffold-entity-verify.ts`，在 `alioth_sources_scaffold` 写任何文件（含命名空间 `Cargo.toml`）与调用桥之前，把声明的每个 `table` 与 `inherits` 归一化为裸表代码并对照参考库 `information_schema.tables`（`table_schema='isahl'`）查真实存在性；任一缺失或标识非法即报错（提示先用 `alioth_schema_semantic_search` 或 `lookup_model_registry` 查真实表与父表），零文件落盘。工具描述同步写明该契约与 `inherits` 裸代码语义。
+  - **历史做法更正**：验证「生成 crate 的 `cargo check`」时，因先前 E2E 数据卷已删，未直接重测 E2E 生成的 `sensor-ledger` crate，而是另写 `service.json` 生成 `leaf-catalog-query` 去跑 `cargo check`；期间还编造过不存在的 `inherits: "isahl.zc_id"`、`isahl.zc_id_lifecycle` 以及按表名拼出的实体名。`sensor-ledger` 当时用的表 `isahl.zc_id_devi-sensor` 本身经核对是 Meta `meta_fields` 中存在的真实表。本轮容器验证已改为直接检查该工具真实产出的 crate 并跑 `cargo check`。
+- **`workspace.lints` 模板闭环**：dsh-alioth `generateNamespaceWorkspace` 已补 `[workspace.lints.cargo] unused_workspace_dependencies = "allow"`（提交 `62685ea`），与 Meta 桥生成服务 `Cargo.toml` 的 `[lints] workspace = true`（Meta `d3ba0248eb`）配套，消除开发工作区 `cargo check` 报 `workspace.lints was not defined`（此前 rc=101）。
+- **语义搜索工具描述示例**：`alioth_schema_semantic_search` 参数示例改为经 2026-12-28 真实嵌入模型在 15,954 条活库词条上实测 top-1 命中的 `"采购申请"`（→ `审批-采购申请` `zc_id_appr-purchase`）与 `"inventory balance"`（→ `状态-库存` `zc_id_stus-inventory`）。
+- **`docker/bwrap` 运行时配置差异如实说明**：镜像 wrapper 为在 rootless Docker 下规避嵌套 PID 命名空间 `mount_too_revealing`，剥掉 harness 默认 profile 的 `--unshare-pid`、前置 `--unshare-user`。文件系统隔离（`ro-bind /`、tmpfs `/tmp`、可写目录绑定）仍然生效，跨用户命名空间向父进程发信号/ptrace 受内核权限拦截，但 PID 命名空间本身与容器主进程共享（比上游默认 profile 弱一层隔离）；运行仍需传 `--security-opt seccomp=.../seccomp-bwrap.json`（已随 `e6071c7` 落地，镜像 `dsh-alioth:pre-sandbox` 起可用）。
