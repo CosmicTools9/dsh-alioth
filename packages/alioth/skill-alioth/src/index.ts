@@ -152,3 +152,12 @@ export {
   type HttpDeliveryResult,
 } from './entity-provenance.ts'
 export { appPrototypeRel, prototypePreviewUrl } from './prototype-url.ts'
+export {
+  syncContentRootCargoMembers,
+  syncContentRootFrontendSupply,
+  ensureStagedFrameworkLinks,
+  DEFAULT_STAGED_FRONTEND_ROOT,
+  STAGED_FRONTEND_PACKAGES,
+  type ContentWorkspaceOptions,
+  type FrontendSupplySyncResult,
+} from './content-workspace.ts'

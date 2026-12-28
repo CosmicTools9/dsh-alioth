@@ -28,6 +28,7 @@ import { defineTool, type ObjectValueSchemaSpec } from "@deepseek-ai/dsh-tools";
 import {
   ADAPTER_TOOL_TO_DSH,
   checkStepGates,
+  syncContentRootCargoMembers,
   completeCurrentStep,
   createProgramRunner,
   currentStep,
@@ -134,6 +135,8 @@ export function apply(ctx: Context, config: Config): void {
     }
     // Cheap (<1ms) and must also cover namespaces registered AFTER first workflow call.
     ensureNamespaceFaces(preProcRoot);
+    // Root Cargo.toml members must include user service crates before `cargo test -p` / cargo-check.sh gates.
+    syncContentRootCargoMembers(preProcRoot, contentRoot);
     return { contentRoot };
   }
   const adapterCache = new Map<string, Adapter>();

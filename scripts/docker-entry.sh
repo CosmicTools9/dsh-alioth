@@ -89,6 +89,14 @@ fi
 if [ -d /data/scripts ] && [ ! -e /data/scripts/schema ] && [ -d /app/packages/alioth/env-alioth/vendor/scripts/schema ]; then
   cp -r /app/packages/alioth/env-alioth/vendor/scripts/schema /data/scripts/schema 2>/dev/null || true
 fi
+# verify_artifacts.rs `check_script_path` reads ONTOLOGY_MAPPING_BIN (not ALIOTH_ONTOLOGY_MAPPING_BIN);
+# also materialize the contract path <contentRoot>/target/debug/ontology-mapping on the persistent
+# /data volume (outside bwrap) for program/relative fallbacks.
+export ONTOLOGY_MAPPING_BIN="${ONTOLOGY_MAPPING_BIN:-${ALIOTH_ONTOLOGY_MAPPING_BIN:-/opt/alioth-tools/ontology-mapping}}"
+if [ -x "${ONTOLOGY_MAPPING_BIN}" ]; then
+  mkdir -p /data/target/debug 2>/dev/null || true
+  ln -sfn "${ONTOLOGY_MAPPING_BIN}" /data/target/debug/ontology-mapping 2>/dev/null || true
+fi
 # Idempotent repair for custom DSH_HOME / persisted profile volumes: ensure @dsh-alioth/*
 # entry packages resolve from the active profile's node_modules before boot.
 DSH_HOME="${DSH_HOME:-${HOME}/.dsh}" DSH_HARNESS_ROOT=/deepseek-harness bash /app/scripts/link-dsh-profiles.sh

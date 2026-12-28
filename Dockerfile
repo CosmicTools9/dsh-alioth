@@ -184,6 +184,29 @@ RUN pnpm --filter '@dsh-alioth/env-alioth' deploy --legacy --prod /app/runtime-e
   && pnpm --filter '@dsh-alioth/tool-alioth-orchestrator' deploy --legacy --prod /app/runtime-orchestrator \
   && pnpm --filter '@dsh-alioth/bundle-alioth' deploy --legacy --prod /app/runtime-bundle
 
+# ── frontend-assets stage: build real @alioth frontend shared packages from AliothMeta source ──
+# Module frontend `tsc --noEmit` and `vite build` / `check-namespace-frontend` consume
+# @alioth/api, @alioth/components, @alioth/composables and @alioth/config/vite via
+# real `dist/` JS + `.d.ts` (built here on Linux, no prebuilt host artifacts).
+FROM node:24.20-slim AS frontend-assets
+RUN corepack enable && corepack prepare pnpm@12.8.1 --activate
+ARG NPM_REGISTRY=""
+WORKDIR /femeta
+COPY AliothMeta/package.json AliothMeta/pnpm-workspace.yaml AliothMeta/pnpm-lock.yaml /femeta/
+COPY AliothMeta/Framework/frontend /femeta/Framework/frontend
+RUN { printf 'registry=%s\n' "${NPM_REGISTRY:-https://registry.npmmirror.com}"; printf 'fetch-timeout=600000\nfetch-retries=5\n'; } > /femeta/.npmrc \
+ && find /femeta/Framework/frontend -maxdepth 2 \( -name node_modules -o -name dist -o -name '*.tsbuildinfo' \) -exec rm -rf {} + 2>/dev/null || true
+RUN FILTERS="--filter @alioth/types --filter @alioth/utils --filter @alioth/i18n --filter @alioth/api --filter @alioth/hooks --filter @alioth/ontology --filter @alioth/config --filter @alioth/components --filter @alioth/composables" \
+ && pnpm install --no-frozen-lockfile --ignore-scripts $FILTERS \
+ && for pkg in types utils i18n api hooks ontology config components composables; do \
+      (cd "Framework/frontend/$pkg" && pnpm run build); \
+    done \
+ && test -f /femeta/Framework/frontend/api/dist/index.d.ts \
+ && test -f /femeta/Framework/frontend/api/dist/index.js \
+ && test -f /femeta/Framework/frontend/components/dist/index.d.ts \
+ && test -f /femeta/Framework/frontend/composables/dist/index.js \
+ && test -f /femeta/Framework/frontend/config/vite/index.js
+
 # ── runtime stage: slim + Rust toolchain (cargo test / cargo-check.sh gates) ──
 FROM node:24.20-slim AS runtime
 # bun — the declared prototype-gate runtime (distribution dependency).
@@ -278,6 +301,9 @@ COPY --from=bridge-build /usr/local/bin/app_agent_verify_bridge /opt/alioth-brid
 COPY --from=bridge-build /usr/local/bin/ontology-mapping /opt/alioth-tools/ontology-mapping
 # ontology-gen-bridge: alioth_sources_scaffold Rust full-leg generator (runtime has no cargo).
 COPY --from=bridge-build /usr/local/bin/ontology-gen-bridge /opt/alioth-bridge/ontology-gen-bridge
+# Real built @alioth frontend shared packages (types/components/composables/config…)
+# consumed by ns frontend supply channel (link: specs) and tsc / vite / preset checks.
+COPY --chown=node:node --from=frontend-assets /femeta /opt/alioth-fe-ws
 
 # Pre-Proc and bridge artifact root share ONE directory on the persistent /data
 # volume: preProcRoot=/data/Pre-Proc ⇒ bridge --root=/data ⇒ bridge modeling,
@@ -290,6 +316,7 @@ ENV DSH_WEB_PORT=3100 \
     DSH_EMBEDDING_CACHE_DIR=/data/alioth/embedding-cache \
     APPAGENT_VERIFY_BRIDGE_BIN=/opt/alioth-bridge/app_agent_verify_bridge \
     ALIOTH_ONTOLOGY_MAPPING_BIN=/opt/alioth-tools/ontology-mapping \
+    ONTOLOGY_MAPPING_BIN=/opt/alioth-tools/ontology-mapping \
     ALIOTH_GEN_BRIDGE_BIN=/opt/alioth-bridge/ontology-gen-bridge \
     RUSTUP_HOME=/usr/local/rustup \
     CARGO_HOME=/usr/local/cargo \

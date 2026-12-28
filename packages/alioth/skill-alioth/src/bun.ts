@@ -23,6 +23,7 @@ import { execFile, spawn } from "node:child_process";
 import path from "node:path";
 import type { ProgramResult, ProgramRunner } from "./gates.ts";
 import { isAllowedGateProgram } from "./gate-programs.ts";
+import { syncContentRootCargoMembers, syncContentRootFrontendSupply } from "./content-workspace.ts";
 
 export const ONTOLOGY_MAPPING_GATE_PROGRAM = "target/debug/ontology-mapping";
 
@@ -173,6 +174,7 @@ async function ensureFrontendNpxDeps(
   let installRoot = existsSync(path.join(baseCwd, "package.json")) ? baseCwd : gateCwd;
   let needInstall = !frontendDepsPresent(gateCwd);
 
+  let handledMountedNs = false;
   if (mount !== "" && existsSync(mount)) {
     let realMount = mount;
     try {
@@ -182,6 +184,7 @@ async function ensureFrontendNpxDeps(
     }
     const nsRepo = path.dirname(path.dirname(realMount));
     if (existsSync(path.join(nsRepo, ".alioth", "platform.conf"))) {
+      handledMountedNs = true;
       // Block 归属回填为 best-effort（上游 warn 后继续）；workspace sync/link 失败则硬失败。
       await runDepCommand("bun", ["scripts/ns/sync-app-block-ownership.ts", ns, "--write"], baseCwd, 120_000, env);
       const wsFile = path.join(nsRepo, "pnpm-workspace.yaml");
@@ -212,8 +215,22 @@ async function ensureFrontendNpxDeps(
     }
   }
 
+  // Container layout (`Pre-Proc/<ns>` plain directory inside contentRoot): nsRepoOf
+  // resolves to contentRoot itself. Synchronize contentRoot package.json,
+  // pnpm-workspace.yaml (concrete members + upstream catalog), Framework/frontend
+  // staged links and @alioth/* link specs, then install at contentRoot so both
+  // `node_modules/.bin` and `pnpm-lock.yaml` importers are written in ONE workspace.
+  if (!handledMountedNs) {
+    const supply = syncContentRootFrontendSupply(preProcRoot, baseCwd);
+    installRoot = existsSync(path.join(baseCwd, "package.json")) ? baseCwd : gateCwd;
+    needInstall = supply.changed || !frontendDepsPresent(gateCwd);
+    if (needInstall && (env.ALIOTH_FRONTEND_AUTO_INSTALL === "0" || env.ALIOTH_FRONTEND_AUTO_INSTALL === "false")) {
+      return "前端依赖需补齐但 ALIOTH_FRONTEND_AUTO_INSTALL 已禁用";
+    }
+  }
+
   if (needInstall) {
-    const install = await runDepCommand("pnpm", ["install", "--no-frozen-lockfile"], installRoot, 900_000, env);
+    const install = await runDepCommand("pnpm", ["install", "--no-frozen-lockfile"], installRoot, 900_000, { ...env, npm_config_registry: env.npm_config_registry || "https://registry.npmmirror.com" });
     if (!install.ok) {
       return `前端依赖补齐失败：pnpm install 未通过（cwd=${installRoot}）——${install.detail}；手工：cd ${installRoot} && pnpm install --no-frozen-lockfile`;
     }
@@ -302,6 +319,37 @@ export function createProgramRunner(
         ? gate.timeoutSec * 1000
         : (options.timeoutMs ?? DEFAULT_TIMEOUT_MS);
     const baseCwd = options.cwd ?? process.cwd();
+    const preProcRootForRunner = options.preProcRoot ?? path.join(baseCwd, "Pre-Proc");
+    const isCargoWorkspaceGate =
+      program === "cargo" || args.some((arg) => arg.endsWith("scripts/cargo-check.sh"));
+    const isIsolationSupplyGate =
+      (program === "bun" && args.some((arg) => /check-app-frontend-isolation\.ts$|check-namespace-frontend\.ts$/.test(arg))) ||
+      (program === "bash" && args.some((arg) => arg.endsWith("check-namespace-frontend.sh")));
+
+    if (isCargoWorkspaceGate) {
+      syncContentRootCargoMembers(preProcRootForRunner, baseCwd);
+    }
+    if (isIsolationSupplyGate) {
+      const supply = syncContentRootFrontendSupply(preProcRootForRunner, baseCwd);
+      const env = { ...process.env, ...options.env };
+      if (supply.provisioned && (supply.changed || !existsSync(path.join(baseCwd, "pnpm-lock.yaml"))) &&
+          env.ALIOTH_FRONTEND_AUTO_INSTALL !== "0" && env.ALIOTH_FRONTEND_AUTO_INSTALL !== "false") {
+        const install = await runDepCommand(
+          "pnpm",
+          ["install", "--no-frozen-lockfile"],
+          baseCwd,
+          900_000,
+          { ...env, npm_config_registry: env.npm_config_registry || "https://registry.npmmirror.com" },
+        );
+        if (!install.ok) {
+          return {
+            ok: false,
+            exitCode: 1,
+            detail: `隔离门禁前内容根 workspace 依赖入账失败（pnpm install）：${install.detail}`,
+          };
+        }
+      }
+    }
 
     let spawnProgram = program;
     let cwd = baseCwd;
@@ -348,13 +396,19 @@ export function createProgramRunner(
     }
 
     const { promise, resolve } = Promise.withResolvers<ProgramResult>();
+    // Container root `/` is not writable by `node` (cargo-check.sh's default target
+    // parent is <root>/../.tmp); point cargo gates at a persistent, writable target
+    // dir on contentRoot and reuse the image's sjtu-sparse registry config directly.
+    const cargoEnvDefaults: Record<string, string> = isCargoWorkspaceGate
+      ? {
+          CARGO_MIRROR_SKIP: "1",
+          CARGO_TARGET_DIR: options.env?.CARGO_TARGET_DIR || process.env.CARGO_TARGET_DIR || path.join(baseCwd, "alioth", "cargo-target"),
+        }
+      : {};
     const child = spawn(spawnProgram, [...args], {
       cwd,
       timeout: timeoutMs,
-      env:
-        options.env === undefined
-          ? process.env
-          : { ...process.env, ...options.env },
+      env: { ...process.env, ...cargoEnvDefaults, ...options.env },
       stdio: ["ignore", "pipe", "pipe"],
     });
     let stdout = "";

@@ -95,7 +95,7 @@ export function provisionPrototypeRoot(preProcRoot: string, contentRoot = path.d
   // 2) Merge copy — fills in what's missing, keeps pre-existing files.
   //    Pre-Proc merges through the REAL artifact root (never via the symlink —
   //    cpSync refuses to overwrite a symlinked directory even with force:false).
-  for (const dir of ['Gateway', 'SSO', 'Pre-Proc', '.agents', 'Framework', 'scripts', 'Meta', 'docs']) {
+  for (const dir of ['Gateway', 'SSO', 'Pre-Proc', '.agents', 'Framework', 'scripts', 'Meta', 'docs', 'Deploy']) {
     const target = dir === 'Pre-Proc' ? resolvedPreProc : path.join(resolvedContent, dir)
     const source = path.join(VENDOR_ROOT, dir)
     if (existsSync(source)) {
@@ -169,7 +169,7 @@ export function provisionPrototypeRoot(preProcRoot: string, contentRoot = path.d
       + '# Framework crates without the AliothMeta checkout.\n'
       + '[workspace]\n'
       + 'resolver = "2"\n'
-      + 'members = ["Framework/backend/*", "Gateway/backend", "Pre-Proc/Alioth/Sources/Apps/Services/*/backend"]\n'
+      + 'members = ["Framework/backend/*", "Gateway/backend"]\n'
       + 'exclude = ["Pre-Proc/Demo/**", "Framework/backend/.cargo"]\n'
       + '\n'
       + '[workspace.dependencies]\n'
