@@ -156,6 +156,7 @@ export {
   syncContentRootCargoMembers,
   syncContentRootFrontendSupply,
   ensureStagedFrameworkLinks,
+  ensureRealNodeModulesDir,
   DEFAULT_STAGED_FRONTEND_ROOT,
   STAGED_FRONTEND_PACKAGES,
   type ContentWorkspaceOptions,

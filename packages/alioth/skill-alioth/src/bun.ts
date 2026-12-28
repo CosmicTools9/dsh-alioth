@@ -23,7 +23,7 @@ import { execFile, spawn } from "node:child_process";
 import path from "node:path";
 import type { ProgramResult, ProgramRunner } from "./gates.ts";
 import { isAllowedGateProgram } from "./gate-programs.ts";
-import { syncContentRootCargoMembers, syncContentRootFrontendSupply } from "./content-workspace.ts";
+import { ensureRealNodeModulesDir, syncContentRootCargoMembers, syncContentRootFrontendSupply } from "./content-workspace.ts";
 
 export const ONTOLOGY_MAPPING_GATE_PROGRAM = "target/debug/ontology-mapping";
 
@@ -194,6 +194,7 @@ async function ensureFrontendNpxDeps(
       if (autoInstallDisabled) {
         return `frontend dependency not found: 需在工作区根执行 pnpm install 补齐 ${bin}，但 ALIOTH_FRONTEND_AUTO_INSTALL 已禁用——拒绝 npx 联网拉包`;
       }
+      ensureRealNodeModulesDir(installRoot);
       const install = await runDepCommand(
         "pnpm",
         ["install", "--no-frozen-lockfile"],
@@ -338,6 +339,7 @@ export function createProgramRunner(
       const env = { ...process.env, ...options.env };
       if (supply.provisioned && (supply.changed || !existsSync(path.join(baseCwd, "pnpm-lock.yaml"))) &&
           env.ALIOTH_FRONTEND_AUTO_INSTALL !== "0" && env.ALIOTH_FRONTEND_AUTO_INSTALL !== "false") {
+        ensureRealNodeModulesDir(baseCwd);
         const install = await runDepCommand(
           "pnpm",
           ["install", "--no-frozen-lockfile"],

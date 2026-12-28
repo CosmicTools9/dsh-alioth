@@ -19,6 +19,7 @@ import {
   readFileSync,
   readdirSync,
   symlinkSync,
+  unlinkSync,
   writeFileSync,
 } from "node:fs";
 import path from "node:path";
@@ -37,6 +38,18 @@ export const STAGED_FRONTEND_PACKAGES = [
 ] as const;
 
 export const DEFAULT_STAGED_FRONTEND_ROOT = "/opt/alioth-fe-ws";
+
+/**
+ * Ensure `<rootDir>/node_modules` is a real directory, never a symlink into an
+ * external image tree (pnpm install would otherwise prune/rewrite the target's
+ * `.modules.yaml` and `.pnpm` store). `unlinkSync` on a symlink removes ONLY the link.
+ */
+export function ensureRealNodeModulesDir(rootDir: string): void {
+  const target = path.join(rootDir, "node_modules");
+  const st = lstatOrNull(target);
+  if (st !== null && st.isSymbolicLink()) unlinkSync(target);
+  if (lstatOrNull(target) === null) mkdirSync(target, { recursive: true });
+}
 
 export interface ContentWorkspaceOptions {
   /** Override staged @alioth frontend package workspace (tests; default /opt/alioth-fe-ws). */

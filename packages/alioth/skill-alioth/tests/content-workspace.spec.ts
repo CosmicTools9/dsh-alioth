@@ -5,6 +5,7 @@ import {
   mkdtempSync,
   readFileSync, realpathSync,
   rmSync,
+  symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -12,6 +13,7 @@ import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { parse as parseYaml } from "yaml";
 import {
+  ensureRealNodeModulesDir,
   syncContentRootCargoMembers,
   syncContentRootFrontendSupply,
 } from "../src/content-workspace.ts";
@@ -153,6 +155,21 @@ describe("syncContentRootFrontendSupply", () => {
     expect(r2.changed).toBe(false);
   });
 });
+
+describe('ensureRealNodeModulesDir', () => {
+  it('unlinks node_modules symlink without touching its target image directory', () => {
+    const root = tempRoot('real-nm-')
+    const imageNm = path.join(root, 'image-node-modules')
+    mkdirSync(imageNm)
+    writeFileSync(path.join(imageNm, '.modules.yaml'), 'KEEP_ME')
+    writeFileSync(path.join(imageNm, '@deepseek-ai-link'), 'KEEP')
+    const link = path.join(root, 'node_modules')
+    symlinkSync(imageNm, link, 'dir')
+    ensureRealNodeModulesDir(root)
+    expect(lstatSync(link).isSymbolicLink()).toBe(false)
+    expect(readFileSync(path.join(imageNm, '.modules.yaml'), 'utf8')).toBe('KEEP_ME')
+  })
+})
 
 describe('createProgramRunner ancestor-bin regression', () => {
   it('runs contentRoot supply sync and pnpm install before npx tsc even when ancestor .bin/tsc exists', async () => {
