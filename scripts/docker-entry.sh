@@ -55,4 +55,4 @@ ensure_pg
 # entry packages resolve from the active profile's node_modules before boot.
 DSH_HOME="${DSH_HOME:-${HOME}/.dsh}" DSH_HARNESS_ROOT=/deepseek-harness bash /app/scripts/link-dsh-profiles.sh
 echo "dsh-alioth: launching web profile with patch ${PATCH_FILE}"
-exec /app/node_modules/.bin/dsh --profile web --patch "${PATCH_FILE}"
+exec /app/node_modules/.bin/dsh --profile web --patch "${PATCH_FILE}" "$@"
