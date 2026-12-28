@@ -7,9 +7,8 @@
  *   direct B/S entry;
  * - harness `webServer` routes (web profile, same-origin with the GUI):
  *   `/login`, `/register`, prefix `/api/auth/*`, plus a tapIndex gate script
- *   that bounces cookie-less visitors to the landing page
- *   (`ctx.aliothLanding`, fallback `/login`) and binds every
- *   `sessions.create` result to the caller's token.
+ *   that bounces cookie-less visitors to `/login` (the login route redirects
+ *   an already-authenticated visitor onward without looping).
  *
  * Browser form posts (urlencoded) get styled HTML pages; API clients (JSON)
  * get JSON. Logins set an HttpOnly `alioth_session` cookie plus a
@@ -781,7 +780,7 @@ function cookieToken(request: IncomingMessage): string | null {
 
 // ── gate script (tapIndex) ──────────────────────────────────────────────
 
-function gateScript(landingPath: string, preProcRoot: string): string {
+function gateScript(preProcRoot: string): string {
   // The account's default app IS the product's fallback workspace, so the
   // deployment declares it here: every Session the tree cannot account for
   // belongs under it, and the console never renders an ungrouped bucket. The
@@ -790,7 +789,7 @@ function gateScript(landingPath: string, preProcRoot: string): string {
   // could answer).
   const appRoot = preProcRoot.endsWith('/') ? preProcRoot : `${preProcRoot}/`
   return `<script>(function(){`
-    + `if(!/(^|;)\\s*${MARKER_COOKIE}=/.test(document.cookie)){location.replace('${landingPath}');return;}`
+    + `if(!/(^|;)\\s*${MARKER_COOKIE}=/.test(document.cookie)){location.replace('/login');return;}`
     // AppCreator session gate: every New Session must choose the target app
     // first (the harness picker gate reads this localStorage flag); the
     // caller's namespace filter hides other accounts' workspaces from the
@@ -1493,8 +1492,8 @@ async function listVisiblePrototypes(
   // ── web gate: same-origin auth surface on the harness webServer ────────
   // Web profile only: /login, /register, prefix /api/auth/* mount on the GUI
   // origin (longest-prefix-wins over the client-connection /api route), and
-  // the index gate script bounces unauthenticated visitors to the landing
-  // page. webServer is a Service that may not be visible at apply() time —
+  // the index gate script bounces unauthenticated visitors to `/login`.
+  // webServer is a Service that may not be visible at apply() time —
   // defer through ctx.inject like the harness's own carrier plugins do.
   if (config.webGate !== false) {
     const inject = ctx.inject as (deps: string[], cb: (webCtx: Context) => void) => void
@@ -1616,11 +1615,11 @@ async function listVisiblePrototypes(
           await handlePreview(req, res, previewContentRoot(config), auth())
         },
       }))
-      // The gate target resolves per tap: landing plugin when present,
-      // otherwise the login page (no-landing compositions stay functional).
+      // Unauthenticated visitors landing on the console index always bounce to
+      // `/login` (consistent with the request-level `index-entry-gate` 302 and
+      // the post-logout destination); `/login` itself never gets this script.
       webCtx.effect(() => web.tapIndex(html => {
-        const target = landing()?.path ?? '/login'
-        return html.includes('</head>') ? html.replace('</head>', `${gateScript(target, preProcRoot(config))}</head>`) : html
+        return html.includes('</head>') ? html.replace('</head>', `${gateScript(preProcRoot(config))}</head>`) : html
       }))
       // SPA index fallback is `auth: 'required'` at the harness layer; catch
       // cookie-less browser hits on / in the request waterfall so they 302 to

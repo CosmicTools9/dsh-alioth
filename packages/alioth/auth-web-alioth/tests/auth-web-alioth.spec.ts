@@ -711,10 +711,10 @@ describe('web gate (real harness WebServer)', () => {
     expect(await ctx.aliothAuth.userForSessionId('web-session-2')).toBeNull()
   })
 
-  it('injects the gate script through the index tap (target from aliothLanding)', () => {
+  it('injects the gate script through the index tap (bounces unauthenticated visitors to /login)', () => {
     const out = ctx.webServer.applyIndexTaps('<html><head></head><body></body></html>')
     expect(out).toContain('alioth_user')
-    expect(out).toContain("location.replace('/landing')")
+    expect(out).toContain("location.replace('/login')")
     // Identity is bound server-side now (auth-alioth listens for `session/created`);
     // the injected script MUST NOT track a transport we do not own — the old
     // `/api/session/create` sniffer stopped matching and silently killed binding.
