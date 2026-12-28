@@ -2139,6 +2139,31 @@ describe('client face artifact', () => {
       expect(signedIn).toContain('U-ada')
       expect(signedIn).toContain('应用')
       expect(signedIn).toContain('退出')
+
+      // 点击「退出」必须直接落在 /login，不再回宣传落地页 /landing。
+      const replaced: string[] = []
+      globals.location = { replace: (next: string) => { replaced.push(next) } }
+      globals.fetch = () => Promise.resolve({ ok: true })
+      // React.createElement stub returns [type, props, ...children]; props.children is absent.
+      const findButtonByChildren = (node: unknown): (() => void) | undefined => {
+        if (node === null || typeof node !== 'object') return undefined
+        const tuple = node as [string, { onClick?: unknown }?, ...unknown[]]
+        if (tuple[0] === 'button' && tuple.slice(2).includes('退出') && typeof tuple[1]?.onClick === 'function') {
+          return tuple[1].onClick
+        }
+        for (const child of tuple.slice(2)) {
+          const hit = findButtonByChildren(child)
+          if (hit !== undefined) return hit
+        }
+        return undefined
+      }
+      cursor = 0
+      const onLogout = findButtonByChildren(Chip({}))
+      expect(onLogout).toBeTypeOf('function')
+      onLogout!()
+      await Promise.resolve()
+      await Promise.resolve()
+      expect(replaced).toEqual(['/login'])
     } finally {
       globals.fetch = savedFetch
       globals.document = savedDocument

@@ -13,7 +13,7 @@
  * What it does: registers the user chip into the frame-wide `shell.overlay`
  * list slot (the documented additive seat for status pills). Identity comes
  * from the same-origin `/api/auth/me` (HttpOnly session cookie); logout posts
- * `/api/auth/logout` (clears cookies server-side) and bounces to /landing.
+ * `/api/auth/logout` (clears cookies server-side) and bounces to /login.
  * A 401 renders the chip in its signed-out form (登录 / 首页) instead of
  * vanishing: the console cookie outlives the Alioth session, so an expired
  * session must never leave the user with no way to sign in or out.
@@ -97,7 +97,7 @@ window.__ModuleLoader__.load({
         fetch('/api/auth/logout', { method: 'POST' })
           .catch(() => {})
           .then(() => {
-            location.replace('/landing')
+            location.replace('/login')
           })
       }
       return e('div', { style: styles.chip },
