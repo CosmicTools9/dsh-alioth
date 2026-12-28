@@ -5,8 +5,8 @@ import {
   type ScaffoldOpenHandle,
 } from "../src/scaffold-entity-verify.ts";
 
-function mockHandleFactory(existingTables: readonly string[]) {
-  const existing = new Set(existingTables);
+function mockHandleFactory(existingIsahlTables: readonly string[]) {
+  const existing = new Set(existingIsahlTables);
   const calls: { sql: string; params: unknown[] }[] = [];
   let openCount = 0;
   let closeCount = 0;
@@ -15,9 +15,13 @@ function mockHandleFactory(existingTables: readonly string[]) {
     return {
       query: async (sql: string, params: unknown[] = []) => {
         calls.push({ sql, params });
-        const rows = (params as string[])
-          .filter((code) => existing.has(code))
-          .map((table_name) => ({ table_name }));
+        const schemas = new Set(params as string[]);
+        const rows = schemas.has("isahl")
+          ? [...existing].map((table_name) => ({
+              table_schema: "isahl",
+              table_name,
+            }))
+          : [];
         return { rows };
       },
       close: async () => {
@@ -51,21 +55,15 @@ describe("verifyScaffoldEntityTables", () => {
         {
           serviceId: "svc-a",
           entityName: "B",
-          table: "isahl.zc_id_object",
+          table: '"isahl"."zc_id_object"',
           inherits: '"zc_id_agre-pricing"',
         },
       ],
       mock.openHandle,
     );
     expect(mock.calls).toHaveLength(1);
-    expect(mock.calls[0]?.sql).toContain(
-      "WHERE table_schema = 'isahl' AND table_name IN ($1, $2, $3)",
-    );
-    expect(mock.calls[0]?.params).toEqual([
-      "zc_id_agre-pricing",
-      "zc_id_agreement",
-      "zc_id_object",
-    ]);
+    expect(mock.calls[0]?.sql).toContain("WHERE table_schema IN ($1)");
+    expect(mock.calls[0]?.params).toEqual(["isahl"]);
     expect(mock.stats()).toEqual({ openCount: 1, closeCount: 1 });
   });
 
@@ -84,9 +82,7 @@ describe("verifyScaffoldEntityTables", () => {
         ],
         mock.openHandle,
       ),
-    ).rejects.toThrow(
-      /在参考库 isahl schema 中不存在.*inherits="isahl\.zc_id"/,
-    );
+    ).rejects.toThrow(/在参考库中不存在.*inherits="isahl\.zc_id"/);
     expect(mock.stats().closeCount).toBe(1);
   });
 
@@ -95,8 +91,8 @@ describe("verifyScaffoldEntityTables", () => {
     for (const bad of [
       { table: "", inherits: "zc_id_object" },
       { table: "isahl.", inherits: "zc_id_object" },
-      { table: "foo.bar", inherits: "zc_id_object" },
-      { table: "isahl.zc_id_x", inherits: "foo.bar" },
+      { table: "bad/schema.table", inherits: "zc_id_object" },
+      { table: "isahl.zc_id_x", inherits: "bad/schema" },
     ]) {
       await expect(
         verifyScaffoldEntityTables(
@@ -116,6 +112,87 @@ describe("verifyScaffoldEntityTables", () => {
     expect(mock.stats().openCount).toBe(0);
   });
 
+  it("treats empty/null/undefined inherits as no-parent while still checking table", async () => {
+    const mock = mockHandleFactory(["zc_id_agre-pricing"]);
+    await verifyScaffoldEntityTables(
+      "postgres://ref",
+      [
+        {
+          serviceId: "s",
+          entityName: "E1",
+          table: "isahl.zc_id_agre-pricing",
+          inherits: "",
+        },
+        {
+          serviceId: "s",
+          entityName: "E2",
+          table: "isahl.zc_id_agre-pricing",
+          inherits: null,
+        },
+        {
+          serviceId: "s",
+          entityName: "E3",
+          table: "isahl.zc_id_agre-pricing",
+          inherits: undefined,
+        },
+        {
+          serviceId: "s",
+          entityName: "E4",
+          table: "isahl.zc_id_agre-pricing",
+          inherits: "  ",
+        },
+      ],
+      mock.openHandle,
+    );
+    expect(mock.stats()).toEqual({ openCount: 1, closeCount: 1 });
+
+    await expect(
+      verifyScaffoldEntityTables(
+        "postgres://ref",
+        [
+          {
+            serviceId: "s",
+            entityName: "E5",
+            table: "isahl.zc_id_missing_table",
+            inherits: "",
+          },
+        ],
+        mock.openHandle,
+      ),
+    ).rejects.toThrow(/不存在/);
+  });
+
+  it("resolves string-or-array inherits by bridge first_non_empty rule", async () => {
+    const mock = mockHandleFactory(["zc_id_agre-pricing", "zc_id_object"]);
+    // 与桥 manifest_input.rs::first_inherit 一致：只消费首个非空项，尾部候选不再要求落库。
+    await verifyScaffoldEntityTables(
+      "postgres://ref",
+      [
+        {
+          serviceId: "s",
+          entityName: "E1",
+          table: "isahl.zc_id_agre-pricing",
+          inherits: ["", "isahl.zc_id_object", "unused-alternate"],
+        },
+      ],
+      mock.openHandle,
+    );
+    await expect(
+      verifyScaffoldEntityTables(
+        "postgres://ref",
+        [
+          {
+            serviceId: "s",
+            entityName: "E2",
+            table: "isahl.zc_id_agre-pricing",
+            inherits: ["isahl.zc_id_fake_parent"],
+          },
+        ],
+        mock.openHandle,
+      ),
+    ).rejects.toThrow(/不存在.*isahl\.zc_id_fake_parent/);
+  });
+
   it("short-circuits empty claims without opening a connection", async () => {
     const mock = mockHandleFactory([]);
     await verifyScaffoldEntityTables("postgres://ref", [], mock.openHandle);
@@ -124,9 +201,10 @@ describe("verifyScaffoldEntityTables", () => {
 });
 
 describe("normalizeIsahlTableCode", () => {
-  it("strips optional isahl. prefix and double quotes", () => {
+  it("matches bridge last-dot-segment and quote stripping semantics", () => {
     expect(normalizeIsahlTableCode('isahl."zc_id_x-y"')).toBe("zc_id_x-y");
-    expect(normalizeIsahlTableCode('"isahl.zc_id_x"')).toBe("zc_id_x");
+    expect(normalizeIsahlTableCode('"isahl"."zc_id_x"')).toBe("zc_id_x");
+    expect(normalizeIsahlTableCode("isahl.zc_id_x")).toBe("zc_id_x");
     expect(normalizeIsahlTableCode(" zc_id_x ")).toBe("zc_id_x");
   });
 });

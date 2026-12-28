@@ -62,7 +62,10 @@ function mountTool(
     approvalMode: "bypass",
     scaffoldOpenRefHandle: (async () => ({
       query: async () => ({
-        rows: [{ table_name: "zc_id_demo-item" }, { table_name: "zc_id_object" }],
+        rows: [
+          { table_schema: "isahl", table_name: "zc_id_demo-item" },
+          { table_schema: "isahl", table_name: "zc_id_object" },
+        ],
       }),
       close: async () => {},
     })) as unknown as ScaffoldOpenHandle,
@@ -355,7 +358,9 @@ describe("alioth_sources_scaffold bridge integration", () => {
       modelSchemaDatabaseUrl: "postgres://ro@127.0.0.1:5432/refdb",
       cargoVerify: "off",
       scaffoldOpenRefHandle: (async () => ({
-        query: async () => ({ rows: [{ table_name: "zc_id_object" }] }),
+        query: async () => ({
+          rows: [{ table_schema: "isahl", table_name: "zc_id_object" }],
+        }),
         close: async () => {},
       })) as unknown as ScaffoldOpenHandle,
     });
@@ -380,7 +385,7 @@ describe("alioth_sources_scaffold bridge integration", () => {
         } as never,
         { callId: "c-fake" },
       ),
-    ).rejects.toThrow(/在参考库 isahl schema 中不存在/);
+    ).rejects.toThrow(/在参考库中不存在/);
     expect(existsSync(path.join(preProc, "Demo"))).toBe(false);
   });
 });

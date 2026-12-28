@@ -2,11 +2,13 @@
  * `alioth_sources_scaffold` 实体表与继承父表真实性校验。
  *
  * 背景：实测曾把 `inherits: "isahl.zc_id"` 这类编造父表名写入 `service.json` 并跑通桥生成——
- * 原链路只对 `service.json` 做字段类型契约校验，不校验表/父表在物理 `isahl` 参考库中是否存在。
+ * 原链路只对 `service.json` 做字段类型契约校验，不校验表/父表在参考库中是否真实存在。
  * 本模块在写任何文件、调用桥之前，对照参考库 `information_schema.tables` 做真实存在性核验。
  *
- * 命名兼容：既有 `service.json` 中 `table` 存在 `isahl."zc_id_x"`、`isahl.zc_id_x`、裸 `zc_id_x`
- * 三种写法，`inherits` 同样允许裸代码或带 `isahl.` 前缀；归一化后统一按裸表名查 `isahl` schema。
+ * 命名规则严格对齐桥 `ontology-gen-bridge`：
+ * - 表名解析对齐 `schema.rs::normalize_table_key`（取最后一个 `.` 分段并去双引号）与
+ *   `main.rs::fetch_table_schemas`（首段为 schema 前缀，缺省 `isahl`）；
+ * - 父表解析对齐 `manifest_input.rs::first_inherit`（string-or-array 取首个非空字符串，空串/空数组视为无父表跳过）。
  */
 import { acquirePostgres, type PgHandle } from "@dsh-alioth/env-alioth";
 
@@ -16,28 +18,50 @@ export interface EntityTableClaim {
   readonly serviceId: string;
   readonly entityName: string;
   readonly table: string;
-  readonly inherits: string;
+  readonly inherits?: string | readonly string[] | null | undefined;
 }
 
 const BARE_TABLE_CODE_RE = /^[a-zA-Z_][a-zA-Z0-9_-]*$/;
+const SCHEMA_NAME_RE = /^[a-zA-Z_][a-zA-Z0-9_]*$/;
 
-/** 将 `isahl."zc_id_x"` / `isahl.zc_id_x` / `"zc_id_x"` / `zc_id_x` 归一化为裸表代码。 */
+function stripDoubleQuotes(text: string): string {
+  const t = text.trim();
+  return t.length >= 2 && t.startsWith('"') && t.endsWith('"')
+    ? t.slice(1, -1).trim()
+    : t;
+}
+
+/** 对齐桥 `normalize_table_key`：取最后一个 `.` 分段并去双引号。 */
 export function normalizeIsahlTableCode(raw: string): string {
-  let text = raw.trim();
-  for (let pass = 0; pass < 2; pass += 1) {
-    if (text.startsWith('"') && text.endsWith('"') && text.length >= 2) {
-      text = text.slice(1, -1).trim();
-    }
-    if (pass === 0 && text.toLowerCase().startsWith("isahl.")) {
-      text = text.slice("isahl.".length).trim();
-    }
+  const trimmed = raw.trim();
+  return stripDoubleQuotes(trimmed.split(".").pop() ?? trimmed);
+}
+
+function extractSchemaAndCode(raw: string): { schema: string; code: string } {
+  const trimmed = raw.trim();
+  if (trimmed.includes(".")) {
+    const schema = stripDoubleQuotes(trimmed.split(".")[0] ?? "");
+    return { schema, code: normalizeIsahlTableCode(trimmed) };
   }
-  return text;
+  return { schema: "isahl", code: normalizeIsahlTableCode(trimmed) };
+}
+
+/** 对齐桥 `first_inherit`：string-or-array 取首个非空字符串，否则返回 undefined。 */
+function firstNonEmptyInherit(
+  raw: string | readonly string[] | null | undefined,
+): string | undefined {
+  if (raw === null || raw === undefined) return undefined;
+  const parts: readonly unknown[] = Array.isArray(raw) ? raw : [raw];
+  for (const part of parts) {
+    if (typeof part === "string" && part.trim() !== "") return part.trim();
+  }
+  return undefined;
 }
 
 interface PendingCheck {
   readonly field: "table" | "inherits";
-  readonly raw: string;
+  readonly display: string;
+  readonly schema: string;
   readonly code: string;
   readonly label: string;
 }
@@ -49,41 +73,66 @@ export async function verifyScaffoldEntityTables(
 ): Promise<void> {
   const checks: PendingCheck[] = [];
   for (const claim of claims) {
-    for (const field of ["table", "inherits"] as const) {
-      const raw = field === "table" ? claim.table : claim.inherits;
-      const code = typeof raw === "string" ? normalizeIsahlTableCode(raw) : "";
+    const labelBase = `${claim.serviceId}/${claim.entityName}`;
+    if (typeof claim.table !== "string") {
+      throw new Error(
+        `alioth_sources_scaffold: ${labelBase} table 表名格式非法 ${String(claim.table)}`,
+      );
+    }
+    const t = extractSchemaAndCode(claim.table);
+    checks.push({
+      field: "table",
+      display: claim.table,
+      schema: t.schema,
+      code: t.code,
+      label: `${labelBase} table`,
+    });
+    const inhRaw = firstNonEmptyInherit(claim.inherits);
+    if (inhRaw !== undefined) {
+      const inh = extractSchemaAndCode(inhRaw);
       checks.push({
-        field,
-        raw,
-        code,
-        label: `${claim.serviceId}/${claim.entityName} ${field}`,
+        field: "inherits",
+        display: inhRaw,
+        schema: inh.schema,
+        code: inh.code,
+        label: `${labelBase} inherits`,
       });
     }
   }
   if (checks.length === 0) return;
 
   for (const check of checks) {
-    if (!BARE_TABLE_CODE_RE.test(check.code)) {
+    if (
+      !BARE_TABLE_CODE_RE.test(check.code) ||
+      !SCHEMA_NAME_RE.test(check.schema)
+    ) {
       throw new Error(
-        `alioth_sources_scaffold: ${check.label} 表名格式非法 "${String(check.raw)}" —— 须为 isahl 物理表代码（如 zc_id_agre-pricing，可带 isahl. 前缀），禁止编造或非表标识`,
+        `alioth_sources_scaffold: ${check.label} 表名格式非法 "${check.display}" —— 须为真实物理表标识（如 isahl.zc_id_agre-pricing 或 zc_id_agre-pricing；无父表 inherits 可传空字符串）`,
       );
     }
   }
 
-  const uniqueCodes = [...new Set(checks.map((c) => c.code))];
-  const placeholders = uniqueCodes.map((_, i) => `$${i + 1}`).join(", ");
+  const schemas = [...new Set(checks.map((c) => c.schema))];
+  const schemaPlaceholders = schemas.map((_, i) => `$${i + 1}`).join(", ");
   const handle = await openHandle(databaseUrl);
   try {
-    const result = await handle.query<{ table_name: string }>(
-      `SELECT table_name FROM information_schema.tables WHERE table_schema = 'isahl' AND table_name IN (${placeholders})`,
-      uniqueCodes,
+    const result = await handle.query<{
+      table_schema: string;
+      table_name: string;
+    }>(
+      `SELECT table_schema, table_name FROM information_schema.tables WHERE table_schema IN (${schemaPlaceholders})`,
+      schemas,
     );
-    const found = new Set(result.rows.map((row) => row.table_name));
-    const missing = checks.filter((check) => !found.has(check.code));
+    const found = new Set(
+      result.rows.map((row) => `${row.table_schema}.${row.table_name}`),
+    );
+    const missing = checks.filter(
+      (check) => !found.has(`${check.schema}.${check.code}`),
+    );
     if (missing.length > 0) {
-      const detail = missing.map((m) => `${m.label}="${m.raw}"`).join("; ");
+      const detail = missing.map((m) => `${m.label}="${m.display}"`).join("; ");
       throw new Error(
-        `alioth_sources_scaffold: 实体表/继承父表在参考库 isahl schema 中不存在: ${detail} —— 禁止编造表名或父表，请先用 alioth_schema_semantic_search 或 lookup_model_registry 查询真实表与父表`,
+        `alioth_sources_scaffold: 实体表/继承父表在参考库中不存在: ${detail} —— 禁止编造表名或父表，请先用 alioth_schema_semantic_search 或 lookup_model_registry 查询真实表与父表`,
       );
     }
   } finally {
