@@ -33,6 +33,7 @@ import { isPrototypePath, listPrototypes, prototypeUrl } from './prototypes.ts'
 import { zipStore } from './zip-store.ts'
 import { collectSourcePackage, SourcePackageTooLargeError } from './source-package.ts'
 import { collectModelRequestPackageExtras, resolveProvenanceDataRoot } from './model-request-extras.ts'
+import { mountIndexEntryGate } from './index-entry-gate.ts'
 import {
   appendSourceDownloadAudit,
   loadSigningKey,
@@ -1621,6 +1622,16 @@ async function listVisiblePrototypes(
         const target = landing()?.path ?? '/login'
         return html.includes('</head>') ? html.replace('</head>', `${gateScript(target, preProcRoot(config))}</head>`) : html
       }))
+      // SPA index fallback is `auth: 'required'` at the harness layer; catch
+      // cookie-less browser hits on / in the request waterfall so they 302 to
+      // /login (or re-mint the launch-token portal) instead of bare 401.
+      webCtx.effect(() => {
+        mountIndexEntryGate(webCtx, {
+          userForRequest: async req => await auth().userForToken(bearerToken(req) ?? cookieToken(req)),
+          portalUrl,
+        })
+        return () => {}
+      })
       if (typeof web.port === 'number') {
         guiOrigin = `http://${typeof web.host === 'string' ? web.host : '127.0.0.1'}:${web.port}`
       }
