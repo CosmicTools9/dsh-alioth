@@ -1060,6 +1060,32 @@ function egoListProfiles(): {
   }
 }
 
+/** 版本/标识标签：Linux facade 无 --version 时回退 --doctor 首行（ensure 与 probe 共用单一实现）。 */
+function readEgoVersionLabel(): string {
+  let version = "";
+  try {
+    version = execSync(`${EGO_BIN} --version 2>&1`, {
+      timeout: 5000,
+      encoding: "utf-8",
+    }).trim();
+  } catch (e) {
+    version = `unavailable: ${String(e).slice(0, 120)}`;
+  }
+  if (!version || /^usage:/i.test(version) || version.startsWith("unavailable:")) {
+    try {
+      version = execSync(`${EGO_BIN} --doctor 2>&1`, {
+        timeout: 10_000,
+        encoding: "utf-8",
+      })
+        .split("\n")[0]
+        .trim();
+    } catch {
+      // 保留 --version 的原失败信息
+    }
+  }
+  return version;
+}
+
 /**
  * ensure — ego-browser 可用性检查
  *
@@ -1070,10 +1096,11 @@ function egoListProfiles(): {
 async function cmdEnsure(): Promise<never> {
   log("◆ ensure: checking ego-browser...");
 
-  if (!existsSync(`${process.env.HOME}/.local/bin/${EGO_BIN}`)) {
+  const onPath = spawnSync("which", [EGO_BIN], { stdio: "ignore" }).status === 0;
+  if (!onPath && !existsSync(`${process.env.HOME}/.local/bin/${EGO_BIN}`)) {
     const out = {
       status: "fail" as const,
-      error: `ego-browser not found: ${process.env.HOME}/.local/bin/${EGO_BIN}`,
+      error: `ego-browser not found in PATH or ${process.env.HOME}/.local/bin/${EGO_BIN}`,
     };
     console.log(JSON.stringify(out));
     bail(out.error, 1);
@@ -1085,10 +1112,7 @@ async function cmdEnsure(): Promise<never> {
   for (let attempt = 1; attempt <= 3; attempt++) {
     const probe = await egoProbe(`alioth-ensure-${process.pid}-${Date.now()}`);
     if (probe.ok) {
-      const version = execSync(`${EGO_BIN} --version 2>&1`, {
-        timeout: 5000,
-        encoding: "utf-8",
-      }).trim();
+      const version = readEgoVersionLabel();
       const prof = egoListProfiles();
       const out = {
         status: "ok" as const,
@@ -1160,27 +1184,7 @@ const PROBE_OPTIONAL = [
  * 退出码: 0=必需 helper 齐备, 1=缺失/不可达
  */
 function cmdProbe(): never {
-  let version = "";
-  try {
-    version = execSync(`${EGO_BIN} --version 2>&1`, {
-      timeout: 5000,
-      encoding: "utf-8",
-    }).trim();
-  } catch (e) {
-    version = `unavailable: ${String(e).slice(0, 120)}`;
-  }
-  if (!version || /^usage:/i.test(version) || version.startsWith("unavailable:")) {
-    try {
-      version = execSync(`${EGO_BIN} --doctor 2>&1`, {
-        timeout: 10_000,
-        encoding: "utf-8",
-      })
-        .split("\n")[0]
-        .trim();
-    } catch {
-      // 保留 --version 的原失败信息
-    }
-  }
+  const version = readEgoVersionLabel();
   const script = `
 ${egoCompatPrelude()}
 const typeOf = (n) => { try { return eval('typeof ' + n); } catch (e) { return 'error'; } };

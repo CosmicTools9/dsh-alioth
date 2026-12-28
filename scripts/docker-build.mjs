@@ -29,7 +29,6 @@ import {
   existsSync,
   mkdirSync,
   mkdtempSync,
-  readFileSync,
   readdirSync,
   rmSync,
   statSync,
@@ -116,51 +115,26 @@ export function stageSourceTree(sourceDir, destDir) {
 }
 
 /**
- * Stage the Linux ego-lite browser runtime (Chromium + library closure + fonts +
- * ego-lite package) into the build context as `ego-lite/` for `/opt/ego-lite`.
- * Rewrites host-specific absolute paths in `ld-library-path` and `fonts.conf` so
- * the bundle runs from `/opt/ego-lite` regardless of where it was installed.
+ * Stage the Linux ego-lite Node driver package into the build context as `ego-lite/`
+ * for `/opt/ego-lite`. Chromium itself comes from the Debian bookworm `chromium`
+ * apt package installed in the runtime image (native glibc match), not from the
+ * host's Ubuntu/foreign-glibc Chromium build.
+ * `dereference: true` resolves any workspace symlinks inside driver node_modules.
  */
 export function stageEgoLite(egoLiteHome, destDir) {
   const srcRoot = path.resolve(egoLiteHome);
-  const required = [
-    "chromium-root",
-    "deps-root",
-    path.join("ego-lite", "package", "ego-browser", "dist", "out", "index.js"),
-  ];
-  for (const rel of required) {
-    if (!existsSync(path.join(srcRoot, rel))) {
-      throw new Error(
-        `ego-lite runtime 不完整（缺 ${rel}）：${srcRoot}——请先按 ego-browser Linux host 安装，或显式传 --without-ego-lite 跳过浏览器后端`,
-      );
-    }
-  }
-  mkdirSync(destDir, { recursive: true });
-  for (const dir of ["chromium-root", "deps-root", "fonts-root"]) {
-    const from = path.join(srcRoot, dir);
-    if (existsSync(from)) {
-      cpSync(from, path.join(destDir, dir), { recursive: true });
-    }
+  const driverRel = path.join("ego-lite", "package", "ego-browser", "dist", "out", "index.js");
+  if (!existsSync(path.join(srcRoot, driverRel))) {
+    throw new Error(
+      `ego-lite driver 不完整（缺 ${driverRel}）：${srcRoot}——请先按 ego-browser Linux host 安装，或显式传 --without-ego-lite 跳过浏览器后端`,
+    );
   }
   mkdirSync(path.join(destDir, "ego-lite"), { recursive: true });
   cpSync(
     path.join(srcRoot, "ego-lite", "package"),
     path.join(destDir, "ego-lite", "package"),
-    { recursive: true },
+    { recursive: true, dereference: true },
   );
-
-  const ldPath = readFileSync(path.join(srcRoot, "ld-library-path"), "utf8");
-  writeFileSync(
-    path.join(destDir, "ld-library-path"),
-    ldPath.split(srcRoot).join("/opt/ego-lite"),
-    "utf8",
-  );
-  const rawFonts = readFileSync(path.join(srcRoot, "fonts.conf"), "utf8");
-  const fontsConf = rawFonts
-    .split(srcRoot)
-    .join("/opt/ego-lite")
-    .replace(/\s*<cachedir>[^<]*<\/cachedir>/g, "");
-  writeFileSync(path.join(destDir, "fonts.conf"), fontsConf, "utf8");
   return destDir;
 }
 
@@ -268,30 +242,15 @@ function selfTest() {
       throw new Error(`self-test 失败：过滤结果异常 ${JSON.stringify(files)}`);
     }
 
-    // ego-lite staging: path rewrites + incomplete-bundle refusal
+    // ego-lite driver staging: copies driver package, rejects incomplete bundle
     const egoHome = path.join(base, "ego-home-src");
     const egoDist = path.join(egoHome, "ego-lite", "package", "ego-browser", "dist", "out");
-    mkdirSync(path.join(egoHome, "chromium-root", "usr", "lib", "chromium"), { recursive: true });
-    mkdirSync(path.join(egoHome, "deps-root"), { recursive: true });
     mkdirSync(egoDist, { recursive: true });
-    writeFileSync(path.join(egoHome, "chromium-root", "usr", "lib", "chromium", "chromium"), "bin");
     writeFileSync(path.join(egoDist, "index.js"), "// bundle");
-    writeFileSync(path.join(egoHome, "ld-library-path"), `${egoHome}/deps-root/lib\n`);
-    writeFileSync(
-      path.join(egoHome, "fonts.conf"),
-      `<fontconfig>\n  <dir>${egoHome}/fonts-root</dir>\n  <cachedir>${egoHome}/font-cache</cachedir>\n</fontconfig>\n`,
-    );
     const egoDest = path.join(base, "ctx", "ego-lite");
     stageEgoLite(egoHome, egoDest);
-    const rewrittenLd = readFileSync(path.join(egoDest, "ld-library-path"), "utf8");
-    const rewrittenFonts = readFileSync(path.join(egoDest, "fonts.conf"), "utf8");
-    if (
-      rewrittenLd !== "/opt/ego-lite/deps-root/lib\n" ||
-      !rewrittenFonts.includes("/opt/ego-lite/fonts-root") ||
-      rewrittenFonts.includes("<cachedir>") ||
-      rewrittenFonts.includes(egoHome)
-    ) {
-      throw new Error(`self-test 失败：ego-lite 路径重写异常 ${rewrittenLd} / ${rewrittenFonts}`);
+    if (!existsSync(path.join(egoDest, "ego-lite", "package", "ego-browser", "dist", "out", "index.js"))) {
+      throw new Error("self-test 失败：ego-lite 驱动文件未正确暂存");
     }
     const parsed = parseCliArgs(["--without-ego-lite"]);
     if (parsed.withoutEgoLite !== true || parsed.egoLiteHome !== optsDefaultEgoHome()) {

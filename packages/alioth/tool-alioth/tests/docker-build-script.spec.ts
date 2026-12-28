@@ -172,7 +172,7 @@ describe("docker-build.mjs context staging", () => {
     expect(existsSync(path.join(base, "ctx", "AliothMeta", ".cargo"))).toBe(false);
   });
 
-  it("stages Linux ego-lite runtime by default and rewrites host paths to /opt/ego-lite", () => {
+  it("stages Linux ego-lite driver package by default (Chromium comes from apt in image)", () => {
     const base = tmpDir("docker-ego-stage-");
     const dsh = path.join(base, "dsh-alioth");
     const harness = path.join(base, "deepseek-harness");
@@ -185,23 +185,21 @@ describe("docker-build.mjs context staging", () => {
     writeFileSync(path.join(meta, "Meta", "backend", "Cargo.toml"), "[package]\nname='app-agent'\n");
 
     const egoHome = path.join(base, "ego-lite-src");
-    mkdirSync(path.join(egoHome, "chromium-root", "usr", "lib", "chromium"), { recursive: true });
-    mkdirSync(path.join(egoHome, "deps-root"), { recursive: true });
     mkdirSync(path.join(egoHome, "ego-lite", "package", "ego-browser", "dist", "out"), { recursive: true });
-    writeFileSync(path.join(egoHome, "chromium-root", "usr", "lib", "chromium", "chromium"), "elf");
     writeFileSync(path.join(egoHome, "ego-lite", "package", "ego-browser", "dist", "out", "index.js"), "js");
-    writeFileSync(path.join(egoHome, "ld-library-path"), `${egoHome}/deps-root/lib\n`);
-    writeFileSync(path.join(egoHome, "fonts.conf"), `<fontconfig><dir>${egoHome}/fonts-root</dir><cachedir>${egoHome}/cache</cachedir></fontconfig>\n`);
 
     const contextDir = path.join(base, "ctx");
     const counts = stageDockerBuildContext({ dshRoot: dsh, harnessRoot: harness, metaRoot: meta, contextDir, egoLiteHome: egoHome });
     expect(counts.egoLite).toBe(1);
-    const ld = readFileSync(path.join(contextDir, "ego-lite", "ld-library-path"), "utf8");
-    const fonts = readFileSync(path.join(contextDir, "ego-lite", "fonts.conf"), "utf8");
-    expect(ld).toBe("/opt/ego-lite/deps-root/lib\n");
-    expect(fonts).toContain("/opt/ego-lite/fonts-root");
-    expect(fonts).not.toContain("<cachedir>");
-    expect(fonts).not.toContain(egoHome);
+    expect(
+      readFileSync(
+        path.join(contextDir, "ego-lite", "ego-lite", "package", "ego-browser", "dist", "out", "index.js"),
+        "utf8",
+      ),
+    ).toBe("js");
+    // Host-specific Ubuntu Chromium closure must NOT be copied into image context.
+    expect(existsSync(path.join(contextDir, "ego-lite", "chromium-root"))).toBe(false);
+    expect(existsSync(path.join(contextDir, "ego-lite", "deps-root"))).toBe(false);
   });
 
   it("fails fast when AliothMeta source tree is missing or incomplete", () => {

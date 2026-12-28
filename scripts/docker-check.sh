@@ -129,29 +129,40 @@ ALIOTH_DATA_ROOT="${ALIOTH_DATA_ROOT:-/tmp/alioth-check}" \
 ALIOTH_MODEL_SOURCE=/tmp/alioth-check/model-source \
   node --import tsx /app/scripts/alioth-doctor.ts --allow-unbuilt-semantic-index
 
-if [ -x /opt/ego-lite/chromium-root/usr/lib/chromium/chromium ]; then
-  echo "--- ego-lite Linux browser backend (real Chromium render & screenshot) ---"
+if [ -f /opt/ego-lite/ego-lite/package/ego-browser/dist/out/index.js ]; then
+  echo "--- ego-lite Linux browser backend (real visual-verify capture & probe) ---"
+  for f in /usr/bin/chromium /opt/ego-lite/ego-lite/package/ego-browser/dist/out/index.js \
+           /app/packages/alioth/env-alioth/vendor/Framework/frontend/components/src/components/feedback-annotation/core/inpage-resolver.ts \
+           /app/packages/alioth/env-alioth/vendor/Framework/frontend/components/src/components/feedback-annotation/core/inpage-quote-resolver.ts; do
+    if [ ! -e "$f" ]; then
+      echo "FAIL: browser capture dependency missing: $f";
+      exit 1
+    fi
+  done
   if ! command -v ego-browser >/dev/null 2>&1; then
     echo "FAIL: ego-browser wrapper missing on PATH";
     exit 1
   fi
-  rm -f /tmp/ego-check-shot.png
-  if ! EGO_OUT="$(timeout 60 ego-browser 2>&1 <<'JS'
-await page.goto("data:text/html,<html><body><div id='root'><h1>alioth-browser-check</h1><div style='width:300px;height:80px;background:#36c'>box</div></div></body></html>", { settle: 150 });
-await page.screenshot({ path: "/tmp/ego-check-shot.png" });
-console.log("EGO_SHOT_DONE");
-JS
-)"; then
-    echo "FAIL: ego-browser self-check invocation failed: ${EGO_OUT}";
+  rm -rf /tmp/ego-check-vv /tmp/ego-check-page.html
+  cat > /tmp/ego-check-page.html <<'HTML'
+<!doctype html><html><head><meta charset="utf-8"></head><body><div id="root"><h1>容器内真实浏览器采集自检</h1><div style="width:360px;height:96px;background:#2563eb;color:#fff;padding:16px">渲染正常</div></div></body></html>
+HTML
+  if ! VV_OUT="$(cd /tmp && ALIOTH_TMP_ROOT=/tmp timeout 120 bun /app/packages/alioth/env-alioth/vendor/scripts/visual-verify.ts capture file:///tmp/ego-check-page.html --out /tmp/ego-check-vv 2>&1)"; then
+    echo "FAIL: visual-verify capture failed: ${VV_OUT}";
     exit 1
   fi
-  if [ ! -f /tmp/ego-check-shot.png ]; then
-    echo "FAIL: ego-browser did not produce screenshot: ${EGO_OUT}";
-    exit 1
-  fi
-  node -e 'const fs=require("fs");const b=fs.readFileSync("/tmp/ego-check-shot.png");if(b.length<256||b.toString("latin1",0,8)!=="\x89PNG\r\n\x1a\n"||b.readUInt32BE(16)<200){console.error("invalid PNG screenshot",b.length);process.exit(1)}console.log("ego-lite Chromium screenshot OK:",b.length,"bytes",b.readUInt32BE(16)+"x"+b.readUInt32BE(20))' || exit 1
-  rm -f /tmp/ego-check-shot.png
-  PROBE_JSON="$(bun /app/packages/alioth/env-alioth/vendor/scripts/visual-verify.ts probe 2>/dev/null || true)"
+  node -e '
+const fs=require("fs");
+for (const f of ["desktop.png","tablet.png","mobile.png"]) {
+  const b=fs.readFileSync("/tmp/ego-check-vv/"+f);
+  if (b.length<256 || b.toString("latin1",0,8)!=="\x89PNG\r\n\x1a\n") { console.error("bad PNG",f,b.length); process.exit(1); }
+}
+const lay=JSON.parse(fs.readFileSync("/tmp/ego-check-vv/layout-desktop.json","utf8"));
+if (lay.ready!==true || lay.viewport!=="desktop" || !(lay.vw>0)) { console.error("bad layout",lay); process.exit(1); }
+console.log("visual-verify capture OK: 3 real PNGs + ready layout (desktop="+lay.w+"x"+lay.h+")");
+' || exit 1
+  rm -rf /tmp/ego-check-vv /tmp/ego-check-page.html
+  PROBE_JSON="$(ALIOTH_TMP_ROOT=/tmp bun /app/packages/alioth/env-alioth/vendor/scripts/visual-verify.ts probe 2>/dev/null || true)"
   case "${PROBE_JSON}" in
     *'"status":"ok"'*) echo "visual-verify runtime probe OK (Linux facade compat prelude)" ;;
     *) echo "FAIL: visual-verify probe did not return status:ok: ${PROBE_JSON}"; exit 1 ;;

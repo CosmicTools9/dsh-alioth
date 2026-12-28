@@ -152,6 +152,10 @@ const SYNC_SET: readonly { readonly source: string; readonly dest: string }[] = 
   // prototype-tool.js build 启动即 ENOENT 崩溃）。core/index.ts 不纳入（无未 vendor 的 React
   // 依赖闭包时 buildFeedbackIife 对缺入口优雅返回空串，保留内联零依赖原型）。
   { source: 'Framework/frontend/components/src/components/feedback-annotation/core/labels.catalog.json', dest: 'Framework/frontend/components/src/components/feedback-annotation/core/labels.catalog.json' },
+  // visual-verify.ts 静态 import visual-verify-element-probe.ts，后者直接依赖这两个页内解析器单源
+  // 模块；漏进 vendor 会让 contentRoot 中 visual-verify.ts（capture/probe/ensure 全部）在 import 期 ENOENT。
+  { source: 'Framework/frontend/components/src/components/feedback-annotation/core/inpage-resolver.ts', dest: 'Framework/frontend/components/src/components/feedback-annotation/core/inpage-resolver.ts' },
+  { source: 'Framework/frontend/components/src/components/feedback-annotation/core/inpage-quote-resolver.ts', dest: 'Framework/frontend/components/src/components/feedback-annotation/core/inpage-quote-resolver.ts' },
   { source: 'Framework/backend', dest: 'Framework/backend' },
   { source: 'Gateway/backend', dest: 'Gateway/backend' },
   { source: 'SSO/backend', dest: 'SSO/backend' },
