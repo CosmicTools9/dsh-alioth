@@ -3,7 +3,7 @@ import {
   lstatSync,
   mkdirSync,
   mkdtempSync,
-  readFileSync,
+  readFileSync, realpathSync,
   rmSync,
   writeFileSync,
 } from "node:fs";
@@ -153,3 +153,49 @@ describe("syncContentRootFrontendSupply", () => {
     expect(r2.changed).toBe(false);
   });
 });
+
+describe('createProgramRunner ancestor-bin regression', () => {
+  it('runs contentRoot supply sync and pnpm install before npx tsc even when ancestor .bin/tsc exists', async () => {
+    const root = tempRoot('runner-anc-')
+    const staged = path.join(root, 'staged')
+    const apiDir = path.join(staged, 'Framework', 'frontend', 'api')
+    mkdirSync(path.join(apiDir, 'dist'), { recursive: true })
+    writeFileSync(path.join(apiDir, 'package.json'), '{"name":"@alioth/api"}')
+    writeFileSync(path.join(staged, 'pnpm-workspace.yaml'), 'packages: []\ncatalog:\n  typescript: ^5.6.0\n')
+
+    // Ancestor baseCwd/node_modules/.bin/tsc exists — must NOT short-circuit pnpm install.
+    mkdirSync(path.join(root, 'node_modules', '.bin'), { recursive: true })
+    writeFileSync(path.join(root, 'node_modules', '.bin', 'tsc'), '#!/bin/sh\nexit 0\n', { mode: 0o755 })
+
+    const binStubDir = path.join(root, 'stub-bin')
+    mkdirSync(binStubDir)
+    const pnpmLog = path.join(root, 'pnpm-called.txt')
+    writeFileSync(path.join(binStubDir, 'pnpm'), `#!/bin/sh\nprintf '%s' "$PWD" >> "${pnpmLog}"\nexit 0\n`, { mode: 0o755 })
+
+    const feDir = path.join(root, 'Pre-Proc', 'U-ann', 'Sources', 'Apps', 'Modules', 'book', 'frontend')
+    mkdirSync(path.join(feDir, 'src'), { recursive: true })
+    writeFileSync(path.join(feDir, 'package.json'), '{"name":"@alioth/book-frontend","dependencies":{"@alioth/api":"workspace:*"}}')
+    // Simulate pnpm install creating module node_modules: pre-populate module node_modules (non-empty) is false before, stub makes non-empty via shell:
+    writeFileSync(path.join(binStubDir, 'pnpm'), `#!/bin/sh\nmkdir -p "${feDir}/node_modules" && touch "${feDir}/node_modules/.keep"\nprintf '%s' "$PWD" >> "${pnpmLog}"\nexit 0\n`, { mode: 0o755 })
+
+    // Stub npx on PATH: assert package.json already rewritten to link: when npx runs.
+    writeFileSync(path.join(binStubDir, 'npx'), `#!/bin/sh\ngrep -q '"link:' "${feDir}/package.json" || { echo NOT_LINKED >&2; exit 9; }\necho ok\nexit 0\n`, { mode: 0o755 })
+
+    const prevPath = process.env.PATH
+    process.env.PATH = `${binStubDir}:${prevPath}`
+    try {
+      const { createProgramRunner } = await import('../src/bun.ts')
+      const runner = createProgramRunner({
+        cwd: root,
+        preProcRoot: path.join(root, 'Pre-Proc'),
+        stagedFrontendRoot: staged,
+        variables: { ns: 'U-ann', module: 'book' },
+      })
+      const res = await runner('npx', ['tsc', '--noEmit'], { kind: 'program', program: 'npx', args: ['tsc', '--noEmit'], timeoutSec: 30 } as never)
+      expect(res.ok).toBe(true)
+      expect(realpathSync(readFileSync(pnpmLog, 'utf8'))).toBe(realpathSync(root))
+    } finally {
+      process.env.PATH = prevPath
+    }
+  })
+})

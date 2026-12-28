@@ -79,11 +79,13 @@ if [ -z "${DEEPSEEK_API_KEY:-}" ]; then
 fi
 
 ensure_pg
-# Expose image node_modules (incl. .bin/{tsc,vite,esbuild}) at contentRoot for
-# `prototype-tool.js` and `npx tsc`/`vite` gates; /app itself is ro-bound into bwrap.
-if [ ! -e /data/node_modules ]; then
-  ln -s /app/node_modules /data/node_modules 2>/dev/null || true
+# Content-root node_modules must be a REAL directory on the persistent /data volume
+# for workspace `pnpm install` (never a symlink into image /app/node_modules); clean
+# up the earlier symlink form if present on an existing volume.
+if [ -L /data/node_modules ]; then
+  rm -f /data/node_modules 2>/dev/null || true
 fi
+mkdir -p /data/node_modules 2>/dev/null || true
 # Existing named volumes provisioned before scripts/schema was vendored keep
 # their old /data/scripts; fill ONLY the missing schema dir (never overwrite).
 if [ -d /data/scripts ] && [ ! -e /data/scripts/schema ] && [ -d /app/packages/alioth/env-alioth/vendor/scripts/schema ]; then

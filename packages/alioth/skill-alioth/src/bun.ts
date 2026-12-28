@@ -32,6 +32,8 @@ export interface ProgramRunnerOptions {
   readonly cwd?: string;
   /** Pre-Proc root used to locate module/service frontend dirs for npx gates. */
   readonly preProcRoot?: string;
+  /** Override staged @alioth frontend workspace root (tests; default /opt/alioth-fe-ws). */
+  readonly stagedFrontendRoot?: string;
   /** Resolved template variables of the current run (`{ns}`, `{module}`, `{service}`…). */
   readonly variables?: Readonly<Record<string, string>>;
   /** Kill the program after this many ms (overridden by the gate's `timeout_sec`). */
@@ -162,77 +164,79 @@ async function ensureFrontendNpxDeps(
   baseCwd: string,
   options: ProgramRunnerOptions,
 ): Promise<string | null> {
-  if (localBinAvailable(gateCwd, baseCwd, bin)) return null;
   const env = { ...process.env, ...options.env };
-  if (env.ALIOTH_FRONTEND_AUTO_INSTALL === "0" || env.ALIOTH_FRONTEND_AUTO_INSTALL === "false") {
-    return `frontend dependency not found: ${bin} 不在 node_modules/.bin 中且 ALIOTH_FRONTEND_AUTO_INSTALL 已禁用——拒绝 npx 联网拉包`;
-  }
+  const autoInstallDisabled = env.ALIOTH_FRONTEND_AUTO_INSTALL === "0" || env.ALIOTH_FRONTEND_AUTO_INSTALL === "false";
   const variables = options.variables ?? {};
   const ns = variables.ns ?? "";
   const preProcRoot = options.preProcRoot ?? path.join(baseCwd, "Pre-Proc");
   const mount = ns === "" ? "" : path.join(preProcRoot, ns);
-  let installRoot = existsSync(path.join(baseCwd, "package.json")) ? baseCwd : gateCwd;
-  let needInstall = !frontendDepsPresent(gateCwd);
+  let realMount = mount;
+  if (mount !== "") {
+    try { realMount = realpathSync(mount); } catch { realMount = mount; }
+  }
+  const nsRepo = mount !== "" ? path.dirname(path.dirname(realMount)) : "";
+  const isMountedNsRepo = nsRepo !== "" && existsSync(path.join(nsRepo, ".alioth", "platform.conf"));
 
-  let handledMountedNs = false;
-  if (mount !== "" && existsSync(mount)) {
-    let realMount = mount;
-    try {
-      realMount = realpathSync(mount);
-    } catch {
-      realMount = mount;
-    }
-    const nsRepo = path.dirname(path.dirname(realMount));
-    if (existsSync(path.join(nsRepo, ".alioth", "platform.conf"))) {
-      handledMountedNs = true;
-      // Block 归属回填为 best-effort（上游 warn 后继续）；workspace sync/link 失败则硬失败。
-      await runDepCommand("bun", ["scripts/ns/sync-app-block-ownership.ts", ns, "--write"], baseCwd, 120_000, env);
-      const wsFile = path.join(nsRepo, "pnpm-workspace.yaml");
-      const pkgFile = path.join(gateCwd, "package.json");
-      const readSafe = (file: string): string => {
-        try {
-          return readFileSync(file, "utf8");
-        } catch {
-          return "";
-        }
-      };
-      const beforeWs = readSafe(wsFile);
-      const beforePkg = readSafe(pkgFile);
-      for (const verb of ["sync", "link"] as const) {
-        const step = await runDepCommand(
-          "bun",
-          ["scripts/ns/ns-frontend-workspace.ts", verb, "--ns", ns, "--write"],
-          baseCwd,
-          120_000,
-          env,
-        );
-        if (!step.ok) {
-          return `前端依赖补齐失败：ns 仓自持 workspace ${verb} 未通过（${step.detail}）`;
-        }
+  // Plain-directory container layout (`Pre-Proc/<ns>` directly under contentRoot):
+  // contentRoot IS the workspace nsRepoOf resolves to. Supply sync MUST run BEFORE
+  // any localBinAvailable early-return — otherwise an ancestor node_modules/.bin
+  // (e.g. /data/node_modules -> /app/node_modules) short-circuits pnpm install and
+  // the @alioth/* -> link: conversion, breaking the following vite/tsc gate.
+  if (!isMountedNsRepo) {
+    const supply = syncContentRootFrontendSupply(
+      preProcRoot,
+      baseCwd,
+      options.stagedFrontendRoot !== undefined ? { stagedFrontendRoot: options.stagedFrontendRoot } : {},
+    );
+    const installRoot = existsSync(path.join(baseCwd, "package.json")) ? baseCwd : gateCwd;
+    const needInstall = supply.changed || !frontendDepsPresent(gateCwd) || !localBinAvailable(gateCwd, installRoot, bin);
+    if (needInstall) {
+      if (autoInstallDisabled) {
+        return `frontend dependency not found: 需在工作区根执行 pnpm install 补齐 ${bin}，但 ALIOTH_FRONTEND_AUTO_INSTALL 已禁用——拒绝 npx 联网拉包`;
       }
-      needInstall = beforeWs !== readSafe(wsFile) || beforePkg !== readSafe(pkgFile) || !frontendDepsPresent(gateCwd);
-      installRoot = nsRepo;
+      const install = await runDepCommand(
+        "pnpm",
+        ["install", "--no-frozen-lockfile"],
+        installRoot,
+        900_000,
+        { ...env, npm_config_registry: env.npm_config_registry || "https://registry.npmmirror.com" },
+      );
+      if (!install.ok) {
+        return `前端依赖补齐失败：pnpm install 未通过（cwd=${installRoot}）——${install.detail}；手工：cd ${installRoot} && pnpm install --no-frozen-lockfile`;
+      }
     }
+    if (!localBinAvailable(gateCwd, baseCwd, bin)) {
+      return `frontend dependency not found: 依赖补齐后 ${bin} 仍不在 ${gateCwd} 及其父链 node_modules/.bin 中——拒绝 npx 联网拉包`;
+    }
+    return null;
   }
 
-  // Container layout (`Pre-Proc/<ns>` plain directory inside contentRoot): nsRepoOf
-  // resolves to contentRoot itself. Synchronize contentRoot package.json,
-  // pnpm-workspace.yaml (concrete members + upstream catalog), Framework/frontend
-  // staged links and @alioth/* link specs, then install at contentRoot so both
-  // `node_modules/.bin` and `pnpm-lock.yaml` importers are written in ONE workspace.
-  if (!handledMountedNs) {
-    const supply = syncContentRootFrontendSupply(preProcRoot, baseCwd);
-    installRoot = existsSync(path.join(baseCwd, "package.json")) ? baseCwd : gateCwd;
-    needInstall = supply.changed || !frontendDepsPresent(gateCwd);
-    if (needInstall && (env.ALIOTH_FRONTEND_AUTO_INSTALL === "0" || env.ALIOTH_FRONTEND_AUTO_INSTALL === "false")) {
-      return "前端依赖需补齐但 ALIOTH_FRONTEND_AUTO_INSTALL 已禁用";
+  // Mounted upstream ns repository branch (`<nsRepo>/.alioth/platform.conf` present).
+  if (localBinAvailable(gateCwd, baseCwd, bin)) return null;
+  if (autoInstallDisabled) {
+    return `frontend dependency not found: ${bin} 不在 node_modules/.bin 中且 ALIOTH_FRONTEND_AUTO_INSTALL 已禁用——拒绝 npx 联网拉包`;
+  }
+  let installRoot = nsRepo;
+  let needInstall = !frontendDepsPresent(gateCwd);
+  await runDepCommand("bun", ["scripts/ns/sync-app-block-ownership.ts", ns, "--write"], baseCwd, 120_000, env);
+  const wsFile = path.join(nsRepo, "pnpm-workspace.yaml");
+  const pkgFile = path.join(gateCwd, "package.json");
+  const readSafe = (file: string): string => {
+    try { return readFileSync(file, "utf8"); } catch { return ""; }
+  };
+  const beforeWs = readSafe(wsFile);
+  const beforePkg = readSafe(pkgFile);
+  for (const verb of ["sync", "link"] as const) {
+    const step = await runDepCommand("bun", ["scripts/ns/ns-frontend-workspace.ts", verb, "--ns", ns, "--write"], baseCwd, 120_000, env);
+    if (!step.ok) {
+      return `前端依赖补齐失败：ns 仓自持 workspace ${verb} 未通过（${step.detail}）`;
     }
   }
-
+  needInstall = beforeWs !== readSafe(wsFile) || beforePkg !== readSafe(pkgFile) || !frontendDepsPresent(gateCwd);
   if (needInstall) {
-    const install = await runDepCommand("pnpm", ["install", "--no-frozen-lockfile"], installRoot, 900_000, { ...env, npm_config_registry: env.npm_config_registry || "https://registry.npmmirror.com" });
+    const install = await runDepCommand("pnpm", ["install", "--no-frozen-lockfile"], installRoot, 900_000, env);
     if (!install.ok) {
-      return `前端依赖补齐失败：pnpm install 未通过（cwd=${installRoot}）——${install.detail}；手工：cd ${installRoot} && pnpm install --no-frozen-lockfile`;
+      return `前端依赖补齐失败：pnpm install 未通过（cwd=${installRoot}）——${install.detail}`;
     }
   }
   if (!localBinAvailable(gateCwd, baseCwd, bin)) {
@@ -330,7 +334,7 @@ export function createProgramRunner(
       syncContentRootCargoMembers(preProcRootForRunner, baseCwd);
     }
     if (isIsolationSupplyGate) {
-      const supply = syncContentRootFrontendSupply(preProcRootForRunner, baseCwd);
+      const supply = syncContentRootFrontendSupply(preProcRootForRunner, baseCwd, options.stagedFrontendRoot !== undefined ? { stagedFrontendRoot: options.stagedFrontendRoot } : {});
       const env = { ...process.env, ...options.env };
       if (supply.provisioned && (supply.changed || !existsSync(path.join(baseCwd, "pnpm-lock.yaml"))) &&
           env.ALIOTH_FRONTEND_AUTO_INSTALL !== "0" && env.ALIOTH_FRONTEND_AUTO_INSTALL !== "false") {
