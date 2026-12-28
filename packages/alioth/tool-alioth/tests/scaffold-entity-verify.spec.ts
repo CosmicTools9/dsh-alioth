@@ -112,54 +112,25 @@ describe("verifyScaffoldEntityTables", () => {
     expect(mock.stats().openCount).toBe(0);
   });
 
-  it("treats empty/null/undefined inherits as no-parent while still checking table", async () => {
+  it("rejects empty/null/undefined inherits up front per service.json minLength=1 contract", async () => {
     const mock = mockHandleFactory(["zc_id_agre-pricing"]);
-    await verifyScaffoldEntityTables(
-      "postgres://ref",
-      [
-        {
-          serviceId: "s",
-          entityName: "E1",
-          table: "isahl.zc_id_agre-pricing",
-          inherits: "",
-        },
-        {
-          serviceId: "s",
-          entityName: "E2",
-          table: "isahl.zc_id_agre-pricing",
-          inherits: null,
-        },
-        {
-          serviceId: "s",
-          entityName: "E3",
-          table: "isahl.zc_id_agre-pricing",
-          inherits: undefined,
-        },
-        {
-          serviceId: "s",
-          entityName: "E4",
-          table: "isahl.zc_id_agre-pricing",
-          inherits: "  ",
-        },
-      ],
-      mock.openHandle,
-    );
-    expect(mock.stats()).toEqual({ openCount: 1, closeCount: 1 });
-
-    await expect(
-      verifyScaffoldEntityTables(
-        "postgres://ref",
-        [
-          {
-            serviceId: "s",
-            entityName: "E5",
-            table: "isahl.zc_id_missing_table",
-            inherits: "",
-          },
-        ],
-        mock.openHandle,
-      ),
-    ).rejects.toThrow(/不存在/);
+    for (const inh of ["", null, undefined, "  ", []]) {
+      await expect(
+        verifyScaffoldEntityTables(
+          "postgres://ref",
+          [
+            {
+              serviceId: "s",
+              entityName: "E",
+              table: "isahl.zc_id_agre-pricing",
+              inherits: inh,
+            },
+          ],
+          mock.openHandle,
+        ),
+      ).rejects.toThrow(/inherits 不能为空/);
+    }
+    expect(mock.stats().openCount).toBe(0);
   });
 
   it("resolves string-or-array inherits by bridge first_non_empty rule", async () => {

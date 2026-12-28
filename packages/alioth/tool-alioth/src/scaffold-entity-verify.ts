@@ -8,7 +8,8 @@
  * 命名规则严格对齐桥 `ontology-gen-bridge`：
  * - 表名解析对齐 `schema.rs::normalize_table_key`（取最后一个 `.` 分段并去双引号）与
  *   `main.rs::fetch_table_schemas`（首段为 schema 前缀，缺省 `isahl`）；
- * - 父表解析对齐 `manifest_input.rs::first_inherit`（string-or-array 取首个非空字符串，空串/空数组视为无父表跳过）。
+ * - 父表字符串解析对齐 `manifest_input.rs::first_inherit`（string-or-array 取首个非空字符串）；
+ *   空值在预检即按 `service.schema.json`（`inherits` minLength=1）给出明确拒绝，避免预检放行后又被下游契约拒绝。
  */
 import { acquirePostgres, type PgHandle } from "@dsh-alioth/env-alioth";
 
@@ -88,16 +89,19 @@ export async function verifyScaffoldEntityTables(
       label: `${labelBase} table`,
     });
     const inhRaw = firstNonEmptyInherit(claim.inherits);
-    if (inhRaw !== undefined) {
-      const inh = extractSchemaAndCode(inhRaw);
-      checks.push({
-        field: "inherits",
-        display: inhRaw,
-        schema: inh.schema,
-        code: inh.code,
-        label: `${labelBase} inherits`,
-      });
+    if (inhRaw === undefined) {
+      throw new Error(
+        `alioth_sources_scaffold: ${labelBase} inherits 不能为空（service.json schema 要求 minLength=1 的父表名）—— 请先用 alioth_schema_semantic_search 或 lookup_model_registry 查询真实继承父表代码（如根基类父表），禁止空串或编造父表`,
+      );
     }
+    const inh = extractSchemaAndCode(inhRaw);
+    checks.push({
+      field: "inherits",
+      display: inhRaw,
+      schema: inh.schema,
+      code: inh.code,
+      label: `${labelBase} inherits`,
+    });
   }
   if (checks.length === 0) return;
 

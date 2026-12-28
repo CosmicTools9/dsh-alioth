@@ -970,8 +970,8 @@ export function apply(ctx: Context, config: Config): void {
       + 'generated legs; never an empty mount-only shell). Services with zero entities get contract '
       + 'service.json only (bridge codegen deferred until entities are declared). Existing namespace '
       + 'Cargo.toml is kept and updated idempotently by the bridge (members + workspace dependencies). '
-      + 'Before any file is written, every declared entity table and each non-empty inherits parent table must exist '
-      + 'in the reference DB isahl schema (empty inherits "" means no parent; fabricated names fail fast with zero files written). '
+      + 'Before any file is written, every declared entity table and non-empty inherits parent table must exist '
+      + 'in the reference DB isahl schema (inherits is required non-empty per service.json schema; fabricated names fail fast with zero files written). '
       + 'Requires configured ALIOTH_GEN_BRIDGE_BIN. Reference DB (carrying physical isahl tables for '
       + 'information_schema introspection) resolves from modelSchemaDatabaseUrl / '
       + 'ALIOTH_MODEL_SCHEMA_DATABASE_URL, or auto-provisions an isolated <db>_model_ref database on the '
@@ -1006,7 +1006,7 @@ export function apply(ctx: Context, config: Config): void {
                 properties: {
                   name: { type: 'string', required: true },
                   table: { type: 'string', required: true, description: 'Real physical table code (bare zc_id_... or isahl.-prefixed); verified against the reference DB.' },
-                  inherits: { type: 'string', required: true, description: 'Real parent/base table code (bare like zc_id_object, isahl. prefix optional) verified in the reference DB, or empty string "" when the table has no parent — never a made-up name.' },
+                  inherits: { type: 'string', required: true, description: 'Non-empty real parent/base table code (bare like zc_id_object, isahl. prefix optional) verified in the reference DB — required by service.json schema, never "" or a made-up name.' },
                   coordinates: {
                     type: 'object',
                     additionalProperties: false,
