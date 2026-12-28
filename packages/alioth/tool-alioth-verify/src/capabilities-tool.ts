@@ -193,7 +193,17 @@ export function registerCapabilitiesTool(
     async execute() {
       const notes: string[] = []
       const report = await collectCapabilities({
-        tools: () => ctx.tools.schemas().map(schema => schema.name).sort(),
+        // harness 0.25 为 `definitions()`、0.3 测试运行时保留 `getAll()`：两者兼容。
+        tools: () => {
+          const toolsApi = ctx.tools as unknown as {
+            definitions?: () => Array<{ name: string }>;
+            getAll: () => Array<{ name: string }>;
+          };
+          const definitions = typeof toolsApi.definitions === 'function'
+            ? toolsApi.definitions()
+            : toolsApi.getAll();
+          return definitions.map(definition => definition.name).sort();
+        },
         skills: async () => collectSkillFacts((await options.env.ready()).modelDir),
         gates: async () => {
           const guard = guardOf(ctx)

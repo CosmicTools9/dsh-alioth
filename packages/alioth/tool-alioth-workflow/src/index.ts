@@ -678,8 +678,15 @@ export function apply(ctx: Context, config: Config): void {
           };
         }
         // Step declared tools are an execution contract (upstream default_tools ∪ step.tools).
+        const toolsApi = ctx.tools as unknown as {
+          definitions?: () => Array<{ name: string }>;
+          getAll: () => Array<{ name: string }>;
+        };
+        const definitions = typeof toolsApi.definitions === "function"
+          ? toolsApi.definitions()
+          : toolsApi.getAll();
         const registered = new Set(
-          ctx.tools.getAll().map((definition) => definition.name),
+          definitions.map((definition) => definition.name),
         );
         const declared = current.step.tools;
         const manual = manualToolSurface(prepared.adapter).filter((entry) =>
