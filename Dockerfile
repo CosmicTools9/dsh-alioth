@@ -209,7 +209,9 @@ RUN sed -i -e 's|deb.debian.org|mirrors.tuna.tsinghua.edu.cn|g' -e 's|security.d
   && rm -rf /var/lib/apt/lists/*
 # bubblewrap bash sandbox backend (separate layer so the heavy PG layer stays cached).
 # The /usr/local/bin/bwrap wrapper adapts the harness's bwrap profile for rootless
-# Docker user namespaces; shipped seccomp profile enables CLONE_NEWUSER/mount rules.
+# Docker user namespaces and bind-mounts a persistent per-namespace CARGO_HOME
+# (under /data/alioth/cargo-homes) since /usr/local/cargo is ro inside bwrap;
+# shipped seccomp profile enables CLONE_NEWUSER/mount rules.
 RUN sed -i -e 's|deb.debian.org|mirrors.tuna.tsinghua.edu.cn|g' -e 's|security.debian.org|mirrors.tuna.tsinghua.edu.cn|g' /etc/apt/sources.list.d/debian.sources \
   && apt-get update && apt-get install -y --no-install-recommends bubblewrap \
   && rm -rf /var/lib/apt/lists/*

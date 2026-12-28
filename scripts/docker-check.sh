@@ -83,6 +83,25 @@ if ! command -v bwrap >/dev/null 2>&1; then
 fi
 if bwrap --ro-bind / / --dev /dev --unshare-pid --proc /proc --die-with-parent --tmpfs /tmp -- true >/dev/null 2>&1; then
   echo "sandbox backend OK: bubblewrap via /usr/local/bin/bwrap wrapper"
+  # Sandboxed cargo must get a writable, persistent CARGO_HOME (not read-only /usr/local/cargo).
+  PROBE_WS="$(mktemp -d /tmp/bwrap-ws-XXXXXX)"
+  PROBE_BASE="$(mktemp -d /tmp/bwrap-cargo-base-XXXXXX)"
+  if ALIOTH_CARGO_HOME_BASE="${PROBE_BASE}" bwrap --ro-bind / / --dev /dev --unshare-pid --proc /proc --die-with-parent --tmpfs /tmp --bind "${PROBE_WS}" "${PROBE_WS}" -- bash -c 'case "${CARGO_HOME:-}" in /usr/local/cargo) echo "FAIL: CARGO_HOME still points at read-only /usr/local/cargo"; exit 1;; esac; touch "${CARGO_HOME}/.persist-probe" && cargo --version' >/dev/null 2>&1; then
+    CARGO_OK=0
+  else
+    CARGO_OK=$?
+  fi
+  if ALIOTH_CARGO_HOME_BASE="${PROBE_BASE}" bwrap --ro-bind / / --dev /dev --unshare-pid --proc /proc --die-with-parent --tmpfs /tmp --bind "${PROBE_WS}" "${PROBE_WS}" -- bash -c 'test -f "${CARGO_HOME}/.persist-probe"' >/dev/null 2>&1; then
+    PERSIST_OK=0
+  else
+    PERSIST_OK=$?
+  fi
+  rm -rf "${PROBE_WS}" "${PROBE_BASE}"
+  if [ "${CARGO_OK}" -ne 0 ] || [ "${PERSIST_OK}" -ne 0 ]; then
+    echo "FAIL: sandboxed CARGO_HOME is not writable/persistent (writable=${CARGO_OK}, persisted=${PERSIST_OK})";
+    exit 1;
+  fi
+  echo "sandbox CARGO_HOME writable & persistent OK"
 else
   case "$(uname -m)" in
     aarch64) LL_ARCH=arm64 ;;

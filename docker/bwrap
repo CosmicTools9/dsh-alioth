@@ -11,10 +11,78 @@
 # Prepending --unshare-user (child user namespace) and omitting --unshare-pid
 # keeps the mount-namespace file-effect confinement (ro-bind /, tmpfs /tmp,
 # writable workspace binds) fully intact while making the sandbox usable.
+#
+# Cargo home fix: bwrap's profile bind-mounts `/` (and `/usr/local`) read-only
+# and mounts `/tmp` as a fresh tmpfs on every call. The image's default
+# CARGO_HOME=/usr/local/cargo is therefore read-only inside sandboxed bash,
+# while an ad-hoc `/tmp/cargo-home` loses its crate cache between bash calls.
+# For workspace-write invocations (detected by `--tmpfs /tmp` plus the harness's
+# first `--bind <ws> <ws>` workspace root) we mount a dedicated persistent
+# per-workspace cargo cache directory writable inside bwrap and point CARGO_HOME
+# at it via `--setenv`. The host `/usr/local/cargo` toolchain dir and
+# RUSTUP_HOME=/usr/local/rustup stay read-only inside the sandbox.
+set -u
+
+REAL_BWRAP="${ALIOTH_REAL_BWRAP:-/usr/bin/bwrap}"
+
 args=()
-for a in "$@"; do
-  if [[ "$a" != "--unshare-pid" ]]; then
-    args+=("$a")
+ws_root=""
+has_tmpfs=0
+in_ro=0
+i=0
+argv=("$@")
+n=${#argv[@]}
+while (( i < n )); do
+  a="${argv[i]}"
+  if [[ "$a" == "--unshare-pid" ]]; then
+    (( i++ ))
+    continue
   fi
+  if [[ "$a" == "--tmpfs" ]] && (( i + 1 < n )) && [[ "${argv[i+1]}" == "/tmp" ]]; then
+    has_tmpfs=1
+  fi
+  # First writable `--bind <root> <root>` is policy.workspaceRoot
+  # (workspaceWritableRoots lists canonicalPath(policy.workspaceRoot) first).
+  if [[ "$a" == "--bind" ]] && (( i + 2 < n )) && [[ -z "$ws_root" ]]; then
+    if [[ "${argv[i+1]}" == "${argv[i+2]}" && "${argv[i+1]}" != "/" ]]; then
+      ws_root="${argv[i+1]}"
+    fi
+  fi
+  args+=("$a")
+  (( i++ ))
 done
-exec /usr/bin/bwrap --unshare-user "${args[@]}"
+
+cargo_home_dir=""
+extra=()
+if (( has_tmpfs == 1 )) && [[ -n "$ws_root" ]]; then
+  base="${ALIOTH_CARGO_HOME_BASE:-/data/alioth/cargo-homes}"
+  if mkdir -p "$base" 2>/dev/null && [[ -w "$base" ]]; then
+    raw_base="$(basename "$ws_root")"
+    slug="$(printf '%s' "$raw_base" | tr -c 'A-Za-z0-9._-' '_' | cut -c1-40)"
+    [[ -n "$slug" ]] || slug="ws"
+    crc="$(printf '%s' "$ws_root" | cksum | awk '{print $1}')"
+    cand="${base%/}/${slug}-${crc}"
+    if mkdir -p "$cand" 2>/dev/null && [[ -w "$cand" ]]; then
+      if [[ ! -f "$cand/config.toml" && -f /usr/local/cargo/config.toml ]]; then
+        cp /usr/local/cargo/config.toml "$cand/config.toml" 2>/dev/null || true
+      fi
+      cargo_home_dir="$cand"
+    fi
+  fi
+fi
+
+# Insert extra bwrap flags before the `--` command separator so they are parsed
+# as bwrap options, never passed to the sandboxed command.
+final=()
+inserted=0
+for a in "${args[@]}"; do
+  if [[ "$a" == "--" && "$inserted" == "0" ]]; then
+    if [[ -n "$cargo_home_dir" ]]; then
+      final+=(--bind "$cargo_home_dir" "$cargo_home_dir" --setenv CARGO_HOME "$cargo_home_dir")
+    fi
+    inserted=1
+  fi
+  final+=("$a")
+done
+
+exec "$REAL_BWRAP" --unshare-user "${final[@]}"
