@@ -313,6 +313,7 @@ describe('gen-alioth sources scaffold generators', () => {
     expect(manifest).not.toContain('mount-only')
     expect(manifest).toContain('[workspace.lints.cargo]')
     expect(manifest).toContain('unused_workspace_dependencies = "allow"')
+    expect(manifest).not.toContain('license = "MIT"')
   })
 })
 
