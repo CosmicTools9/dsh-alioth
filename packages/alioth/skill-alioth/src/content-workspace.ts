@@ -203,16 +203,13 @@ export interface FrontendSupplySyncResult {
   readonly memberCount: number;
 }
 
-function extractCatalog(stagedRoot: string): Record<string, unknown> {
+function extractStagedSection(stagedRoot: string, key: "catalog" | "allowBuilds"): Record<string, unknown> {
   const wsFile = path.join(stagedRoot, "pnpm-workspace.yaml");
   if (!existsSync(wsFile)) return {};
   try {
-    const doc = parseYaml(readFileSync(wsFile, "utf8")) as {
-      catalog?: Record<string, unknown>;
-    } | null;
-    return doc && doc.catalog && typeof doc.catalog === "object"
-      ? doc.catalog
-      : {};
+    const doc = parseYaml(readFileSync(wsFile, "utf8")) as Record<string, unknown> | null;
+    const val = doc?.[key];
+    return val && typeof val === "object" ? (val as Record<string, unknown>) : {};
   } catch {
     return {};
   }
@@ -269,8 +266,11 @@ export function syncContentRootFrontendSupply(
   }
   members.sort();
 
-  const catalog = extractCatalog(stagedRoot);
+  const allowBuilds = extractStagedSection(stagedRoot, "allowBuilds");
+  const catalog = extractStagedSection(stagedRoot, "catalog");
+  // Mirror upstream allowBuilds: without it pnpm 12 strictDepBuilds fails ERR_PNPM_IGNORED_BUILDS on esbuild.
   const wsDoc: Record<string, unknown> = { packages: members };
+  if (Object.keys(allowBuilds).length > 0) wsDoc.allowBuilds = allowBuilds;
   if (Object.keys(catalog).length > 0) wsDoc.catalog = catalog;
   const wsText = stringifyYaml(wsDoc, { lineWidth: 0 });
   const wsFile = path.join(contentRoot, "pnpm-workspace.yaml");
