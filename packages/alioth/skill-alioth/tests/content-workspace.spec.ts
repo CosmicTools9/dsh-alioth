@@ -87,7 +87,7 @@ describe("syncContentRootFrontendSupply", () => {
     }
     writeFileSync(
       path.join(staged, "pnpm-workspace.yaml"),
-      "packages:\n  - Framework/frontend/*\ncatalog:\n  react: ^19.3.1\n  vite: ^8.4.5\n",
+      "packages:\n  - Framework/frontend/*\nallowBuilds:\n  esbuild: true\ncatalog:\n  react: ^19.3.1\n  vite: ^8.4.5\n",
     );
 
     const preProc = path.join(root, "Pre-Proc");
