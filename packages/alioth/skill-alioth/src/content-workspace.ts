@@ -225,6 +225,15 @@ function extractStagedSection(stagedRoot: string, key: "catalog" | "allowBuilds"
  * - module `package.json` `@alioth/*` specs rewritten to `link:` staged package dirs
  *   (mirrors upstream `ns-frontend-workspace.ts link` `workspace:*` → `link:` conversion).
  */
+function readPkgVersion(pkgJsonPath: string): string | null {
+  try {
+    const j = JSON.parse(readFileSync(pkgJsonPath, "utf8")) as { version?: unknown };
+    return typeof j.version === "string" && j.version.trim() !== "" ? j.version.trim() : null;
+  } catch {
+    return null;
+  }
+}
+
 export function syncContentRootFrontendSupply(
   preProcRoot: string,
   contentRoot: string,
@@ -272,6 +281,16 @@ export function syncContentRootFrontendSupply(
   const wsDoc: Record<string, unknown> = { packages: members };
   if (Object.keys(allowBuilds).length > 0) wsDoc.allowBuilds = allowBuilds;
   if (Object.keys(catalog).length > 0) wsDoc.catalog = catalog;
+  // Pin vite and @vitejs/plugin-react to the EXACT versions linked in staged
+  // @alioth/config. rolldown hard-fails BUILTIN_PLUGIN_VERSION_MISMATCH when
+  // config's preset plugins come from vite/rolldown 8.4.5/1.5.1 while workspace
+  // resolves a newer ^ range like vite 8.4.6 (rolldown 1.6.0).
+  const viteVer = readPkgVersion(path.join(stagedFe, "config", "node_modules", "vite", "package.json"));
+  const pluginReactVer = readPkgVersion(path.join(stagedFe, "config", "node_modules", "@vitejs", "plugin-react", "package.json"));
+  const overrides: Record<string, string> = {};
+  if (viteVer !== null) overrides.vite = viteVer;
+  if (pluginReactVer !== null) overrides["@vitejs/plugin-react"] = pluginReactVer;
+  if (Object.keys(overrides).length > 0) wsDoc.overrides = overrides;
   const wsText = stringifyYaml(wsDoc, { lineWidth: 0 });
   const wsFile = path.join(contentRoot, "pnpm-workspace.yaml");
   const beforeWs = existsSync(wsFile) ? readFileSync(wsFile, "utf8") : "";
@@ -314,6 +333,13 @@ export function syncContentRootFrontendSupply(
       if (modified) {
         writeFileSync(pjPath, `${JSON.stringify(pj, null, 2)}\n`, "utf8");
         changed = true;
+      }
+      // Canonical module-template/src/vite-env.d.ts: TS6/7 bundler mode raises TS2882
+      // on side-effect `import "./theme.css"` without vite/client ambient types.
+      const viteEnv = path.join(contentRoot, rel, "src", "vite-env.d.ts");
+      if (lstatOrNull(viteEnv) === null) {
+        mkdirSync(path.dirname(viteEnv), { recursive: true });
+        writeFileSync(viteEnv, "/// <reference types=\"vite/client\" />\n", "utf8");
       }
     } catch {
       // Malformed package.json surfaces in gate output; never silently fabricate.
