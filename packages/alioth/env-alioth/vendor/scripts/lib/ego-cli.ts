@@ -83,6 +83,7 @@ if (typeof globalThis.cliLog === 'undefined') {
     };
     if (typeof globalThis.snapshot === 'undefined') globalThis.snapshot = (o) => P.snapshot(o);
     if (typeof globalThis.snapshotRaw === 'undefined') globalThis.snapshotRaw = (o) => P.snapshotRaw(o);
+    if (typeof globalThis.snapshotText === 'undefined') globalThis.snapshotText = (o) => P.snapshot(o);
     if (typeof globalThis.elementCenter === 'undefined') globalThis.elementCenter = (s) => P.elementCenter(s);
     if (typeof globalThis.drainEvents === 'undefined') globalThis.drainEvents = () => P.drainEvents();
   }

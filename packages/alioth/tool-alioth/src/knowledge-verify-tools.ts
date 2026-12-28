@@ -244,16 +244,30 @@ export async function runVisualVerify(
     cwd: metaRoot,
     timeoutMs: 10_000,
   });
-  if (probe.code !== 0) {
+  let egoReady = probe.code === 0;
+  let probeDetail = probe;
+  if (!egoReady || /^\s*usage:/i.test(probe.stdout)) {
+    // Linux facade 代际（上游 ego-lite Linux host）没有 --version 子命令（退出非零并打印 Usage）；
+    // 与 Meta check-ego-version.sh 同口径回退 --doctor 的 status: ok 可诊断性判定。
+    const doctor = await deps.run("ego-browser", ["--doctor"], {
+      cwd: metaRoot,
+      timeoutMs: 15_000,
+    });
+    probeDetail = doctor;
+    egoReady =
+      doctor.code === 0 &&
+      /(^|\s)status:\s*ok(\s|$)/m.test(`${doctor.stdout}\n${doctor.stderr}`);
+  }
+  if (!egoReady) {
     return writeOutcome(
       "unavailable",
       "ego-browser-unavailable",
       -1,
       false,
-      `环境预检未通过：ego-browser 不可用（exit=${probe.code ?? "null"}）——按诚实降级处理，未伪造 PASS`,
-      probe.code,
-      probe.stdout,
-      probe.stderr,
+      `环境预检未通过：ego-browser 不可用（exit=${probeDetail.code ?? "null"}）——按诚实降级处理，未伪造 PASS`,
+      probeDetail.code,
+      probeDetail.stdout,
+      probeDetail.stderr,
     );
   }
 

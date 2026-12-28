@@ -94,9 +94,16 @@ describe("docker-build.mjs context staging", () => {
       harnessRoot: harness,
       metaRoot: meta,
       contextDir,
+      withoutEgoLite: true,
     });
 
     expect(counts.meta).toBeGreaterThanOrEqual(3);
+    expect(counts.egoLite).toBe(0);
+    expect(
+      JSON.parse(
+        readFileSync(path.join(contextDir, "ego-lite", ".dsh-ego-lite.json"), "utf8"),
+      ).enabled,
+    ).toBe(false);
     expect(
       existsSync(
         path.join(contextDir, "AliothMeta", "Meta", "backend", "Cargo.toml"),
@@ -157,11 +164,44 @@ describe("docker-build.mjs context staging", () => {
       harnessRoot: (() => { const d = path.join(base, "hw"); mkdirSync(d); writeFileSync(path.join(d, "package.json"), "{}"); return d; })(),
       metaRoot: meta,
       contextDir: path.join(base, "ctx"),
+      withoutEgoLite: true,
     });
     expect(files.meta).toBe(1);
     expect(existsSync(path.join(base, "ctx", "AliothMeta", "Meta", "backend", "Cargo.toml"))).toBe(true);
     expect(existsSync(path.join(base, "ctx", "AliothMeta", ".git"))).toBe(false);
     expect(existsSync(path.join(base, "ctx", "AliothMeta", ".cargo"))).toBe(false);
+  });
+
+  it("stages Linux ego-lite runtime by default and rewrites host paths to /opt/ego-lite", () => {
+    const base = tmpDir("docker-ego-stage-");
+    const dsh = path.join(base, "dsh-alioth");
+    const harness = path.join(base, "deepseek-harness");
+    const meta = path.join(base, "AliothMeta");
+    for (const d of [dsh, harness]) {
+      mkdirSync(d, { recursive: true });
+      writeFileSync(path.join(d, "package.json"), "{}");
+    }
+    mkdirSync(path.join(meta, "Meta", "backend"), { recursive: true });
+    writeFileSync(path.join(meta, "Meta", "backend", "Cargo.toml"), "[package]\nname='app-agent'\n");
+
+    const egoHome = path.join(base, "ego-lite-src");
+    mkdirSync(path.join(egoHome, "chromium-root", "usr", "lib", "chromium"), { recursive: true });
+    mkdirSync(path.join(egoHome, "deps-root"), { recursive: true });
+    mkdirSync(path.join(egoHome, "ego-lite", "package", "ego-browser", "dist", "out"), { recursive: true });
+    writeFileSync(path.join(egoHome, "chromium-root", "usr", "lib", "chromium", "chromium"), "elf");
+    writeFileSync(path.join(egoHome, "ego-lite", "package", "ego-browser", "dist", "out", "index.js"), "js");
+    writeFileSync(path.join(egoHome, "ld-library-path"), `${egoHome}/deps-root/lib\n`);
+    writeFileSync(path.join(egoHome, "fonts.conf"), `<fontconfig><dir>${egoHome}/fonts-root</dir><cachedir>${egoHome}/cache</cachedir></fontconfig>\n`);
+
+    const contextDir = path.join(base, "ctx");
+    const counts = stageDockerBuildContext({ dshRoot: dsh, harnessRoot: harness, metaRoot: meta, contextDir, egoLiteHome: egoHome });
+    expect(counts.egoLite).toBe(1);
+    const ld = readFileSync(path.join(contextDir, "ego-lite", "ld-library-path"), "utf8");
+    const fonts = readFileSync(path.join(contextDir, "ego-lite", "fonts.conf"), "utf8");
+    expect(ld).toBe("/opt/ego-lite/deps-root/lib\n");
+    expect(fonts).toContain("/opt/ego-lite/fonts-root");
+    expect(fonts).not.toContain("<cachedir>");
+    expect(fonts).not.toContain(egoHome);
   });
 
   it("fails fast when AliothMeta source tree is missing or incomplete", () => {

@@ -91,8 +91,11 @@ jobs:
       - name: build image (bridge binary compiled automatically in multi-stage build)
         if: steps.meta-source.outputs.available == 'true'
         run: |
+          # CI runner 不预装 500MB 的 ego-lite Chromium 闭包：显式 --without-ego-lite opt-out；
+          # 含真实浏览器后端的部署镜像由 pre 等 Linux 主机用默认（或 --ego-lite-home）构建。
           node dsh-alioth/scripts/docker-build.mjs \
             --tag dsh-alioth:ci \
+            --without-ego-lite \
             --dsh-root "$GITHUB_WORKSPACE/dsh-alioth" \
             --harness-root "$GITHUB_WORKSPACE/deepseek-harness" \
             --meta-root "$ALIOTH_META_ROOT"

@@ -15,10 +15,12 @@
 # pass the harness as an additional context).
 #
 # Build: node dsh-alioth/scripts/docker-build.mjs --tag dsh-alioth:local
-#        (stages dsh-alioth/ + deepseek-harness/ + AliothMeta/ source trees into a clean
-#         build context and builds the bridge binary automatically in bridge-build;
+#        (stages dsh-alioth/ + deepseek-harness/ + AliothMeta/ source trees plus the
+#         Linux ego-lite browser runtime from --ego-lite-home / ~/.local/opt/ego-lite
+#         into a clean build context and builds the bridge binary in bridge-build;
 #         raw `docker build -f dsh-alioth/Dockerfile` also works when that build
-#         context already contains those three directory names).
+#         context already contains those directories. Pass --without-ego-lite to
+#         opt out of bundling the in-container Chromium capture backend.)
 # Sandbox: the image ships bubblewrap + a user-namespace bwrap wrapper at
 # /usr/local/bin/bwrap (works on kernels without Landlock, e.g. pre). On hosts whose
 # kernel lacks Landlock (or under rootless Docker), start containers with
@@ -217,6 +219,22 @@ RUN sed -i -e 's|deb.debian.org|mirrors.tuna.tsinghua.edu.cn|g' -e 's|security.d
   && rm -rf /var/lib/apt/lists/*
 COPY --chmod=0755 dsh-alioth/docker/bwrap /usr/local/bin/bwrap
 COPY dsh-alioth/docker/seccomp-bwrap.json /opt/alioth-tools/bwrap-seccomp.json
+
+# Real browser capture backend: Linux ego-lite host (facade generation) + bundled
+# Chromium 153 + library closure + fonts, staged as `ego-lite/` by
+# scripts/docker-build.mjs. Gives capture-direction.ts / visual-verify.ts a real
+# Chromium renderer inside Linux containers so direction gates do not depend on
+# macOS-only ego and never have to fabricate screenshots.
+ARG EGO_LITE_ENABLED=1
+COPY ego-lite/ /opt/ego-lite/
+COPY --chmod=0755 dsh-alioth/docker/ego-browser /usr/local/bin/ego-browser
+RUN if [ "${EGO_LITE_ENABLED}" = "1" ]; then \
+      test -x /opt/ego-lite/chromium-root/usr/lib/chromium/chromium \
+      && test -f /opt/ego-lite/ego-lite/package/ego-browser/dist/out/index.js \
+      || (echo "FAIL: staged ego-lite runtime incomplete in /opt/ego-lite" >&2; exit 1); \
+    fi \
+  && mkdir -p /home/node/.cache/ego-lite \
+  && chown -R node:node /home/node /opt/ego-lite
 WORKDIR /app
 
 # Workspace sources (tsx runs .ts directly; strip-only compatible). The
@@ -272,7 +290,9 @@ ENV DSH_WEB_PORT=3100 \
     RUSTUP_HOME=/usr/local/rustup \
     CARGO_HOME=/usr/local/cargo \
     PATH="/usr/local/cargo/bin:/usr/lib/postgresql/18/bin:${PATH}" \
-    PGPASSWORD=alioth
+    PGPASSWORD=alioth \
+    EGO_LINUX=1 \
+    EGO_LITE_HOME=/opt/ego-lite
 
 # Entry/check scripts (root-owned, world-readable, executable) and the data
 # volume, then drop to the non-root node user — Postgres refuses to run as root,

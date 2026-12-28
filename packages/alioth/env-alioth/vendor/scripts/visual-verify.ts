@@ -72,7 +72,10 @@ import {
   resolveEgoProfile,
 } from "./lib/ego-space";
 import { egoSafePreamble } from "./lib/ego-safe-preamble";
-import { egoSpawnArgs as egoCliSpawnArgs } from "./lib/ego-cli";
+import {
+  egoCompatPrelude,
+  egoSpawnArgs as egoCliSpawnArgs,
+} from "./lib/ego-cli";
 import { loadHostProfiles, resolveDesignTarget } from "./lib/design-target";
 import { selectPrototypeAssembly } from "./prototype-tool.js";
 import {
@@ -1166,7 +1169,20 @@ function cmdProbe(): never {
   } catch (e) {
     version = `unavailable: ${String(e).slice(0, 120)}`;
   }
+  if (!version || /^usage:/i.test(version) || version.startsWith("unavailable:")) {
+    try {
+      version = execSync(`${EGO_BIN} --doctor 2>&1`, {
+        timeout: 10_000,
+        encoding: "utf-8",
+      })
+        .split("\n")[0]
+        .trim();
+    } catch {
+      // 保留 --version 的原失败信息
+    }
+  }
   const script = `
+${egoCompatPrelude()}
 const typeOf = (n) => { try { return eval('typeof ' + n); } catch (e) { return 'error'; } };
 const names = ${JSON.stringify([...PROBE_REQUIRED, ...PROBE_OPTIONAL])};
 const helpers = {};

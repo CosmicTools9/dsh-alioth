@@ -142,6 +142,7 @@ const SYNC_SET: readonly { readonly source: string; readonly dest: string }[] = 
   // scripts/lib (synced above), ./prototype-tool.js and visual-verify-element-probe.ts.
   { source: 'scripts/visual-verify.ts', dest: 'scripts/visual-verify.ts' },
   { source: 'scripts/visual-verify-element-probe.ts', dest: 'scripts/visual-verify-element-probe.ts' },
+  { source: 'scripts/check/check-ego-version.sh', dest: 'scripts/check/check-ego-version.sh' },
   // Canonical runtime iron rules injected verbatim into every AppAgent skill step
   // (knowledge.ts IRON_RULES_TEXT is pinned equal to the four numbered lines here).
   { source: 'Meta/backend/app-agent/src/skills/iron_rules.md', dest: 'Meta/backend/app-agent/src/skills/iron_rules.md' },

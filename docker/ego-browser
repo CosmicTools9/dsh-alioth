@@ -1,0 +1,30 @@
+#!/bin/sh
+# ego-browser wrapper for Linux ego-lite runtime bundled at /opt/ego-lite.
+# Matches the upstream Linux host wrapper contract: accepts optional `nodejs`
+# subcommand, reads agent script from stdin (stdin facade generation), sets
+# Chromium binary, LD_LIBRARY_PATH and fontconfig from the bundled tree.
+set -eu
+
+EGO_LITE_HOME="${EGO_LITE_HOME:-/opt/ego-lite}"
+
+export EGO_CHROME_BIN="${EGO_CHROME_BIN:-$EGO_LITE_HOME/chromium-root/usr/lib/chromium/chromium}"
+if [ -f "$EGO_LITE_HOME/ld-library-path" ]; then
+  export LD_LIBRARY_PATH="$(cat "$EGO_LITE_HOME/ld-library-path")${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+fi
+export EGO_LINUX="${EGO_LINUX:-1}"
+if [ -f "$EGO_LITE_HOME/fonts.conf" ]; then
+  export FONTCONFIG_FILE="${FONTCONFIG_FILE:-$EGO_LITE_HOME/fonts.conf}"
+fi
+
+# Inside the bwrap bash sandbox $HOME may be read-only; Chromium still needs a
+# writable cache/profile root. Outside bwrap $HOME=/home/node is writable and kept.
+if [ -n "${HOME:-}" ] && [ ! -w "$HOME" ]; then
+  export HOME="${TMPDIR:-/tmp}/ego-lite-home"
+  mkdir -p "$HOME/.cache/ego-lite"
+fi
+
+if [ "${1:-}" = "nodejs" ]; then
+  shift
+fi
+
+exec node "$EGO_LITE_HOME/ego-lite/package/ego-browser/dist/out/index.js" "$@"

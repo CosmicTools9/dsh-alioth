@@ -29,6 +29,7 @@ import {
   existsSync,
   mkdirSync,
   mkdtempSync,
+  readFileSync,
   readdirSync,
   rmSync,
   statSync,
@@ -114,11 +115,62 @@ export function stageSourceTree(sourceDir, destDir) {
   return files.length;
 }
 
+/**
+ * Stage the Linux ego-lite browser runtime (Chromium + library closure + fonts +
+ * ego-lite package) into the build context as `ego-lite/` for `/opt/ego-lite`.
+ * Rewrites host-specific absolute paths in `ld-library-path` and `fonts.conf` so
+ * the bundle runs from `/opt/ego-lite` regardless of where it was installed.
+ */
+export function stageEgoLite(egoLiteHome, destDir) {
+  const srcRoot = path.resolve(egoLiteHome);
+  const required = [
+    "chromium-root",
+    "deps-root",
+    path.join("ego-lite", "package", "ego-browser", "dist", "out", "index.js"),
+  ];
+  for (const rel of required) {
+    if (!existsSync(path.join(srcRoot, rel))) {
+      throw new Error(
+        `ego-lite runtime 不完整（缺 ${rel}）：${srcRoot}——请先按 ego-browser Linux host 安装，或显式传 --without-ego-lite 跳过浏览器后端`,
+      );
+    }
+  }
+  mkdirSync(destDir, { recursive: true });
+  for (const dir of ["chromium-root", "deps-root", "fonts-root"]) {
+    const from = path.join(srcRoot, dir);
+    if (existsSync(from)) {
+      cpSync(from, path.join(destDir, dir), { recursive: true });
+    }
+  }
+  mkdirSync(path.join(destDir, "ego-lite"), { recursive: true });
+  cpSync(
+    path.join(srcRoot, "ego-lite", "package"),
+    path.join(destDir, "ego-lite", "package"),
+    { recursive: true },
+  );
+
+  const ldPath = readFileSync(path.join(srcRoot, "ld-library-path"), "utf8");
+  writeFileSync(
+    path.join(destDir, "ld-library-path"),
+    ldPath.split(srcRoot).join("/opt/ego-lite"),
+    "utf8",
+  );
+  const rawFonts = readFileSync(path.join(srcRoot, "fonts.conf"), "utf8");
+  const fontsConf = rawFonts
+    .split(srcRoot)
+    .join("/opt/ego-lite")
+    .replace(/\s*<cachedir>[^<]*<\/cachedir>/g, "");
+  writeFileSync(path.join(destDir, "fonts.conf"), fontsConf, "utf8");
+  return destDir;
+}
+
 export function stageDockerBuildContext({
   dshRoot,
   harnessRoot,
   metaRoot,
   contextDir,
+  egoLiteHome = process.env.EGO_LITE_HOME?.trim() || path.join(os.homedir(), ".local", "opt", "ego-lite"),
+  withoutEgoLite = false,
 }) {
   for (const [label, dir] of [
     ["dsh-alioth", dshRoot],
@@ -143,9 +195,22 @@ export function stageDockerBuildContext({
   // Docker 的 `*` 匹配文件名全字符（含扩展名），会把 `target-key.ts` 这类源码一并过滤掉。
   writeFileSync(
     path.join(contextDir, ".dockerignore"),
-    ["**/.git", "**/node_modules", "**/.cargo", ""].join("\n"),
+    // ego-lite staged bundle must keep its chromium/fonts and inner node_modules
+    // (ego-browser dist may ship runtime deps under package/node_modules).
+    ["**/.git", "dsh-alioth/**/node_modules", "deepseek-harness/**/node_modules", "AliothMeta/**/node_modules", "**/.cargo", ""].join("\n"),
     "utf8",
   );
+  mkdirSync(path.join(contextDir, "ego-lite"), { recursive: true });
+  writeFileSync(
+    path.join(contextDir, "ego-lite", ".dsh-ego-lite.json"),
+    JSON.stringify({ enabled: !withoutEgoLite }) + "\n",
+    "utf8",
+  );
+  counts.egoLite = 0;
+  if (!withoutEgoLite) {
+    stageEgoLite(egoLiteHome, path.join(contextDir, "ego-lite"));
+    counts.egoLite = 1;
+  }
   return counts;
 }
 
@@ -154,6 +219,8 @@ export function parseCliArgs(argv) {
     dshRoot: REPO_ROOT,
     metaRoot: process.env.ALIOTH_META_ROOT?.trim() || path.resolve(REPO_ROOT, "..", "AliothMeta"),
     harnessRoot: process.env.DEEPSEEK_HARNESS_ROOT?.trim() || path.resolve(REPO_ROOT, "..", "deepseek-harness"),
+    egoLiteHome: process.env.EGO_LITE_HOME?.trim() || path.join(os.homedir(), ".local", "opt", "ego-lite"),
+    withoutEgoLite: false,
     tag: "dsh-alioth:local",
     keepContext: false,
     selfTest: false,
@@ -167,12 +234,14 @@ export function parseCliArgs(argv) {
     }
     if (arg === "--keep-context") opts.keepContext = true;
     else if (arg === "--self-test") opts.selfTest = true;
-    else if (arg === "--meta-root" || arg === "--harness-root" || arg === "--tag" || arg === "--dsh-root") {
+    else if (arg === "--without-ego-lite") opts.withoutEgoLite = true;
+    else if (arg === "--meta-root" || arg === "--harness-root" || arg === "--ego-lite-home" || arg === "--tag" || arg === "--dsh-root") {
       const value = argv[i + 1];
       if (!value || value.startsWith("--")) throw new Error(`${arg} 需要一个值`);
       i += 1;
       if (arg === "--meta-root") opts.metaRoot = path.resolve(value);
       else if (arg === "--harness-root") opts.harnessRoot = path.resolve(value);
+      else if (arg === "--ego-lite-home") opts.egoLiteHome = path.resolve(value);
       else if (arg === "--tag") opts.tag = value;
       else opts.dshRoot = path.resolve(value);
     } else {
@@ -198,10 +267,44 @@ function selfTest() {
     if (!files.includes("tracked.txt") || files.some((f) => f.startsWith("target/") || f.startsWith(".cargo/"))) {
       throw new Error(`self-test 失败：过滤结果异常 ${JSON.stringify(files)}`);
     }
+
+    // ego-lite staging: path rewrites + incomplete-bundle refusal
+    const egoHome = path.join(base, "ego-home-src");
+    const egoDist = path.join(egoHome, "ego-lite", "package", "ego-browser", "dist", "out");
+    mkdirSync(path.join(egoHome, "chromium-root", "usr", "lib", "chromium"), { recursive: true });
+    mkdirSync(path.join(egoHome, "deps-root"), { recursive: true });
+    mkdirSync(egoDist, { recursive: true });
+    writeFileSync(path.join(egoHome, "chromium-root", "usr", "lib", "chromium", "chromium"), "bin");
+    writeFileSync(path.join(egoDist, "index.js"), "// bundle");
+    writeFileSync(path.join(egoHome, "ld-library-path"), `${egoHome}/deps-root/lib\n`);
+    writeFileSync(
+      path.join(egoHome, "fonts.conf"),
+      `<fontconfig>\n  <dir>${egoHome}/fonts-root</dir>\n  <cachedir>${egoHome}/font-cache</cachedir>\n</fontconfig>\n`,
+    );
+    const egoDest = path.join(base, "ctx", "ego-lite");
+    stageEgoLite(egoHome, egoDest);
+    const rewrittenLd = readFileSync(path.join(egoDest, "ld-library-path"), "utf8");
+    const rewrittenFonts = readFileSync(path.join(egoDest, "fonts.conf"), "utf8");
+    if (
+      rewrittenLd !== "/opt/ego-lite/deps-root/lib\n" ||
+      !rewrittenFonts.includes("/opt/ego-lite/fonts-root") ||
+      rewrittenFonts.includes("<cachedir>") ||
+      rewrittenFonts.includes(egoHome)
+    ) {
+      throw new Error(`self-test 失败：ego-lite 路径重写异常 ${rewrittenLd} / ${rewrittenFonts}`);
+    }
+    const parsed = parseCliArgs(["--without-ego-lite"]);
+    if (parsed.withoutEgoLite !== true || parsed.egoLiteHome !== optsDefaultEgoHome()) {
+      throw new Error(`self-test 失败：parseCliArgs --without-ego-lite 结果异常 ${JSON.stringify(parsed)}`);
+    }
     console.log("docker-build.mjs self-test OK");
   } finally {
     rmSync(base, { recursive: true, force: true });
   }
+}
+
+function optsDefaultEgoHome() {
+  return process.env.EGO_LITE_HOME?.trim() || path.join(os.homedir(), ".local", "opt", "ego-lite");
 }
 
 function main() {
@@ -218,9 +321,11 @@ function main() {
       harnessRoot: opts.harnessRoot,
       metaRoot: opts.metaRoot,
       contextDir,
+      egoLiteHome: opts.egoLiteHome,
+      withoutEgoLite: opts.withoutEgoLite,
     });
     console.log(
-      `[docker-build] staged context: dsh=${counts.dsh} files, harness=${counts.harness} files, AliothMeta=${counts.meta} files (from ${opts.metaRoot})`,
+      `[docker-build] staged context: dsh=${counts.dsh} files, harness=${counts.harness} files, AliothMeta=${counts.meta} files (from ${opts.metaRoot}), egoLite=${counts.egoLite ? "bundled" : "disabled"}`,
     );
     let gitCommit = "";
     try {
@@ -238,6 +343,8 @@ function main() {
       opts.tag,
       "--build-arg",
       `GIT_COMMIT=${gitCommit}`,
+      "--build-arg",
+      `EGO_LITE_ENABLED=${opts.withoutEgoLite ? "0" : "1"}`,
       ...opts.extraDockerArgs,
       contextDir,
     ];

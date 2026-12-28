@@ -125,6 +125,67 @@ describe("runVisualVerify real-bridge contract and stale-PASS hygiene", () => {
     expect(calls.some((c) => c.file === "bun")).toBe(false);
   });
 
+  it("accepts Linux facade ego-browser via --doctor status: ok when --version prints Usage", async () => {
+    const root = mkdtempSync(path.join(tmpdir(), "vv-linux-doctor-"));
+    const metaRoot = path.join(root, "MetaCheckout");
+    mkdirSync(path.join(metaRoot, "scripts"), { recursive: true });
+    writeFileSync(path.join(metaRoot, "scripts", "visual-verify.ts"), "// stub");
+    const proto = path.join(root, "a.html");
+    writeFileSync(proto, "<html/>");
+    const calls: string[][] = [];
+    const deps: ToolBridgeDeps = {
+      fileExists: (p) => existsSync(p),
+      writeFileAtomic: (target, content) => {
+        mkdirSync(path.dirname(target), { recursive: true });
+        writeFileSync(target, content);
+      },
+      run: async (file, args) => {
+        calls.push([file, ...args]);
+        if (file === "ego-browser" && args[0] === "--version") {
+          return { code: 2, stdout: "Usage:\n  ego-browser <<'JS'", stderr: "" };
+        }
+        if (file === "ego-browser" && args[0] === "--doctor") {
+          return { code: 0, stdout: "ego-browser doctor (linux host)\n  status: ok\n", stderr: "" };
+        }
+        return { code: 0, stdout: "verdict=PASS score=95 degraded=false cleanup=ok", stderr: "" };
+      },
+    };
+    const pass = await runVisualVerify({ prototypePath: proto, metaRoot }, deps);
+    expect(pass.ok).toBe(true);
+    expect(pass.precheck).toBe("passed");
+    expect(pass.verdict).toBe("PASS");
+    expect(calls[0]).toEqual(["ego-browser", "--version"]);
+    expect(calls[1]).toEqual(["ego-browser", "--doctor"]);
+    expect(calls[2]?.[0]).toBe("bun");
+    rmSync(root, { recursive: true, force: true });
+  });
+
+  it("rejects Linux facade ego-browser when --doctor does not report status: ok", async () => {
+    const root = mkdtempSync(path.join(tmpdir(), "vv-linux-doctor-bad-"));
+    const metaRoot = path.join(root, "MetaCheckout");
+    mkdirSync(path.join(metaRoot, "scripts"), { recursive: true });
+    writeFileSync(path.join(metaRoot, "scripts", "visual-verify.ts"), "// stub");
+    const proto = path.join(root, "a.html");
+    writeFileSync(proto, "<html/>");
+    const { deps, calls } = memoryDeps({
+      existing: { [proto]: "<html/>" },
+      script: async (file, args) => {
+        if (file === "ego-browser" && args[0] === "--version") {
+          return { code: 2, stdout: "Usage:", stderr: "" };
+        }
+        if (file === "ego-browser" && args[0] === "--doctor") {
+          return { code: 0, stdout: "status: error", stderr: "" };
+        }
+        return { code: 0, stdout: "verdict=PASS score=99", stderr: "" };
+      },
+    });
+    const r = await runVisualVerify({ prototypePath: proto, metaRoot }, deps);
+    expect(r.ok).toBe(false);
+    expect(r.precheck).toBe("ego-browser-unavailable");
+    expect(calls.some((c) => c.file === "bun")).toBe(false);
+    rmSync(root, { recursive: true, force: true });
+  });
+
   it("returns unavailable (never fake PASS) when scripts/visual-verify.ts is absent", async () => {
     const existing: Record<string, string> = { "/tmp/p.html": "<html/>" };
     const { deps } = memoryDeps({
