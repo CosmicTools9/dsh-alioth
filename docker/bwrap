@@ -14,15 +14,12 @@
 #
 # Cargo home fix: bwrap's profile bind-mounts individual top-level dirs (or `/`)
 # read-only and mounts `/tmp` as a fresh tmpfs on every call. The image's default
-# CARGO_HOME=/usr/local/cargo is therefore read-only inside sandboxed bash,
-# while an ad-hoc `/tmp/cargo-home` loses its crate cache between bash calls.
+# CARGO_HOME=/usr/local/cargo is therefore read-only inside sandboxed bash.
 # For workspace-write invocations (detected by `--tmpfs /tmp` plus the harness's
 # first `--bind <ws> <ws>` workspace root) we:
-#   1. mount a dedicated persistent per-workspace CARGO_HOME and point CARGO_HOME at it;
-#   2. bind a dedicated persistent per-workspace scratch dir over `/tmp` (appended
-#      after the profile's `--tmpfs /tmp` so the later mount wins), keeping scratch
-#      files and visual-verify leases across bash calls while isolating namespaces;
-#   3. ro-bind the shared content-root Meta tool/framework trees (`scripts`,
+#   1. mount a dedicated persistent per-workspace CARGO_HOME and point CARGO_HOME at it
+#      (never remount `/tmp` afterwards — a caller CARGO_HOME under `/tmp` would be masked);
+#   2. ro-bind the shared content-root Meta tool/framework trees (`scripts`,
 #      `.agents`, `Framework`, `Meta`, etc.) and `/app` (image node_modules), ONLY
 #      when disjoint from the writable workspace root — sibling tenant namespaces
 #      under `/data/Pre-Proc/<other>` and `/data/dsh-home` stay invisible to bwrap.
@@ -57,13 +54,8 @@ while (( i < n )); do
 done
 
 cargo_home_dir=""
-scratch_dir=""
-tmp_base_root="${ALIOTH_TMP_HOME_BASE:-}"
 if (( has_tmpfs == 1 )) && [[ -n "$ws_root" ]]; then
   base="${ALIOTH_CARGO_HOME_BASE:-/data/alioth/cargo-homes}"
-  if [[ -z "$tmp_base_root" ]]; then
-    tmp_base_root="$(dirname "$base")/ws-tmp"
-  fi
   if mkdir -p "$base" 2>/dev/null && [[ -w "$base" ]]; then
     raw_base="$(basename "$ws_root")"
     slug="$(printf '%s' "$raw_base" | tr -c 'A-Za-z0-9._-' '_' | cut -c1-40)"
@@ -75,12 +67,6 @@ if (( has_tmpfs == 1 )) && [[ -n "$ws_root" ]]; then
         cp /usr/local/cargo/config.toml "$cand/config.toml" 2>/dev/null || true
       fi
       cargo_home_dir="$cand"
-    fi
-    if mkdir -p "${tmp_base_root%/}" 2>/dev/null && [[ -w "${tmp_base_root%/}" ]]; then
-      scand="${tmp_base_root%/}/${slug}-${crc}"
-      if mkdir -p "$scand" 2>/dev/null && [[ -w "$scand" ]]; then
-        scratch_dir="$scand"
-      fi
     fi
   fi
 fi
@@ -114,9 +100,6 @@ for a in "${args[@]}"; do
   if [[ "$a" == "--" && "$inserted" == "0" ]]; then
     if [[ -n "$cargo_home_dir" ]]; then
       final+=(--bind "$cargo_home_dir" "$cargo_home_dir" --setenv CARGO_HOME "$cargo_home_dir")
-    fi
-    if [[ -n "$scratch_dir" ]]; then
-      final+=(--bind "$scratch_dir" /tmp)
     fi
     for src in "${ro_candidates[@]}"; do
       if [[ -e "$src" ]] && disjoint_from_ws "$src"; then

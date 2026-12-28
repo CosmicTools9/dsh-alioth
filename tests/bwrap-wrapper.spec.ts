@@ -151,15 +151,19 @@ describe("docker/bwrap wrapper", () => {
     expect(flat).not.toContain(`--ro-bind ${join(content, "Pre-Proc")} ${join(content, "Pre-Proc")}`);
   });
 
-  it("gives a persistent per-workspace /tmp bind after profile tmpfs so scratch survives calls", () => {
-    const { run } = setup();
-    const a1 = run([...WW_PROFILE, "--", "true"]);
-    const a2 = run([...WW_PROFILE, "--", "true"]);
-    const bindTmp1 = a1.find((v, i, arr) => v === "--bind" && arr[i + 2] === "/tmp");
-    const bindTmp2 = a2.find((v, i, arr) => v === "--bind" && arr[i + 2] === "/tmp");
-    expect(bindTmp1).toBeTruthy();
-    expect(bindTmp1).toBe(bindTmp2);
-    // The later --bind ... /tmp appears after the profile's --tmpfs /tmp.
-    expect(a1.indexOf("/tmp")).toBeLessThan(a1.lastIndexOf("/tmp"));
+  it("keeps CARGO_HOME bind visible when cargo base lives under /tmp (never remounts /tmp after cargo bind)", () => {
+    // Mirrors docker-check.sh's probe where PROBE_BASE=mktemp -d /tmp/bwrap-cargo-base-*.
+    // Regression: mounting a scratch dir over /tmp AFTER the CARGO_HOME bind masked it.
+    const { base, run } = setup();
+    const probeBase = join(base, "..", "tmp-cargo-probe");
+    const ws = "/tmp/bwrap-ws-unit";
+    const out = run(
+      [...WW_PROFILE.map((s) => s.replaceAll("/data/Pre-Proc/nsA", ws)), "--", "true"],
+      { ALIOTH_CARGO_HOME_BASE: probeBase },
+    );
+    const cargoBindIdx = out.findIndex((v, i, arr) => v === "--bind" && arr[i + 1]?.startsWith(probeBase + "/"));
+    expect(cargoBindIdx).toBeGreaterThan(0);
+    const laterTmpBind = out.findIndex((v, i, arr) => i > cargoBindIdx && v === "--bind" && arr[i + 2] === "/tmp");
+    expect(laterTmpBind).toBe(-1);
   });
 });
