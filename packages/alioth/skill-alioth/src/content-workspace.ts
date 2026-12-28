@@ -139,7 +139,12 @@ export function syncContentRootCargoMembers(
   // Drop an explicit stale Pre-Proc/Alioth service glob from members (handled by membersLine).
   const prev = readFileSync(manifest, "utf8");
   if (prev === text) return false;
-  writeFileSync(manifest, text, "utf8");
+  try {
+    writeFileSync(manifest, text, "utf8");
+  } catch {
+    // Read-only or foreign-owned manifest: report no change; cargo gate reports its own error.
+    return false;
+  }
   return true;
 }
 
