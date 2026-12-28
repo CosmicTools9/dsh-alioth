@@ -452,8 +452,12 @@ export function createProgramRunner(
       // Diagnostics (ontology-mapping JSON error report, tsc/eslint findings, vite rollup
       // errors) are printed on stdout OR stderr. Dropping stdout previously left agents with
       // only "exited 1" and forced blind reverse-engineering of the binary.
-      const errTail = stderr.trim().slice(-1000);
-      const outTail = stdout.trim().slice(-1400);
+      const clip = (raw: string, head: number, tail: number): string => {
+        const t = raw.trim();
+        return t.length > head + tail + 10 ? `${t.slice(0, head)}\n…\n${t.slice(-tail)}` : t;
+      };
+      const errTail = clip(stderr, 800, 800);
+      const outTail = clip(stdout, 1000, 1000);
       const parts = [errTail, outTail].filter((s) => s.length > 0);
       resolve({
         ok: false,
