@@ -44,8 +44,6 @@ jobs:
         # fork PR has private Gitea credentials: when neither a checkout path nor
         # ALIOTH_META_GIT_TOKEN is available (external fork PR), skip the build steps
         # with a notice instead of failing every fork PR.
-        outputs:
-          available: ${{ steps.meta-source.outputs.available }}
         env:
           ALIOTH_META_ROOT: ${{ vars.ALIOTH_META_ROOT }}
           ALIOTH_META_GIT_TOKEN: ${{ secrets.ALIOTH_META_GIT_TOKEN }}
@@ -76,6 +74,7 @@ jobs:
             # docker-build.mjs reads `git ls-files`; staging never copies .git.
             askpass="$(mktemp)"
             trap 'rm -f "$askpass"' EXIT
+            # shellcheck disable=SC2016 # askpass script evaluates $1 and env token at runtime
             printf '#!/bin/sh\ncase "$1" in *Username*) echo x-access-token ;; *) echo "$ALIOTH_META_GIT_TOKEN" ;; esac\n' > "$askpass"
             chmod 700 "$askpass"
             GIT_ASKPASS="$askpass" GIT_TERMINAL_PROMPT=0 \
@@ -107,7 +106,7 @@ jobs:
         run: |
           help_output="$(docker run --rm --entrypoint /opt/alioth-bridge/app_agent_verify_bridge dsh-alioth:ci --help 2>&1 || true)"
           printf '%s\n' "$help_output"
-          printf '%s\n' "$help_output" | grep -q 'pipeline_catalog' || { echo "FAIL: bridge --help lacks pipeline_catalog"; exit 1; }
+          grep -q 'pipeline_catalog' <<< "$help_output" || { echo "FAIL: bridge --help lacks pipeline_catalog"; exit 1; }
       - name: keyless self-check (composition smoke + doctor, sandbox probe, no API key)
         if: steps.meta-source.outputs.available == 'true'
         run: docker run --rm --security-opt seccomp=dsh-alioth/docker/seccomp-bwrap.json dsh-alioth:ci --check
