@@ -3,11 +3,9 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { Context } from "@deepseek-ai/cordis";
-import PersistedSessionDataService from "@deepseek-ai/dsh-session-data-persisted";
-import SessionProjectionRegistry from "@deepseek-ai/dsh-session-projection";
 import SystemPrompt from "@deepseek-ai/dsh-system-prompt";
 import ToolRuntime from "@deepseek-ai/dsh-tools";
-import * as NativeToolRegistry from "@deepseek-ai/dsh-tool-registry-native";
+import * as NativeToolExecutor from "@deepseek-ai/dsh-tool-executor-native";
 import { ToolCallId } from "@deepseek-ai/dsh-llm";
 import * as envAlioth from "@dsh-alioth/env-alioth";
 import { RunScopeResolver } from "@dsh-alioth/guard-alioth";
@@ -136,11 +134,9 @@ beforeAll(async () => {
   );
 
   ctx = new Context();
-  await ctx.plugin(PersistedSessionDataService);
-  await ctx.plugin(SessionProjectionRegistry);
   await ctx.plugin(SystemPrompt);
   await ctx.plugin(ToolRuntime);
-  await ctx.plugin(NativeToolRegistry);
+  await ctx.plugin(NativeToolExecutor);
   const env = await ctx.plugin(envAlioth, {
     modelSource: modelDir,
     dataRoot,

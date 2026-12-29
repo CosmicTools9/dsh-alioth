@@ -139,7 +139,7 @@ process.stdout.write(JSON.stringify({ tool: 'pipeline', success: true, data: { e
       {
         agent: {
           session: {
-            readEvents: async () => [
+            ownEvents: () => [
               { type: "user/message", seq: 41 },
               { type: "assistant/message", seq: 42 },
               { type: "user/message", seq: 77 },

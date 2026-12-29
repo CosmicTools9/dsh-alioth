@@ -2148,8 +2148,9 @@ describe('client face artifact', () => {
       const findButtonByChildren = (node: unknown): (() => void) | undefined => {
         if (node === null || typeof node !== 'object') return undefined
         const tuple = node as [string, { onClick?: unknown }?, ...unknown[]]
-        if (tuple[0] === 'button' && tuple.slice(2).includes('退出') && typeof tuple[1]?.onClick === 'function') {
-          return tuple[1].onClick
+        const onClick = tuple[1]?.onClick
+        if (tuple[0] === 'button' && tuple.slice(2).includes('退出') && typeof onClick === 'function') {
+          return onClick as () => void
         }
         for (const child of tuple.slice(2)) {
           const hit = findButtonByChildren(child)

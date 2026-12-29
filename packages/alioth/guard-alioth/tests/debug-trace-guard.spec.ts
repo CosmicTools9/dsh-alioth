@@ -9,13 +9,11 @@
 
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { existsSync } from "node:fs";
-import * as NativeToolRegistry from "@deepseek-ai/dsh-tool-registry-native";
+import * as NativeToolExecutor from "@deepseek-ai/dsh-tool-executor-native";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { Context } from "@deepseek-ai/cordis";
-import PersistedSessionDataService from "@deepseek-ai/dsh-session-data-persisted";
-import SessionProjectionRegistry from "@deepseek-ai/dsh-session-projection";
 import SystemPrompt from "@deepseek-ai/dsh-system-prompt";
 import ToolRuntime, {
   defineTool,
@@ -23,15 +21,7 @@ import ToolRuntime, {
 } from "@deepseek-ai/dsh-tools";
 import { ToolCallId } from "@deepseek-ai/dsh-llm";
 import type { Agent } from "@deepseek-ai/dsh-agent";
-import {
-  buildSessionHeader,
-  checkSessionLog,
-  type SessionEvent,
-  type SessionId,
-} from "@deepseek-ai/dsh-session";
-import { MemorySessionDataService } from "@deepseek-ai/dsh-agent-loop-testkit";
-import { ArraySessionData } from "@deepseek-ai/dsh-session-data";
-import { Session } from "@deepseek-ai/dsh-session-store";
+import type { Session, SessionEvent, SessionId } from "@deepseek-ai/dsh-session";
 import type { AliothEnv } from "@dsh-alioth/env-alioth";
 import { ruleIdFromError } from "@dsh-alioth/skill-alioth";
 import * as guard from "../src/index.ts";
@@ -75,19 +65,8 @@ let counter = 0;
 let stubCalls = 0;
 
 const signal = new AbortController().signal;
-const offlineDataService = new MemorySessionDataService(new Context());
-
 function offlineSession(sessionId: SessionId): Session {
-  const log = checkSessionLog(
-    sessionId,
-    buildSessionHeader(sessionId),
-    [],
-    undefined,
-    "snapshot",
-  );
-  return Session.fromData(new ArraySessionData(log, offlineDataService), {
-    mode: "create",
-  });
+  return { id: sessionId } as Session;
 }
 
 function fakeAgent(sessionId: string): Agent {
@@ -168,12 +147,10 @@ beforeAll(async () => {
       bootstrap: {},
     }),
   } as unknown as AliothEnv);
-  await ctx.plugin(PersistedSessionDataService);
-  await ctx.plugin(SessionProjectionRegistry);
   const system = await ctx.plugin(SystemPrompt);
   disposers.push(() => system.dispose());
   const tools = await ctx.plugin(ToolRuntime);
-  await ctx.plugin(NativeToolRegistry);
+  await ctx.plugin(NativeToolExecutor);
   disposers.push(() => tools.dispose());
 
   for (const name of ["write", "alioth_workflow_step", "alioth_debug_trace"]) {

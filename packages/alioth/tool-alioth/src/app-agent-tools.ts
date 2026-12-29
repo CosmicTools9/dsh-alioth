@@ -479,7 +479,7 @@ export function registerAppAgentTools(
               // 非废弃异步读会话事件，取最后一条真实 user/message 的 seq 作锚点（模型不可伪造）。
               let anchor: number | undefined;
               if (exec?.agent?.session !== undefined) {
-                const events = await exec.agent.session.readEvents();
+                const events = exec.agent.session.ownEvents();
                 for (let i = events.length - 1; i >= 0; i--) {
                   const item = events[i];
                   if (item?.type === "user/message" && typeof item.seq === "number") {

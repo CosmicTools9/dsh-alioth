@@ -43,15 +43,15 @@ overrides:
   adm-zip: '^0.6.1'
   # The nested 11.7.0 copy carried four advisories fixed in 11.11; the
   # workspace itself pins pnpm 12.8.1 via packageManager.
-  pnpm: '12.8.1'
+  pnpm: '12.10.0'
   sharp: '>=0.35.5'
   yaml: '>=2.8.3'
   # DOMPurify SAFE_FOR_TEMPLATES bypass (critical, 2026-10-25): reached
-  # through the harness documentpreview chain; 3.4.x line is API-stable.
-  dompurify: '>=3.4.17'
+  # through the harness documentpreview chain; 3.5.0 clears nested-form reparse advisory.
+  dompurify: '>=3.5.0'
   # 2026-10-25 audit floors, all same-major fix lines:
   follow-redirects: '>=1.16.2'  # 2026-10-31: 1.16.1 本身进了新公告区间（cross-realm sensitiveHeaders），地板随修复线上移
-  vite: '^6.4.4'  # 6.x only: an open floor resolved vite 8 and shifted rollup/vite plugin types
+  vite: '^6.4.6'  # 6.x only: ^6.4.6 clears GHSA-p4f5-76q4-ffq7 and keeps 6.x API
   '@vitest/mocker': '>=5.0.3'
   happy-dom: '>=21.0.4'
   '@modelcontextprotocol/server': '>=2.3.0'
@@ -100,12 +100,12 @@ overrides:
   '@modelcontextprotocol/node@^2': '^2.1.0'   # GHSA-f897-62hf-6gxq (high): MCP SDK HTTP 传输面
   '@hono/node-server@^2': '>=2.1.6'           # GHSA-rmxm-3fg6-px4f: serveStatic 路径解码；2026-11-17 rc.3 传递图新公告再抬（修复线 2.1.6）
   qs@^6: '^6.16.1'                            # GHSA-6pq8-jhm2-2vcw: stringify comma 崩溃
-  'postcss-selector-parser@^7': '^7.1.6'
+  'postcss-selector-parser@^7': '^7.1.8'
   'smol-toml@^1': '^1.9.0'
   # 2026-10-31（harness 37f24666fc 线，React 19 + 新 client 包带入的新传递图）：
   # 2026-11-17（rc.3 webserver>selfsigned>node-forge 新公告 GHSA-w4xr-hqv8-ch44
   # / GHSA-6cv4-p8m7-4r25，修复线 1.4.3）地板再上移：
-  'node-forge@^1': '^1.4.3'  # 13 条公告（4 high / 5 moderate / 4 low）同大版本一次清零；下方 GHSA-86w9-cpqp-85rv 忽略随之退役（1.4.1 已发布修复）
+  'node-forge@^1': '^1.5.0'  # 13 条公告（4 high / 5 moderate / 4 low）同大版本一次清零；下方 GHSA-86w9-cpqp-85rv 忽略随之退役（1.4.1 已发布修复）
   # The two remaining LOW advisories, below the gate's moderate floor. Both are
   # floored here after measuring what the jump actually changes:
   #   dompurify 3.4.15 → ≥3.4.16 sits inside the declaring range (`^3.4.11` in the
@@ -119,7 +119,7 @@ overrides:
   #     so the rename stays inside katex. `renderToString` with the two option sets the
   #     renderer uses (`throwOnError: true`, then `strict: 'ignore'` + `throwOnError:
   #     false`) behaves the same, and the client bundle builds with it.
-  'dompurify@^3': '^3.4.17'
+  'dompurify@^3': '^3.5.0'
   katex: '^0.19.0'
   # fflate: `@deepseek-ai/libreoffice-kit` pins 0.8.2 exactly; the 2026-09-30 note claimed
   # the floor forced an unreachable tarball re-materialization, which no longer holds —
@@ -130,6 +130,34 @@ overrides:
   # path the advisory covers. 8 → 14 is ESM-only; the client bundle resolves the
   # dependent's `.esm.js` entry, which imports `v4` from the package root and loads clean.
   uuid: '^14.0.2'
+  # 2026-12-29 audit floors: exact-version selectors remap ONLY the vulnerable
+  # resolved versions reported by `pnpm audit --audit-level=moderate` (each value
+  # is the patched version from the advisory) without disturbing sibling majors.
+  'glob@13.0.6': '14.0.6'
+  'cross-spawn@7.0.6': '7.1.1'
+  'ws@8.21.3': '8.23.0'
+  'minimatch@10.2.6': '11.0.8'
+  'minimatch@9.0.9': '11.0.8'
+  'tar@7.5.22': '8.0.2'
+  'protobufjs@7.6.5': '7.6.6'
+  'unzipper@0.10.14': '0.12.5'
+  'semver@7.7.4': '7.8.6'
+  'semver@7.8.5': '7.8.6'
+  'semver@6.3.1': '6.3.2'
+  'semver@5.7.2': '5.7.3'
+  'papaparse@5.7.0': '5.7.1'
+  'es-toolkit@1.51.0': '1.53.1'
+  # postcss-selector-parser@^7 floor updated to ^7.1.8 above.
+packageExtensions:
+  # Harness 4b00b0ed packages/core/agent-loop/src/index.ts has a type-only
+  # `import type { Volatile } from '@deepseek-ai/cosmokit'` but omits cosmokit
+  # from its package.json dependencies, leaving pnpm without a node_modules link.
+  # Declare it via packageExtensions so TS and tsx resolve normally via the
+  # package's own exports (lib/types/index.d.ts and lib/index.js) without
+  # rewriting tsconfig paths.
+  '@deepseek-ai/dsh-agent-loop@*':
+    dependencies:
+      '@deepseek-ai/cosmokit': workspace:*
 allowBuilds:
   '@deepseek-ai/dsh-subprocess-local': true
   '@google/genai': true
@@ -407,3 +435,30 @@ auditConfig:
     # server-filesystem 声明 13.x——同上跨大版本处置（7.2.3 档不在公告
     # 范围内）。显式忽略留痕，上游回移修复或消费方升线后撤除。
     - GHSA-3g3m-2fjr-6pw4
+    # cheerio 解析链跨大版本公告（共 10 个 GHSA：css-what 3、domutils 6、parse5 1）：
+    # 仓内最新已发布版 cheerio@1.2.0 的 dependencies 固定声明 parse5@^7.3.0、
+    # domutils@^3.2.2（htmlparser2@^10）与 css-select@^5 / cheerio-select@^2（css-what 6 线），
+    # 而修复版只发布在 parse5 >=8.1.1、domutils >=4.1.0、css-what >=8.1.0 跨大版本线。
+    # 实测用 overrides 强喂这三条跨大版本替换会导致 cheerio 运行时选择器适配器报错
+    # `TypeError: adapter.isTag is not a function`（双模块实例/导出结构不匹配）。
+    # 仓内消费路径仅为 vendor/scripts/lib/parsers.ts 解析本地原型 HTML/样式文本（离线、
+    # 非外部不可信网络输入），照上方 minimatch/glob 跨大版本无同线修复体例显式忽略留痕，
+    # 上游 cheerio 发布基于修复版依赖的新版本后撤除并改走 overrides。
+    - GHSA-4x64-245j-54h4
+    - GHSA-2xp8-p559-r942
+    - GHSA-9j36-46c5-8qff
+    - GHSA-42h4-gpjh-8xhf
+    - GHSA-qx47-vpjg-465w
+    - GHSA-f3vc-4w2g-4762
+    - GHSA-5pwf-qwq7-cwxj
+    - GHSA-pvqx-4ghw-x6gp
+    - GHSA-67qx-9g9r-35qr
+    - GHSA-wp8c-jm64-5g84
+    # pnpm CLI 自举二进制（packageManagerDependencies>pnpm，GHSA-jg5c-8mvg-5wph critical，
+    # global-virtual-store 依赖 manifest version 路径穿越）：审计路径仅指向 workspace
+    # `package.json` 的 packageManager 自举条目 pnpm@12.8.1（CI harness-boot 与 Dockerfile
+    # 均经 corepack prepare pnpm@12.8.1 固定此工具链版本），依赖图里的 npm pnpm 包已由
+    # overrides 升至 12.10.0。该自举阶段读取的 package.json/lockfile 均为仓内受信清单，
+    # 不处理外部不可信包 manifest；升级 packageManager 与 action 内 corepack 固定版本属于
+    # 独立工具链升版，不在本次依赖漏洞修复中强绑，显式忽略留痕，升 packageManager 时撤除。
+    - GHSA-jg5c-8mvg-5wph
