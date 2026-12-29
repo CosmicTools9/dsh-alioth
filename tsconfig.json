@@ -22,5 +22,6 @@
     "skipLibCheck": true,
     "forceConsistentCasingInFileNames": true
   },
-  "include": ["packages/**/src", "packages/**/tests", "scripts", "tests"]
+  "include": ["packages/**/src", "packages/**/tests", "scripts", "tests"],
+  "exclude": ["packages/alioth/env-alioth/vendor"]
 }

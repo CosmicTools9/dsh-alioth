@@ -15,6 +15,7 @@
 import {
   existsSync,
   lstatSync,
+  type Stats,
   mkdirSync,
   readFileSync,
   readdirSync,
@@ -56,7 +57,7 @@ export interface ContentWorkspaceOptions {
   readonly stagedFrontendRoot?: string;
 }
 
-function lstatOrNull(p: string): ReturnType<typeof lstatSync> | null {
+function lstatOrNull(p: string): Stats | null {
   try {
     return lstatSync(p);
   } catch {

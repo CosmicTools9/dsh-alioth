@@ -1,4 +1,5 @@
 #!/bin/sh
+# shellcheck disable=SC2016 # this file passes intentional single-quoted JS/bash scripts to node -e and bash -c
 # Keyless container self-check (entry `--check`):
 #   1. composition smoke — full plugin group on a real Context (it asserts the
 #      model-facing tool set itself, so the count is never stale here),
@@ -59,7 +60,6 @@ done
 cargo --version && rustc --version && pnpm --version
 echo "runtime gate toolchain OK (cargo/rustc/cc/pnpm/bun)"
 # Native session flock addon + Landlock launcher (headless/web turns fail without them on Linux).
-# shellcheck disable=SC2016 # backticks below are JS template literals inside single-quoted node -e script
 node -e '
 const fs = require("node:fs"), path = require("node:path");
 const base = path.join("/deepseek-harness", "native", "system", "packages", `linux-${process.arch}`, "bin");
