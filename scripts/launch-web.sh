@@ -31,7 +31,7 @@ free_port() {
   local pid cmd
   for pid in $pids; do
     cmd="$(ps -p "$pid" -o command= 2>/dev/null || true)"
-    if [ -z "$cmd" ] || ! printf '%s' "$cmd" | grep -qE '/dsh/|dsh-alioth|deepseek-harness'; then
+    if [ -z "$cmd" ] || ! grep -qE '/dsh/|dsh-alioth|deepseek-harness' <<< "$cmd"; then
       echo "port $PORT is held by a non-dsh process (pid $pid): $cmd" >&2
       exit 1
     fi

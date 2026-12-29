@@ -59,6 +59,7 @@ done
 cargo --version && rustc --version && pnpm --version
 echo "runtime gate toolchain OK (cargo/rustc/cc/pnpm/bun)"
 # Native session flock addon + Landlock launcher (headless/web turns fail without them on Linux).
+# shellcheck disable=SC2016 # backticks below are JS template literals inside single-quoted node -e script
 node -e '
 const fs = require("node:fs"), path = require("node:path");
 const base = path.join("/deepseek-harness", "native", "system", "packages", `linux-${process.arch}`, "bin");

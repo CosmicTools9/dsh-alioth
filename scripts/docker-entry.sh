@@ -89,7 +89,7 @@ mkdir -p /data/node_modules 2>/dev/null || true
 # Existing named volumes provisioned before scripts/schema was vendored keep
 # their old /data/scripts; fill ONLY the missing schema dir (never overwrite).
 if [ -d /data/scripts ] && [ ! -e /data/scripts/schema ] && [ -d /app/packages/alioth/env-alioth/vendor/scripts/schema ]; then
-  cp -r /app/packages/alioth/env-alioth/vendor/scripts/schema /data/scripts/schema 2>/dev/null || true
+  cp -R /app/packages/alioth/env-alioth/vendor/scripts/schema /data/scripts/schema 2>/dev/null || true
 fi
 # verify_artifacts.rs `check_script_path` reads ONTOLOGY_MAPPING_BIN (not ALIOTH_ONTOLOGY_MAPPING_BIN);
 # also materialize the contract path <contentRoot>/target/debug/ontology-mapping on the persistent
